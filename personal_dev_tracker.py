@@ -714,13 +714,6 @@ class PersonalDevelopmentTracker:
         self.quit_app()
 
     def quit_app(self) -> None:
-        if self._reminder_scheduler is not None:
-            self._reminder_scheduler.stop()
-        if self._day_watch is not None:
-            self._day_watch.stop()
-        if self._deep_work_after_id:
-            self.root.after_cancel(self._deep_work_after_id)
-            self._deep_work_after_id = None
         if self._save_after_id:
             self.root.after_cancel(self._save_after_id)
             self._save_after_id = None
@@ -734,9 +727,17 @@ class PersonalDevelopmentTracker:
                 "Your journal could not be saved. Quit anyway?\n\n"
                 "Unsaved changes will stay in memory until you open Integral again.",
                 icon="warning",
+                default=messagebox.NO,
             )
             if not quit_anyway:
                 return
+        if self._reminder_scheduler is not None:
+            self._reminder_scheduler.stop()
+        if self._day_watch is not None:
+            self._day_watch.stop()
+        if self._deep_work_after_id:
+            self.root.after_cancel(self._deep_work_after_id)
+            self._deep_work_after_id = None
         self.root.destroy()
 
     def _start_day_watch(self) -> None:

@@ -401,10 +401,33 @@ def test_both_corrupt_start_empty_accepted_via_tracker_load(tk_root):
     load_data_file(data_path, None)
 
 
+def test_quit_save_failed_prompt_defaults_to_stay_open(tk_root):
+    passphrase = "quit-default"
+    _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
+    tracker = _load_tracker_encrypted(tk_root, passphrase)
+
+    from unittest.mock import patch
+
+    import tkinter.messagebox as mb
+
+    captured: dict = {}
+
+    def record_ask(*_args, **kwargs):
+        captured.update(kwargs)
+        return False
+
+    with patch.object(tracker, "_flush_save", return_value=(False, PlaintextJournalDowngradeRefusedError())):
+        with patch("personal_dev_tracker.messagebox.askyesno", side_effect=record_ask):
+            tracker.quit_app()
+
+    assert captured.get("default") == mb.NO
+
+
 def test_quit_app_prompt_decline_keeps_window(tk_root):
     passphrase = "quit-no"
     _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
     tracker = _load_tracker_encrypted(tk_root, passphrase)
+    scheduler_after = tracker._reminder_scheduler._after_id if tracker._reminder_scheduler else None
 
     from unittest.mock import patch
 
@@ -417,6 +440,10 @@ def test_quit_app_prompt_decline_keeps_window(tk_root):
             tracker.quit_app()
 
     assert tk_root.winfo_exists()
+    if tracker._reminder_scheduler is not None:
+        assert tracker._reminder_scheduler._after_id is not None
+        if scheduler_after is not None:
+            assert tracker._reminder_scheduler._after_id == scheduler_after
 
 
 def test_quit_app_prompt_accept_destroys_window(tk_root):
