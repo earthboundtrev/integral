@@ -8,6 +8,7 @@ from progression.mastery import meets_mastery
 from progression.models import UserExerciseProgress
 
 PROTECTED_STATUSES = {"in_progress", "mastered"}
+LOCK_FINISH_FALLBACK = "Locked until earlier steps are done"
 
 
 def _fitness_settings(repo: FitnessRepository, fitness_settings: dict | None) -> dict:
@@ -16,6 +17,49 @@ def _fitness_settings(repo: FitnessRepository, fitness_settings: dict | None) ->
     if getattr(repo, "fitness_settings", None):
         return get_fitness_settings({"fitness": repo.fitness_settings})
     return get_fitness_settings({})
+
+
+def _finish_phrase_for_prerequisite(
+    repo: FitnessRepository,
+    from_exercise_id: str,
+    unlock_condition: dict[str, Any],
+) -> str:
+    exercise = repo.get_exercise(from_exercise_id)
+    name = exercise.name if exercise is not None else from_exercise_id
+    min_step = unlock_condition.get("min_step")
+    if min_step is not None:
+        return f"finish {name} step {min_step} first"
+    step = exercise.metadata.get("step") if exercise is not None else None
+    if step not in (None, ""):
+        return f"finish {name} step {step} first"
+    return f"finish {name} first"
+
+
+def first_unmet_prerequisite_finish_phrase(
+    repo: FitnessRepository,
+    exercise_id: str,
+    *,
+    fitness_settings: dict | None = None,
+) -> str | None:
+    """Return ``finish {name} step {n} first`` for the first unmet prerequisite edge.
+
+    Returns ``None`` when the block is not a single named step (status-only lock or
+    ``requires_any``).
+    """
+    settings = _fitness_settings(repo, fitness_settings)
+    if not progression_locks_enabled(settings):
+        return None
+
+    for edge in repo.list_incoming_edges(exercise_id):
+        if edge.edge_type != "prerequisite":
+            continue
+        if "requires_any" in edge.unlock_condition:
+            if not unlock_condition_satisfied(repo, edge.unlock_condition, edge.from_exercise_id):
+                return None
+            continue
+        if not unlock_condition_satisfied(repo, edge.unlock_condition, edge.from_exercise_id):
+            return _finish_phrase_for_prerequisite(repo, edge.from_exercise_id, edge.unlock_condition)
+    return None
 
 
 def exercise_log_allowed(
