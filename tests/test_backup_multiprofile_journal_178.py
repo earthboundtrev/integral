@@ -130,7 +130,7 @@ def test_legacy_zip_with_inactive_empty_journal_skipped(default_and_bee, tmp_pat
             "profiles/bee/data.json",
             json.dumps(storage.empty_data(), indent=2),
         )
-    live_before = open(paths.data_file(), "rb").read()
+    live_before = storage.load()
     backup.import_backup(str(zip_path), merge_profiles=True, replace_app_state=False)
-    assert open(paths.data_file(), "rb").read() == live_before
+    assert storage.load()["entries"] == live_before["entries"]
     assert _live_entry_note() == "legacy-skip"

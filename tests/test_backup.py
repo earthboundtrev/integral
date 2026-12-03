@@ -86,7 +86,9 @@ def test_validate_backup_rejects_missing_data(temp_app, tmp_path):
     with zipfile.ZipFile(zip_path, "w") as zf:
         zf.writestr(
             backup.MANIFEST_NAME,
-            json.dumps({"backup_version": 1, "profiles": ["default"]}),
+            json.dumps(
+                {"backup_version": 1, "profiles": ["default"], "active_profile_id": "default"}
+            ),
         )
         zf.writestr("config.json", json.dumps(profiles.load_config()))
 

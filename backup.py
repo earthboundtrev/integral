@@ -54,19 +54,28 @@ def _is_active_profile_id(profile_id: str) -> bool:
     return safe_id == _backup_active_profile_id()
 
 
+def _require_backup_active_profile_id(
+    *,
+    manifest: dict | None = None,
+    imported_config: dict | None = None,
+) -> str:
+    """Resolve journal owner from backup metadata; refuse silent fallback."""
+    for source in (manifest, imported_config):
+        if not source:
+            continue
+        raw = source.get("active_profile_id")
+        if raw is not None and str(raw).strip():
+            return profiles.require_safe_profile_id(str(raw).strip())
+    raise ValueError("Backup is missing active_profile_id in manifest or config.")
+
+
 def _journal_owner_profile_id(
     *,
     manifest: dict | None = None,
     imported_config: dict | None = None,
 ) -> str:
     """Profile whose data.json targets the live journal for this backup operation."""
-    for source in (imported_config, manifest):
-        if not source:
-            continue
-        raw = source.get("active_profile_id")
-        if raw is not None and str(raw).strip():
-            return profiles.require_safe_profile_id(str(raw).strip())
-    return _backup_active_profile_id()
+    return _require_backup_active_profile_id(manifest=manifest, imported_config=imported_config)
 
 
 def _export_journal_path(profile_id: str) -> str | None:
@@ -556,12 +565,22 @@ def _atomic_merge_install_file(staged_src: str, dest: str) -> None:
     _refuse_link(dest)
     _ensure_parent_dir(dest)
     temp_path = f"{dest}.import-{os.getpid()}-{os.urandom(4).hex()}"
-    shutil.copy2(staged_src, temp_path)
     try:
+        shutil.copy2(staged_src, temp_path)
         os.replace(temp_path, dest)
-    except OSError:
-        if os.path.isfile(temp_path):
-            os.remove(temp_path)
+    except OSError as exc:
+        if os.path.lexists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+        from progression.sessions import is_fitness_db_lock_error
+
+        if is_fitness_db_lock_error(exc):
+            raise ValueError(
+                "Could not replace a profile file during restore. "
+                "Close Integral or other apps using your data and try again."
+            ) from exc
         raise
 
 
@@ -1155,13 +1174,13 @@ def validate_backup(zip_path: str, *, passphrase: str | None = None) -> dict:
             profile_filenames=PROFILE_ARTIFACTS,
         )
 
-        active_id = manifest.get("active_profile_id")
-        if active_id is not None and str(active_id).strip():
-            journal_pid = profiles.require_safe_profile_id(str(active_id).strip())
-        elif profile_ids:
-            journal_pid = profile_ids[0]
-        else:
-            journal_pid = profiles.DEFAULT_PROFILE_ID
+        imported_config = json.loads(
+            zip_import_safety.read_zip_member_bytes(zf, "config.json", budget).decode("utf-8")
+        )
+        journal_pid = _require_backup_active_profile_id(
+            manifest=manifest,
+            imported_config=imported_config,
+        )
         if journal_pid in profile_ids:
             data_arc = f"profiles/{journal_pid}/{storage.DATA_FILE_NAME}"
             if data_arc not in names:

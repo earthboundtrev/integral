@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import os
 import shutil
 import stat
+import sys
 
 import pytest
 
@@ -113,15 +115,33 @@ def test_locked_fitness_db_export_does_not_write_zip(temp_app, tmp_path):
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     with open(db_path, "wb") as handle:
         handle.write(b"sqlite format 3\x00")
-    os.chmod(db_path, stat.S_IRUSR | stat.S_IWUSR)
-    try:
-        os.chmod(db_path, 0)
-        zip_path = str(tmp_path / "blocked.zip")
-        with pytest.raises(ValueError, match="[Ff]itness"):
-            backup.export_backup(zip_path, profile_id="default")
-        assert not os.path.exists(zip_path)
-    finally:
+    zip_path = str(tmp_path / "blocked.zip")
+
+    if sys.platform == "win32":
+        import msvcrt
+
+        size = max(os.path.getsize(db_path), 1)
+        lock_handle = open(db_path, "r+b")
+        try:
+            msvcrt.locking(lock_handle.fileno(), msvcrt.LK_NBLCK, size)
+            with pytest.raises(ValueError, match="[Ff]itness"):
+                backup.export_backup(zip_path, profile_id="default")
+            assert not os.path.exists(zip_path)
+        finally:
+            try:
+                msvcrt.locking(lock_handle.fileno(), msvcrt.LK_UNLCK, size)
+            except OSError:
+                pass
+            lock_handle.close()
+    else:
         os.chmod(db_path, stat.S_IRUSR | stat.S_IWUSR)
+        try:
+            os.chmod(db_path, 0)
+            with pytest.raises(ValueError, match="[Ff]itness"):
+                backup.export_backup(zip_path, profile_id="default")
+            assert not os.path.exists(zip_path)
+        finally:
+            os.chmod(db_path, stat.S_IRUSR | stat.S_IWUSR)
 
 
 def _seed_default_fitness() -> str:
@@ -141,6 +161,7 @@ def _seed_default_fitness() -> str:
         )
     create_workout_session(repo, "2099-04-01", [{"exercise_id": ex_id, "sets": 1, "reps": 3}])
     del repo
+    gc.collect()
     return _md5(db_path)
 
 
@@ -162,3 +183,44 @@ def test_two_profile_restore_fitness_db_md5_matches_live(
 
     backup.import_backup(zip_path, merge_profiles=merge_profiles)
     assert _md5(get_fitness_db_path("default")) == expected_md5
+
+
+def test_validate_backup_rejects_missing_active_profile_id(temp_app, tmp_path):
+    import zipfile
+
+    zip_path = tmp_path / "no-active.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr(
+            backup.MANIFEST_NAME,
+            json.dumps({"backup_version": backup.BACKUP_VERSION, "profiles": ["default"]}),
+        )
+        zf.writestr("config.json", json.dumps({"profiles": [{"id": "default", "name": "Default"}]}))
+        zf.writestr("profiles/default/data.json", json.dumps(storage.empty_data()))
+    with pytest.raises(ValueError, match="active_profile_id"):
+        backup.validate_backup(str(zip_path))
+
+
+def test_merge_install_removes_temp_on_replace_failure(temp_app, tmp_path, monkeypatch):
+    profiles.set_active_profile("default")
+    storage.save(storage.empty_data())
+    zip_path = str(tmp_path / "roundtrip.zip")
+    backup.export_backup(zip_path, profile_id="default")
+
+    original_replace = os.replace
+
+    def failing_replace(src: str, dest: str, *args, **kwargs):
+        if dest == paths.data_file():
+            raise PermissionError("test replace blocked")
+        return original_replace(src, dest, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    with pytest.raises(ValueError, match="Could not replace"):
+        backup.import_backup(zip_path, merge_profiles=True)
+
+    app_dir = temp_app["app_dir"]
+    leftovers = [
+        name
+        for name in os.listdir(app_dir)
+        if name.startswith("data.json.import-")
+    ]
+    assert not leftovers
