@@ -41,12 +41,18 @@ def temp_data_path(monkeypatch):
   yield path
 
 
-def test_creates_dir_and_defaults(temp_data_path):
+def test_load_missing_journal_returns_defaults_without_write(temp_data_path):
   assert not os.path.exists(temp_data_path)
   data = storage.load(temp_data_path)
-  assert os.path.exists(temp_data_path)
+  assert not os.path.exists(temp_data_path)
   assert data["entries"] == {}
   assert len(data["categories"]) == 8
+
+
+def test_save_creates_journal_file(temp_data_path):
+  data = storage.empty_data()
+  storage.save(data, temp_data_path)
+  assert os.path.exists(temp_data_path)
 
 
 def test_roundtrip_load_save(temp_data_path):

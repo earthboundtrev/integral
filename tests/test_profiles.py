@@ -73,7 +73,8 @@ def test_live_journal_path_shared_across_profile_switch(temp_app):
     assert reloaded["entries"]["2026-06-27"]["Body & Presence"]["rating"] == 5
 
 
-def test_migrates_legacy_root_data_json(temp_app, monkeypatch):
+def test_legacy_root_data_json_not_copied_to_profile_dir(temp_app, monkeypatch):
+    """Live journal stays at app root; migration must not duplicate plaintext (#178)."""
     app_dir = temp_app["app_dir"]
     legacy_data = os.path.join(app_dir, "data.json")
     with open(legacy_data, "w", encoding="utf-8") as f:
@@ -82,7 +83,17 @@ def test_migrates_legacy_root_data_json(temp_app, monkeypatch):
     profiles.migrate_legacy_layout_if_needed()
 
     migrated_path = os.path.join(app_dir, "profiles", "default", "data.json")
-    assert os.path.exists(migrated_path)
-    with open(migrated_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    assert "2026-06-01" in data["entries"]
+    assert not os.path.exists(migrated_path)
+
+
+def test_existing_profile_data_json_copy_left_untouched(temp_app):
+    app_dir = temp_app["app_dir"]
+    profile_copy = os.path.join(app_dir, "profiles", "default", "data.json")
+    os.makedirs(os.path.dirname(profile_copy), exist_ok=True)
+    with open(profile_copy, "w", encoding="utf-8") as f:
+        json.dump({"entries": {"2099-01-01": {}}}, f)
+    before = open(profile_copy, "rb").read()
+
+    profiles.migrate_legacy_layout_if_needed()
+
+    assert open(profile_copy, "rb").read() == before

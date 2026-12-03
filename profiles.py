@@ -148,6 +148,18 @@ def default_config() -> dict:
     }
 
 
+def read_config() -> dict:
+    """Return on-disk config or defaults without creating files or profile layout."""
+    path = get_config_path()
+    if not os.path.exists(path):
+        return default_config()
+    with open(path, "r", encoding="utf-8") as f:
+        config = json.load(f)
+    config.setdefault("active_profile_id", DEFAULT_PROFILE_ID)
+    config.setdefault("profiles", default_config()["profiles"])
+    return config
+
+
 def load_config() -> dict:
     ensure_app_structure()
     path = get_config_path()
@@ -155,11 +167,7 @@ def load_config() -> dict:
         config = default_config()
         save_config(config)
         return config
-    with open(path, "r", encoding="utf-8") as f:
-        config = json.load(f)
-    config.setdefault("active_profile_id", DEFAULT_PROFILE_ID)
-    config.setdefault("profiles", default_config()["profiles"])
-    return config
+    return read_config()
 
 
 def save_config(config: dict) -> None:
@@ -659,9 +667,6 @@ def migrate_legacy_layout_if_needed() -> None:
     os.makedirs(default_dir, exist_ok=True)
 
     try:
-        if os.path.exists(legacy_data) and not os.path.exists(default_data):
-            atomic_copy_file(legacy_data, default_data)
-
         legacy_fitness = os.path.join(app_dir, "fitness.db")
         default_fitness = os.path.join(default_dir, "fitness.db")
         if not os.path.exists(legacy_fitness):

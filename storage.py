@@ -127,11 +127,9 @@ def load(data_path=None):
     path = data_path or get_data_path()
     from vault import load_data_file
 
-    ensure_data_dir()
     if not os.path.exists(path):
-        data = empty_data()
-        save(data, path)
-        return data
+        return empty_data()
+    ensure_data_dir()
     data = load_data_file(path, passphrase=None)
     data.setdefault("categories", get_default_categories())
     data.setdefault("entries", {})

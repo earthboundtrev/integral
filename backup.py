@@ -45,9 +45,13 @@ PROFILE_ARTIFACTS = ("data.json", "fitness.db")
 CREATIVE_PREFIX = "creative/"
 
 
+def _backup_active_profile_id() -> str:
+    return profiles.read_config()["active_profile_id"]
+
+
 def _is_active_profile_id(profile_id: str) -> bool:
     safe_id = profiles.require_safe_profile_id(profile_id)
-    return safe_id == profiles.get_active_profile_id()
+    return safe_id == _backup_active_profile_id()
 
 
 def _journal_owner_profile_id(
@@ -62,7 +66,7 @@ def _journal_owner_profile_id(
         raw = source.get("active_profile_id")
         if raw is not None and str(raw).strip():
             return profiles.require_safe_profile_id(str(raw).strip())
-    return profiles.get_active_profile_id()
+    return _backup_active_profile_id()
 
 
 def _export_journal_path(profile_id: str) -> str | None:
@@ -81,9 +85,10 @@ def _import_journal_path(profile_id: str, journal_owner_id: str) -> str | None:
 
 
 def _live_fitness_db_path(profile_id: str) -> str:
-    from progression.db import get_fitness_db_path
+    from progression.db import FITNESS_DB_NAME
 
-    return get_fitness_db_path(profile_id)
+    safe_id = profiles.require_safe_profile_id(profile_id)
+    return os.path.join(profiles.get_profiles_root(), safe_id, FITNESS_DB_NAME)
 
 
 def _import_artifact_path(
@@ -416,7 +421,7 @@ def _backup_import_staging() -> Iterator[str]:
     from profile_journal_sync import _refuse_link
 
     _refuse_link(profiles.get_app_dir())
-    profiles.ensure_app_structure()
+    os.makedirs(profiles.get_app_dir(), exist_ok=True)
     parent = os.path.join(profiles.get_app_dir(), BACKUP_IMPORT_STAGING_DIRNAME)
     os.makedirs(parent, exist_ok=True)
     staging = os.path.join(parent, f"run-{os.getpid()}-{os.urandom(4).hex()}")
@@ -448,6 +453,7 @@ def _write_profile_files(zf: zipfile.ZipFile, profile_id: str) -> list[str]:
 
     fitness_path = _live_fitness_db_path(profile_id)
     if os.path.isfile(fitness_path):
+        _assert_fitness_db_exportable(fitness_path)
         arc_fitness = f"profiles/{profile_id}/fitness.db"
         zf.write(fitness_path, arc_fitness)
         included.append(arc_fitness)
@@ -477,8 +483,7 @@ def _populate_backup_zip(
     profile_id: str | None,
     creative_root: str | None,
 ) -> dict:
-    profiles.ensure_app_structure()
-    config = profiles.load_config()
+    config = profiles.read_config()
     profile_ids = [profile_id] if profile_id else [p["id"] for p in config["profiles"]]
 
     manifest = {
@@ -528,6 +533,38 @@ def _assert_path_within_root(dest_path: str, root: str) -> None:
         raise ValueError("Backup archive contains an unsafe path.")
 
 
+def _assert_fitness_db_exportable(fitness_path: str) -> None:
+    from progression.sessions import is_fitness_db_lock_error
+
+    try:
+        with open(fitness_path, "rb") as handle:
+            handle.read(1)
+    except OSError as exc:
+        if is_fitness_db_lock_error(exc):
+            raise ValueError(
+                "Could not read the fitness database for backup. Close other apps using it and try again."
+            ) from exc
+        raise
+
+
+def _atomic_merge_install_file(staged_src: str, dest: str) -> None:
+    """Merge-mode install: temp file + os.replace; refuse symlinks at destination."""
+    from profile_journal_sync import _refuse_link
+
+    if not os.path.isfile(staged_src):
+        return
+    _refuse_link(dest)
+    _ensure_parent_dir(dest)
+    temp_path = f"{dest}.import-{os.getpid()}-{os.urandom(4).hex()}"
+    shutil.copy2(staged_src, temp_path)
+    try:
+        os.replace(temp_path, dest)
+    except OSError:
+        if os.path.isfile(temp_path):
+            os.remove(temp_path)
+        raise
+
+
 def _install_profile_artifacts(
     staging_profiles: str,
     profile_id: str,
@@ -547,8 +584,7 @@ def _install_profile_artifacts(
             continue
         if filename == storage.DATA_FILE_NAME:
             paths.guard_journal_write_path(dest)
-        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-        shutil.copy2(src, dest)
+        _atomic_merge_install_file(src, dest)
 
 
 @dataclass
@@ -1088,8 +1124,7 @@ def export_backup(
         _atomic_write_bytes(dest_path, payload)
         manifest = {**manifest, "encrypted": True}
     else:
-        with open(dest_path, "wb") as handle:
-            handle.write(zip_bytes)
+        _atomic_write_bytes(dest_path, zip_bytes)
         manifest = {**manifest, "encrypted": False}
 
     return manifest
@@ -1147,7 +1182,8 @@ def import_backup(
     if replace_app_state and merge_profiles:
         raise ValueError("replace_app_state requires merge_profiles=False")
     manifest = validate_backup(zip_path, passphrase=passphrase)
-    profiles.ensure_app_structure()
+    config_path = profiles.get_config_path()
+    had_on_disk_config = os.path.isfile(config_path)
     creative_dest = creative_root if creative_root is not None else paths.creative_projects_dir()
     backup_profile_ids = _manifest_profile_ids(manifest)
 
@@ -1208,16 +1244,17 @@ def import_backup(
 
         if not replace_app_state:
             if merge_profiles:
-                current = profiles.load_config()
-                existing_ids = {p["id"] for p in current["profiles"]}
-                for profile in imported_config.get("profiles", []):
-                    if not isinstance(profile, dict):
-                        continue
-                    pid = profiles.require_safe_profile_id(profile.get("id"))
-                    profile = {**profile, "id": pid}
-                    if pid not in existing_ids:
-                        current["profiles"].append(profile)
-                profiles.save_config(current)
+                if had_on_disk_config:
+                    current = profiles.read_config()
+                    existing_ids = {p["id"] for p in current["profiles"]}
+                    for profile in imported_config.get("profiles", []):
+                        if not isinstance(profile, dict):
+                            continue
+                        pid = profiles.require_safe_profile_id(profile.get("id"))
+                        profile = {**profile, "id": pid}
+                        if pid not in existing_ids:
+                            current["profiles"].append(profile)
+                    profiles.save_config(current)
             else:
                 profiles.save_config(imported_config)
 
