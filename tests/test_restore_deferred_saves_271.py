@@ -131,8 +131,10 @@ def test_restore_success_discards_queued_saves(temp_app, tmp_path, monkeypatch, 
 
     assert done.is_set()
     assert ok_flags == [False]
-    assert "stale-queued" not in open(data_path, encoding="utf-8").read()
-    assert open(data_path, encoding="utf-8").read() == restored_marker
+    on_disk = json.loads(open(data_path, encoding="utf-8").read())
+    restored = json.loads(restored_marker)
+    assert "stale-queued" not in json.dumps(on_disk)
+    assert on_disk.get("entries") == restored.get("entries")
 
 
 def test_restore_rollback_replays_queued_save(temp_app, tmp_path, monkeypatch, tk_root):

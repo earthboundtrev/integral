@@ -771,17 +771,29 @@ def _rollback_restore_snapshots(
         tracker.data_path,
         snapshots.journal_snap,
         snapshots.profile_snap,
-        _profile_journal_path_for_rollback(snapshots.profile_path),
+        _profile_journal_path_for_rollback(
+            snapshots.profile_path, tracker_path=tracker.data_path
+        ),
         fitness_rollbacks=snapshots.fitness_rollbacks,
         journal_existed=snapshots.journal_existed,
         profile_existed=snapshots.profile_existed,
     )
 
 
-def _profile_journal_path_for_rollback(profile_journal_path: str | None) -> str | None:
+def _profile_journal_path_for_rollback(
+    profile_journal_path: str | None,
+    tracker_path: str | None = None,
+) -> str | None:
     if profile_journal_path:
         return profile_journal_path
-    return profile_journal_sync.active_profile_journal_path_for_rollback()
+    fallback = profile_journal_sync.active_profile_journal_path_for_rollback()
+    if (
+        fallback
+        and tracker_path
+        and _same_journal_path(fallback, tracker_path)
+    ):
+        return None
+    return fallback
 
 
 def _journal_paths_after_restore(tracker: PersonalDevelopmentTracker) -> list[str]:

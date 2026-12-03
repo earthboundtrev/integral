@@ -164,8 +164,8 @@ def test_windows_junction_profile_dir_blocks_sync(temp_app, tmp_path):
             subprocess.run(["cmd", "/c", "rmdir", profile_dir], check=False, capture_output=True)
 
 
-def test_sync_validates_before_ensure_app_structure(temp_app, monkeypatch, tmp_path):
-    """Layout migration must not run before id + path component validation on sync."""
+def test_sync_validates_without_profile_layout_migration(temp_app, monkeypatch, tmp_path):
+    """Live journal sync is validation-only (#178); no profile copy or ensure_app_structure."""
     order: list[str] = []
 
     real_ensure = profiles.ensure_app_structure
@@ -185,9 +185,8 @@ def test_sync_validates_before_ensure_app_structure(temp_app, monkeypatch, tmp_p
     monkeypatch.setattr(profile_journal_sync, "_refuse_link", tracked_refuse)
 
     profile_journal_sync.sync_tracker_journal_to_active_profile(_tracker_src(tmp_path))
-    first_refuse = order.index("refuse")
-    first_ensure_in_sync = next(i for i, tag in enumerate(order) if tag == "ensure" and i >= first_refuse)
-    assert first_refuse < first_ensure_in_sync, f"order was {order}"
+    assert "refuse" in order
+    assert "ensure" not in order
 
 
 def test_linked_profiles_root_refused_by_resolved_path(temp_app, tmp_path, monkeypatch):

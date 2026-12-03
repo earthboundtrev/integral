@@ -6,43 +6,42 @@ import zipfile
 import pytest
 
 import backup
+import paths
 import profiles
 import storage
-from progression.db import FitnessRepository
+from progression.db import FitnessRepository, get_fitness_db_path
 from progression.engine import record_performance
 from progression.seed_loader import seed_all_fitness
 
 
 @pytest.fixture
 def temp_app(monkeypatch):
-    import tempfile
+    app_dir = os.environ.get(paths.INTEGRAL_DATA_DIR_ENV, "").strip()
+    assert app_dir, "INTEGRAL_DATA_DIR must be set by pytest conftest"
+    profiles_root = os.path.join(app_dir, "profiles")
+    default_dir = os.path.join(profiles_root, "default")
+    os.makedirs(default_dir, exist_ok=True)
 
-    with tempfile.TemporaryDirectory() as tmp:
-        app_dir = os.path.join(tmp, "app")
-        profiles_root = os.path.join(app_dir, "profiles")
-        default_dir = os.path.join(profiles_root, "default")
-        os.makedirs(default_dir, exist_ok=True)
+    config = profiles.default_config()
+    config_path = os.path.join(app_dir, "config.json")
+    with open(config_path, "w", encoding="utf-8") as f:
+        json.dump(config, f)
 
-        config = profiles.default_config()
-        config_path = os.path.join(app_dir, "config.json")
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(config, f)
+    def profile_dir(profile_id=None):
+        pid = profile_id or profiles.get_active_profile_id()
+        path = os.path.join(profiles_root, pid)
+        os.makedirs(path, exist_ok=True)
+        return path
 
-        def profile_dir(profile_id=None):
-            pid = profile_id or profiles.get_active_profile_id()
-            path = os.path.join(profiles_root, pid)
-            os.makedirs(path, exist_ok=True)
-            return path
+    monkeypatch.setattr(profiles, "get_app_dir", lambda: app_dir)
+    monkeypatch.setattr(profiles, "get_profiles_root", lambda: profiles_root)
+    monkeypatch.setattr(profiles, "get_config_path", lambda: config_path)
+    monkeypatch.setattr(profiles, "get_profile_dir", profile_dir)
 
-        monkeypatch.setattr(profiles, "get_app_dir", lambda: app_dir)
-        monkeypatch.setattr(profiles, "get_profiles_root", lambda: profiles_root)
-        monkeypatch.setattr(profiles, "get_config_path", lambda: config_path)
-        monkeypatch.setattr(profiles, "get_profile_dir", profile_dir)
-
-        try:
-            yield {"app_dir": app_dir}
-        finally:
-            gc.collect()
+    try:
+        yield {"app_dir": app_dir}
+    finally:
+        gc.collect()
 
 
 def test_export_and_import_profile_roundtrip(temp_app, tmp_path):
@@ -53,7 +52,7 @@ def test_export_and_import_profile_roundtrip(temp_app, tmp_path):
     }
     storage.save(data)
 
-    db_path = os.path.join(profiles.get_profile_dir("default"), "fitness.db")
+    db_path = get_fitness_db_path("default")
     repo = FitnessRepository(db_path)
     seed_all_fitness(repo)
     record_performance(repo, "cc1_push_01", {"sets": 3, "reps": 50}, session_id="s1")
@@ -87,7 +86,9 @@ def test_validate_backup_rejects_missing_data(temp_app, tmp_path):
     with zipfile.ZipFile(zip_path, "w") as zf:
         zf.writestr(
             backup.MANIFEST_NAME,
-            json.dumps({"backup_version": 1, "profiles": ["default"]}),
+            json.dumps(
+                {"backup_version": 1, "profiles": ["default"], "active_profile_id": "default"}
+            ),
         )
         zf.writestr("config.json", json.dumps(profiles.load_config()))
 

@@ -226,7 +226,7 @@ def test_rejected_backup_leaves_profile_data_unchanged(temp_app, tmp_path, monke
         "Body & Presence": {"rating": 9, "checklist": {}, "metrics": {}, "notes": "keep me"}
     }
     storage.save(data)
-    data_path = os.path.join(profiles.get_profile_dir("default"), storage.DATA_FILE_NAME)
+    data_path = storage.get_data_path()
     before_mtime = os.path.getmtime(data_path)
 
     zip_path = tmp_path / "bad-import.zip"
@@ -427,9 +427,11 @@ def test_full_backup_restore_rejects_empty_manifest_profile_id(temp_app, tmp_pat
 
 
 def test_profile_backup_rejects_unsafe_creative_path(temp_app, tmp_path):
+    from progression.db import get_fitness_db_path
+
     profiles.set_active_profile("default")
-    data_path = os.path.join(profiles.get_profile_dir("default"), storage.DATA_FILE_NAME)
-    fitness_path = os.path.join(profiles.get_profile_dir("default"), "fitness.db")
+    data_path = storage.get_data_path()
+    fitness_path = get_fitness_db_path("default")
     storage.save(storage.load())
     with open(fitness_path, "wb") as handle:
         handle.write(b"db-keep")

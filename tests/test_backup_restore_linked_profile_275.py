@@ -111,7 +111,7 @@ def _outside_unchanged(sentinel, *, allow_fitness_startup: bool = False) -> None
     parent = sentinel.parent
     names = {p.name for p in parent.iterdir()}
     if allow_fitness_startup:
-        allowed = {"SENTINEL"} | _FITNESS_STARTUP_SIDEcars
+        allowed = {"SENTINEL"} | _FITNESS_STARTUP_SIDEcars | {"data.json"}
         assert names <= allowed, f"unexpected outside entries: {sorted(names - allowed)}"
         assert "SENTINEL" in names
     else:

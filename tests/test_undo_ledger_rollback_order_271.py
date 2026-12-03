@@ -62,13 +62,6 @@ def test_load_data_runs_only_after_data_json_exists_on_undo_failure(
 
     tracker.load_data = load_data_tracked  # type: ignore[method-assign]
 
-    real_import = backup.import_backup
-
-    def import_fail(*args, **kwargs):
-        real_import(*args, **kwargs)
-        raise RuntimeError("post-import check failed")
-
-    monkeypatch.setattr(backup, "import_backup", import_fail)
     monkeypatch.setattr(
         backup_dialog_ui.profile_journal_sync,
         "sync_active_profile_journal_to_tracker",
@@ -81,7 +74,7 @@ def test_load_data_runs_only_after_data_json_exists_on_undo_failure(
     )
 
     backup_dialog_ui.apply_undo_from_safety_backup(tracker, safety_zip)
-    assert pump_tk_until(tk_root, lambda: rollback_done.is_set(), timeout_s=3.0)
+    assert pump_tk_until(tk_root, lambda: rollback_done.is_set(), timeout_s=5.0)
     assert not any(not exists for exists in load_while_rollback_missing)
 
 

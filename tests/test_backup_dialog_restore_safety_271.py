@@ -155,9 +155,12 @@ def _make_backup_zip(tmp_path, marker: str = MARKER_BACKUP) -> str:
     data["entries"]["2099-01-01"] = {
         "Emotional Wellbeing": {"rating": 2, "checklist": {}, "metrics": {}, "notes": marker}
     }
+    data.setdefault("settings", {})["encryption_enabled"] = False
     storage.save(data)
     zip_path = str(tmp_path / "restore-source.zip")
     backup.export_backup(zip_path, profile_id="default")
+    if isinstance(saved.get("settings"), dict):
+        saved["settings"]["encryption_enabled"] = False
     storage.save(saved)
     return zip_path
 
