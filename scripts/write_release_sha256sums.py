@@ -23,7 +23,7 @@ def write_sha256sums(asset_path: Path, output_path: Path | None = None) -> Path:
         raise FileNotFoundError(asset_path)
     destination = output_path or (asset_path.parent / "SHA256SUMS")
     line = f"{sha256_file(asset_path)}  {asset_path.name}\n"
-    destination.write_text(line, encoding="ascii")
+    destination.write_text(line, encoding="ascii", newline="\n")
     return destination
 
 
