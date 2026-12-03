@@ -16,9 +16,20 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 import paths
 import personal_dev_tracker
+import storage
 import vault
-from tests.conftest import create_tk_root
+from tests.conftest import create_tk_root, pump_tk
 from tests.test_data_payload_registry_177 import _minimal_v2_payload, _seed_data_file
+from tests.test_encryption_dialog_255 import _load_tracker_encrypted
+from vault import (
+    PassphraseRequiredError,
+    PlaintextJournalDowngradeRefusedError,
+    allow_plaintext_journal_downgrade,
+    is_encrypted_file,
+    load_data_file,
+    load_data_file_with_recovery,
+    save_data_file,
+)
 
 pytestmark = pytest.mark.usefixtures("_stub_tk_messageboxes")
 
@@ -31,14 +42,6 @@ def tk_root():
         root.destroy()
     except Exception:
         pass
-from vault import (
-    PlaintextJournalDowngradeRefusedError,
-    allow_plaintext_journal_downgrade,
-    is_encrypted_file,
-    load_data_file,
-    load_data_file_with_recovery,
-    save_data_file,
-)
 
 
 def _file_sha256(path: str) -> str:
@@ -196,6 +199,95 @@ def test_tracker_refused_save_keeps_in_memory_edits(tk_root):
     assert tracker._pending_save_allow_plaintext_downgrade is False
 
 
+def test_flush_deferred_replay_allow_false_refuses_encrypted_overwrite(tk_root):
+    """F2: replaying a deferred save without the allow bit must not downgrade the journal."""
+    import backup_dialog_ui
+
+    passphrase = "replay-false"
+    data_path = paths.data_file()
+    _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
+
+    tracker = _load_tracker_encrypted(tk_root, passphrase)
+    live_hash = _file_sha256(data_path)
+
+    backup_dialog_ui.begin_restore_operation(tracker)
+    try:
+        tracker.settings["encryption_enabled"] = False
+        tracker.vault_passphrase = None
+        tracker.entries["2099-06-01"] = {"Body & Presence": {"rating": 2}}
+        tracker.save_data(allow_plaintext_downgrade=False)
+        assert tracker._restore_deferred_saves[-1][2] is False
+    finally:
+        backup_dialog_ui.end_restore_operation(replay_queued_saves=True)
+
+    pump_tk(tk_root, steps=5)
+    assert is_encrypted_file(data_path)
+    assert _file_sha256(data_path) == live_hash
+    assert tracker._pending_save_allow_plaintext_downgrade is False
+
+
+def test_flush_deferred_replay_allow_true_permits_disable_style_downgrade(tk_root):
+    """Companion: explicit allow on the deferred tuple may write plaintext (Disable-style)."""
+    import backup_dialog_ui
+
+    passphrase = "replay-true"
+    data_path = paths.data_file()
+    _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
+
+    tracker = _load_tracker_encrypted(tk_root, passphrase)
+    assert is_encrypted_file(data_path)
+
+    backup_dialog_ui.begin_restore_operation(tracker)
+    try:
+        tracker.settings["encryption_enabled"] = False
+        tracker.vault_passphrase = None
+        tracker.entries["2099-06-02"] = {"Body & Presence": {"rating": 3}}
+        tracker.save_data(allow_plaintext_downgrade=True)
+        assert tracker._restore_deferred_saves[-1][2] is True
+    finally:
+        backup_dialog_ui.end_restore_operation(replay_queued_saves=True)
+
+    pump_tk(tk_root, steps=5)
+    assert not is_encrypted_file(data_path)
+    load_data_file(data_path, None)
+
+
+def test_flush_deferred_allow_false_regression_fails_if_allow_forced_true(tk_root, monkeypatch):
+    """Sanity: forcing allow=True on replay must downgrade — catches a broken F2 guard."""
+    import backup_dialog_ui
+    from personal_dev_tracker import PersonalDevelopmentTracker
+
+    passphrase = "force-allow"
+    data_path = paths.data_file()
+    _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
+
+    tracker = _load_tracker_encrypted(tk_root, passphrase)
+    live_hash = _file_sha256(data_path)
+
+    original_flush = PersonalDevelopmentTracker.flush_deferred_saves_after_restore
+
+    def flush_with_forced_allow(self):
+        self._restore_deferred_saves = [
+            (payload, callbacks, True)
+            for payload, callbacks, _allow in self._restore_deferred_saves
+        ]
+        original_flush(self)
+
+    monkeypatch.setattr(tracker, "flush_deferred_saves_after_restore", flush_with_forced_allow.__get__(tracker))
+
+    backup_dialog_ui.begin_restore_operation(tracker)
+    try:
+        tracker.settings["encryption_enabled"] = False
+        tracker.vault_passphrase = None
+        tracker.save_data(allow_plaintext_downgrade=False)
+    finally:
+        backup_dialog_ui.end_restore_operation(replay_queued_saves=True)
+
+    pump_tk(tk_root, steps=5)
+    assert not is_encrypted_file(data_path)
+    assert _file_sha256(data_path) != live_hash
+
+
 def test_deferred_save_replay_does_not_reuse_downgrade_allow_flag(tk_root):
     import backup_dialog_ui
     from tests.conftest import pump_tk
@@ -257,3 +349,115 @@ def test_disable_dialog_consumes_downgrade_allow_once(tk_root):
     assert not is_encrypted_file(data_path)
     assert tracker._pending_save_allow_plaintext_downgrade is False
     assert not tracker.settings.get("encryption_enabled")
+
+
+def test_both_corrupt_start_empty_declined_raises(tmp_path):
+    data_file = tmp_path / "data.json"
+    bak_file = tmp_path / "data.json.bak"
+    with open(data_file, "w", encoding="utf-8") as handle:
+        handle.write('{"truncated":')
+    with open(bak_file, "w", encoding="utf-8") as handle:
+        handle.write('{"also": "corrupt')
+
+    with pytest.raises(ValueError, match="declined to start with empty"):
+        load_data_file_with_recovery(
+            str(data_file),
+            None,
+            on_recovery_prompt=lambda *_a, **_k: False,
+            on_both_corrupt_prompt=lambda: False,
+        )
+
+
+def test_both_corrupt_start_empty_accepted_via_tracker_load(tk_root):
+    from unittest.mock import patch
+
+    passphrase = "corrupt-start"
+    data_path = paths.data_file()
+    save_data_file(
+        data_path,
+        _minimal_v2_payload(),
+        encrypted=True,
+        passphrase=passphrase,
+    )
+    with open(data_path, "w", encoding="utf-8") as handle:
+        handle.write('{"integral_encrypted": true, "bad')
+    bak_path = f"{data_path}.bak"
+    with open(bak_path, "w", encoding="utf-8") as handle:
+        handle.write('{"also": "bad')
+
+    def _unlock(tracker):
+        tracker.vault_passphrase = passphrase
+        return True
+
+    def _accept_start_empty(*_a, **_k):
+        return True
+
+    with patch("personal_dev_tracker.prompt_vault_unlock", side_effect=_unlock):
+        with patch("personal_dev_tracker.messagebox.askyesno", side_effect=_accept_start_empty):
+            tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+
+    pump_tk(tk_root, steps=8)
+    assert not is_encrypted_file(data_path)
+    load_data_file(data_path, None)
+
+
+def test_quit_app_prompt_decline_keeps_window(tk_root):
+    passphrase = "quit-no"
+    _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
+    tracker = _load_tracker_encrypted(tk_root, passphrase)
+
+    from unittest.mock import patch
+
+    with patch.object(
+        tracker,
+        "_flush_save",
+        return_value=(False, PlaintextJournalDowngradeRefusedError()),
+    ):
+        with patch("personal_dev_tracker.messagebox.askyesno", return_value=False):
+            tracker.quit_app()
+
+    assert tk_root.winfo_exists()
+
+
+def test_quit_app_prompt_accept_destroys_window(tk_root):
+    passphrase = "quit-yes"
+    _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
+    tracker = _load_tracker_encrypted(tk_root, passphrase)
+
+    from unittest.mock import patch
+
+    with patch.object(
+        tracker,
+        "_flush_save",
+        return_value=(False, PlaintextJournalDowngradeRefusedError()),
+    ):
+        with patch("personal_dev_tracker.messagebox.askyesno", return_value=True):
+            tracker.quit_app()
+
+    import tkinter as tk
+
+    try:
+        exists = bool(tk_root.winfo_exists())
+    except tk.TclError:
+        exists = False
+    assert not exists
+
+
+def test_storage_save_does_not_plaintext_over_encrypted_live(tmp_path):
+    data_file = tmp_path / "data.json"
+    paths.register_pytest_journal_write_root(str(tmp_path))
+    save_data_file(
+        str(data_file),
+        _minimal_v2_payload(),
+        encrypted=True,
+        passphrase="storage-secret",
+    )
+    live_hash = _file_sha256(str(data_file))
+    plain_payload = load_data_file(str(data_file), "storage-secret")
+    plain_payload.setdefault("settings", {})["encryption_enabled"] = False
+
+    with pytest.raises(PassphraseRequiredError):
+        storage.save(plain_payload, str(data_file))
+
+    assert is_encrypted_file(str(data_file))
+    assert _file_sha256(str(data_file)) == live_hash
