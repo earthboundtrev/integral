@@ -17,7 +17,20 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import paths
 import personal_dev_tracker
 import vault
+from tests.conftest import create_tk_root
 from tests.test_data_payload_registry_177 import _minimal_v2_payload, _seed_data_file
+
+pytestmark = pytest.mark.usefixtures("_stub_tk_messageboxes")
+
+
+@pytest.fixture
+def tk_root():
+    root = create_tk_root(withdraw=True)
+    yield root
+    try:
+        root.destroy()
+    except Exception:
+        pass
 from vault import (
     PlaintextJournalDowngradeRefusedError,
     allow_plaintext_journal_downgrade,
@@ -167,9 +180,9 @@ def test_tracker_refused_save_keeps_in_memory_edits(tk_root):
     passphrase = "session-pass"
     data_path = paths.data_file()
     _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
-    live_hash = _file_sha256(data_path)
 
     tracker = _load_tracker_encrypted(tk_root, passphrase)
+    live_hash = _file_sha256(data_path)
     tracker.settings["encryption_enabled"] = False
     tracker.vault_passphrase = None
     marker_day = "2099-01-01"
@@ -191,9 +204,9 @@ def test_deferred_save_replay_does_not_reuse_downgrade_allow_flag(tk_root):
     passphrase = "defer-pass"
     data_path = paths.data_file()
     _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
-    live_hash = _file_sha256(data_path)
 
     tracker = _load_tracker_encrypted(tk_root, passphrase)
+    live_hash = _file_sha256(data_path)
     tracker._pending_save_payload = tracker._payload()
     tracker._pending_save_allow_plaintext_downgrade = True
     tracker._save_after_callbacks = []

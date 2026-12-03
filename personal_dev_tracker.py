@@ -1153,10 +1153,11 @@ class PersonalDevelopmentTracker:
 
         self._save_after_id = None
         pending_payload = self._pending_save_payload
-        pending_allow = self._pending_save_allow_plaintext_downgrade
+        pending_allow = getattr(self, "_pending_save_allow_plaintext_downgrade", False)
         pending_callbacks = list(self._save_after_callbacks)
         self._pending_save_payload = None
-        self._pending_save_allow_plaintext_downgrade = False
+        if hasattr(self, "_pending_save_allow_plaintext_downgrade"):
+            self._pending_save_allow_plaintext_downgrade = False
         self._save_after_callbacks = []
         if restore_operation_in_progress():
             if pending_payload is not None or pending_callbacks:
@@ -1166,7 +1167,8 @@ class PersonalDevelopmentTracker:
             return (False, None) if sync else None
         if self._save_write_in_progress:
             self._pending_save_payload = pending_payload
-            self._pending_save_allow_plaintext_downgrade = pending_allow
+            if hasattr(self, "_pending_save_allow_plaintext_downgrade"):
+                self._pending_save_allow_plaintext_downgrade = pending_allow
             self._save_after_callbacks = pending_callbacks
             return (False, None) if sync else None
         payload = pending_payload
