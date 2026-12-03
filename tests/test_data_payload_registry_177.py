@@ -155,7 +155,7 @@ def test_extract_extra_top_level():
 
 
 def test_extras_present_before_merge_categories_autosave(tk_root):
-    """merge_categories_with_defaults can save during load; extras must be set first."""
+    """Category merge during load persists via post-load flush with extras intact (#363)."""
     expected_extra = _unknown_extras()
     payload = _minimal_v2_payload(**expected_extra)
     payload["categories"] = {"Money/Freedom": {"checklist": [], "metrics": []}}
