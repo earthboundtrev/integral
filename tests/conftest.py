@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from tests import pytest_bootstrap  # noqa: F401 — INTEGRAL_DATA_DIR before app imports (#361)
@@ -92,6 +93,23 @@ def _windows_ci_tcl_tk_env_each_test() -> Iterator[None]:
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _register_tempfile_mkdtemp_for_journal_writes() -> Iterator[None]:
+    """Register unittest-style mkdtemp folders for journal save allowlist (#361)."""
+    import paths
+
+    original_mkdtemp = tempfile.mkdtemp
+
+    def _mkdtemp(*args, **kwargs):
+        created = original_mkdtemp(*args, **kwargs)
+        paths.register_pytest_journal_write_root(created)
+        return created
+
+    tempfile.mkdtemp = _mkdtemp  # type: ignore[method-assign]
+    yield
+    tempfile.mkdtemp = original_mkdtemp  # type: ignore[method-assign]
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _session_standin_default_home(tmp_path_factory, pytestconfig) -> Path:
     """Fake default HOME/APPDATA with dummy Integral data — must stay untouched (#361)."""
     standin_home = tmp_path_factory.mktemp("standin-default-home")
@@ -101,6 +119,7 @@ def _session_standin_default_home(tmp_path_factory, pytestconfig) -> Path:
     else:
         integral_dir = standin_home / ".integral"
     _seed_stand_in_integral_tree(integral_dir)
+    os.environ["INTEGRAL_PYTEST_STANDIN_JOURNAL"] = str(integral_dir / "data.json")
     os.environ["HOME"] = str(standin_home)
     pytestconfig._integral_standin_home = standin_home  # type: ignore[attr-defined]
     pytestconfig._integral_standin_checksums_before = _sha256_tree(standin_home)  # type: ignore[attr-defined]

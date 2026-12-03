@@ -15,6 +15,7 @@ INTEGRAL_DATA_DIR_ENV = "INTEGRAL_DATA_DIR"
 INTEGRAL_TEST_BUILD_ENV = "INTEGRAL_TEST_BUILD"
 INTEGRAL_PYTEST_ACTIVE_ENV = "INTEGRAL_PYTEST_ACTIVE"
 INTEGRAL_PYTEST_WRITE_ROOTS_ENV = "INTEGRAL_PYTEST_WRITE_ROOTS"
+INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV = "INTEGRAL_PYTEST_STANDIN_JOURNAL"
 
 
 def _env_flag(name: str) -> bool:
@@ -142,6 +143,18 @@ def register_pytest_journal_write_root(root: str) -> None:
         os.environ[INTEGRAL_PYTEST_WRITE_ROOTS_ENV] = os.pathsep.join(parts)
 
 
+def _is_standin_default_journal_dir(journal_dir: str) -> bool:
+    standin_journal = os.environ.get(INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV, "").strip()
+    if not standin_journal:
+        return False
+    try:
+        standin_dir = os.path.dirname(os.path.realpath(standin_journal))
+        resolved = os.path.realpath(journal_dir)
+    except OSError:
+        return False
+    return _is_path_within_dir(resolved, standin_dir)
+
+
 def _is_allowed_pytest_journal_dir(journal_dir: str) -> bool:
     if not journal_dir.strip():
         return False
@@ -149,10 +162,13 @@ def _is_allowed_pytest_journal_dir(journal_dir: str) -> bool:
         resolved = os.path.realpath(journal_dir)
     except OSError:
         return False
+    if _is_standin_default_journal_dir(resolved):
+        return False
     for root in _pytest_journal_write_roots():
         if _is_path_within_dir(resolved, root):
             return True
-    return False
+    temp_root = os.path.realpath(tempfile.gettempdir())
+    return _is_path_within_dir(resolved, temp_root)
 
 
 def assert_journal_write_allowed_for_pytest(journal_path: str) -> None:
