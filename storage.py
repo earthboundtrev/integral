@@ -143,6 +143,9 @@ def save(data, data_path=None):
     current good data.json to data.json.bak.
     """
     path = data_path or get_data_path()
+    import paths
+
+    paths.guard_journal_write_path(path)
     ensure_data_dir()
     directory = os.path.dirname(path)
     fd, temp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")

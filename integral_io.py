@@ -22,6 +22,9 @@ def _atomic_json_write(data: dict, target_path: str) -> None:
     
     Shares the same lock as vault.save_data_file to prevent race with background saves.
     """
+    import paths
+
+    paths.guard_journal_write_path(target_path)
     with _save_lock:
         os.makedirs(os.path.dirname(target_path) or ".", exist_ok=True)
         temp_path = f"{target_path}.tmp"
@@ -42,6 +45,9 @@ def atomic_copy_file(src: str, dest: str) -> None:
     
     # Use lock for .json files to serialize with saves
     if dest.endswith(".json"):
+        import paths
+
+        paths.guard_journal_write_path(dest)
         with _save_lock:
             shutil.copy2(src, temp_path)
             # Flush and fsync for durability

@@ -34,12 +34,18 @@ def _ensure_session_data_dir() -> str:
         session_dir = _nested_session_dir_if_journal_present(os.path.realpath(existing))
         os.environ[INTEGRAL_DATA_DIR_ENV] = session_dir
         _SESSION_DATA_DIR = session_dir
+        import paths
+
+        paths.register_pytest_journal_write_root(session_dir, session=True)
         return _SESSION_DATA_DIR
 
     created = tempfile.mkdtemp(prefix="integral-pytest-data-")
     os.environ[INTEGRAL_DATA_DIR_ENV] = created
     _SESSION_DATA_DIR = created
     atexit.register(lambda: shutil.rmtree(created, ignore_errors=True))
+    import paths
+
+    paths.register_pytest_journal_write_root(created, session=True)
     return created
 
 

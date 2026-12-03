@@ -461,7 +461,7 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
     """
     import paths
 
-    paths.assert_journal_write_allowed_for_pytest(path)
+    paths.guard_journal_write_path(path)
     with _save_lock:
         retry_journal_save_artifact_cleanup(path)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)

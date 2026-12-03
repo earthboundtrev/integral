@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 
+import integral_io
 import paths
 import personal_dev_tracker
 import pytest
+import storage
 from vault import save_data_file
 
 
@@ -60,3 +62,27 @@ def test_save_allows_journal_under_pytest_data_dir() -> None:
     with open(journal, encoding="utf-8") as handle:
         reloaded = json.load(handle)
     assert reloaded["entries"] == {}
+
+
+def test_integral_io_atomic_json_write_refuses_standin_default() -> None:
+    standin_journal = os.environ[paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV]
+    with pytest.raises(ValueError, match="isolated test data folder"):
+        integral_io._atomic_json_write({"entries": {}}, standin_journal)
+
+
+def test_storage_save_refuses_standin_default(tmp_path: Path) -> None:
+    standin_journal = Path(os.environ[paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV])
+    before = standin_journal.read_bytes()
+    with pytest.raises(ValueError, match="isolated test data folder"):
+        storage.save({"entries": {}}, str(standin_journal))
+    assert standin_journal.read_bytes() == before
+
+
+def test_register_write_root_does_not_append_os_environ() -> None:
+    """Regression for Windows env length blow-up (CI run 47013933775)."""
+    import tempfile
+
+    before_len = len(os.environ)
+    for _ in range(40):
+        paths.register_pytest_journal_write_root(tempfile.mkdtemp())
+    assert len(os.environ) == before_len

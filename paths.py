@@ -14,8 +14,10 @@ APP_VERSION = "0.3.11.5.6"
 INTEGRAL_DATA_DIR_ENV = "INTEGRAL_DATA_DIR"
 INTEGRAL_TEST_BUILD_ENV = "INTEGRAL_TEST_BUILD"
 INTEGRAL_PYTEST_ACTIVE_ENV = "INTEGRAL_PYTEST_ACTIVE"
-INTEGRAL_PYTEST_WRITE_ROOTS_ENV = "INTEGRAL_PYTEST_WRITE_ROOTS"
 INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV = "INTEGRAL_PYTEST_STANDIN_JOURNAL"
+
+_PYTEST_SESSION_WRITE_ROOTS: set[str] = set()
+_PYTEST_EPHEMERAL_WRITE_ROOTS: set[str] = set()
 
 
 def _env_flag(name: str) -> bool:
@@ -114,16 +116,18 @@ def _pytest_journal_write_roots() -> list[str]:
     data_dir = os.environ.get(INTEGRAL_DATA_DIR_ENV, "").strip()
     if data_dir:
         roots.append(data_dir)
-    extra = os.environ.get(INTEGRAL_PYTEST_WRITE_ROOTS_ENV, "")
-    for part in extra.split(os.pathsep):
-        part = part.strip()
-        if part:
-            roots.append(part)
+    roots.extend(_PYTEST_SESSION_WRITE_ROOTS)
+    roots.extend(_PYTEST_EPHEMERAL_WRITE_ROOTS)
     return roots
 
 
-def register_pytest_journal_write_root(root: str) -> None:
-    """Register an explicit per-test temp root allowed for journal saves (#361)."""
+def reset_ephemeral_pytest_journal_write_roots() -> None:
+    """Clear per-test write roots (avoids unbounded env on Windows)."""
+    _PYTEST_EPHEMERAL_WRITE_ROOTS.clear()
+
+
+def register_pytest_journal_write_root(root: str, *, session: bool = False) -> None:
+    """Register a temp root allowed for journal saves during pytest (#361)."""
     if not running_under_pytest():
         return
     root = root.strip()
@@ -136,11 +140,20 @@ def register_pytest_journal_write_root(root: str) -> None:
     temp_root = os.path.realpath(tempfile.gettempdir())
     if not _is_path_within_dir(resolved, temp_root):
         return
-    existing = os.environ.get(INTEGRAL_PYTEST_WRITE_ROOTS_ENV, "")
-    parts = [p for p in existing.split(os.pathsep) if p.strip()]
-    if resolved not in parts:
-        parts.append(resolved)
-        os.environ[INTEGRAL_PYTEST_WRITE_ROOTS_ENV] = os.pathsep.join(parts)
+    target = _PYTEST_SESSION_WRITE_ROOTS if session else _PYTEST_EPHEMERAL_WRITE_ROOTS
+    target.add(resolved)
+
+
+def is_primary_journal_file(path: str) -> bool:
+    """True when ``path`` names the main journal file (``data.json``)."""
+    return os.path.basename(path) == "data.json"
+
+
+def guard_journal_write_path(path: str) -> None:
+    """Refuse live journal writes outside pytest temp data when under pytest."""
+    if not is_primary_journal_file(path):
+        return
+    assert_journal_write_allowed_for_pytest(path)
 
 
 def _is_standin_default_journal_dir(journal_dir: str) -> bool:

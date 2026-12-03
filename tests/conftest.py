@@ -148,11 +148,14 @@ def _session_standin_default_home(tmp_path_factory, pytestconfig) -> Iterator[Pa
 @pytest.fixture(autouse=True)
 def _per_test_integral_data_dir(tmp_path, monkeypatch) -> Iterator[None]:
     """Fresh ``INTEGRAL_DATA_DIR`` per test so journal state cannot leak (#361)."""
+    import paths
     from tests.integral_pytest_data import point_integral_data_dir
 
+    paths.reset_ephemeral_pytest_journal_write_roots()
     data_root = tmp_path / "integral-data"
     data_root.mkdir(exist_ok=True)
     point_integral_data_dir(monkeypatch, data_root)
+    paths.register_pytest_journal_write_root(str(tmp_path))
     yield
 
 
@@ -258,8 +261,16 @@ def _seed_stand_in_integral_tree(integral_dir: Path) -> None:
 def _diff_tree_checksums(before: dict[str, str], after: dict[str, str]) -> list[str]:
     changed: list[str] = []
     for key in sorted(set(before) | set(after)):
-        if before.get(key) != after.get(key):
-            changed.append(key)
+        b = before.get(key)
+        a = after.get(key)
+        if b == a:
+            continue
+        if key not in before:
+            changed.append(f"+{key}")
+        elif key not in after:
+            changed.append(f"-{key}")
+        else:
+            changed.append(f"~{key}")
     return changed
 
 

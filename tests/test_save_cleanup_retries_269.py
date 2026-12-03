@@ -16,6 +16,7 @@ import profiles
 import vault
 from integral_dialogs import show_security_dialog
 from tests.conftest import pump_tk, pump_tk_until
+from tests.integral_pytest_data import patch_journal_data_file
 from tests.test_data_payload_registry_177 import _minimal_v2_payload
 from vault import (
     _LEFTOVER_SAVE_TEMP_WARNING,
@@ -131,9 +132,9 @@ def test_startup_sweep_removes_leftover_temp_before_first_save(tmp_path, monkeyp
     temp_path = Path(save_temp_path(str(data_path)))
     temp_path.write_text("{}", encoding="utf-8")
 
+    patch_journal_data_file(monkeypatch, app_dir / "data.json")
     monkeypatch.setattr(paths, "user_data_dir", lambda: str(app_dir))
     monkeypatch.setattr(profiles, "get_app_dir", lambda: str(app_dir))
-    monkeypatch.setattr(paths, "data_file", lambda: str(app_dir / "data.json"))
     profiles.ensure_app_structure()
 
     sweep_journal_save_artifacts_at_startup()
