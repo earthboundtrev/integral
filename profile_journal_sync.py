@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 
+import paths
 import profiles
 import storage
 
@@ -81,7 +81,7 @@ def _validate_layout_before_io(safe_id: str) -> tuple[str, str, str]:
     app_dir = profiles.get_app_dir()
     profiles_root = profiles.get_profiles_root()
     profile_dir = os.path.join(profiles_root, safe_id)
-    journal_path = os.path.join(profile_dir, storage.DATA_FILE_NAME)
+    journal_path = paths.data_file()
 
     for component in (app_dir, profiles_root, profile_dir, journal_path):
         _refuse_link(component)
@@ -93,7 +93,6 @@ def _validate_layout_before_io(safe_id: str) -> tuple[str, str, str]:
 
     root_real = _profiles_root_real(profiles_root)
     _assert_contained(profile_dir, root_real)
-    _assert_contained(journal_path, root_real)
     return profiles_root, profile_dir, journal_path
 
 
@@ -138,50 +137,19 @@ def _same_file(path_a: str, path_b: str) -> bool:
     return os.path.normcase(os.path.abspath(path_a)) == os.path.normcase(os.path.abspath(path_b))
 
 
-def _safe_copy(src: str, dest: str) -> None:
-    safe_id = _validated_active_profile_id()
-    _profiles_root, profile_dir, journal_path = _validate_layout_before_io(safe_id)
-    if os.path.normcase(os.path.abspath(dest)) != os.path.normcase(os.path.abspath(journal_path)):
-        raise ProfileJournalSyncError(GENERIC_PROFILE_SYNC_ERROR)
-    _refuse_link(src)
-    _profiles_root, profile_dir, journal_path = _ensure_layout_after_validation(safe_id)
-    os.makedirs(profile_dir, exist_ok=True)
-    _refuse_link(profile_dir)
-    if os.path.lexists(journal_path):
-        _refuse_link(journal_path)
-    import paths
-
-    paths.guard_journal_write_path(dest)
-    shutil.copy2(src, dest)
-
-
 def sync_tracker_journal_to_active_profile(tracker_journal_path: str) -> None:
-    """Copy the journal file the tracker saves into the active profile artifact path."""
+    """Legacy hook: live journal is ``paths.data_file()`` (#178); no profile copy sync."""
     safe_id = _validated_active_profile_id()
-    _profiles_root, _profile_dir, journal_path = _validate_layout_before_io(safe_id)
-    dest = journal_path
-    if _same_file(tracker_journal_path, dest):
+    _validate_layout_before_io(safe_id)
+    live_path = paths.data_file()
+    if _same_file(tracker_journal_path, live_path):
         return
-    if not os.path.isfile(tracker_journal_path):
-        return
-    _refuse_link(tracker_journal_path)
-    _safe_copy(tracker_journal_path, dest)
 
 
 def sync_active_profile_journal_to_tracker(tracker_journal_path: str) -> None:
-    """After profile backup import, mirror restored profile data.json to the tracker path."""
+    """Legacy hook after backup import: restore already targets the live journal (#178)."""
     safe_id = _validated_active_profile_id()
     _validate_layout_before_io(safe_id)
-    _profiles_root, _profile_dir, journal_path = _ensure_layout_after_validation(safe_id)
-    src = journal_path
-    if _same_file(src, tracker_journal_path):
+    live_path = paths.data_file()
+    if _same_file(live_path, tracker_journal_path):
         return
-    if not os.path.isfile(src):
-        return
-    _refuse_link(src)
-    tracker_dir = os.path.dirname(tracker_journal_path)
-    os.makedirs(tracker_dir, exist_ok=True)
-    import paths
-
-    paths.guard_journal_write_path(tracker_journal_path)
-    shutil.copy2(src, tracker_journal_path)

@@ -285,11 +285,11 @@ def test_plaintext_vault_unlock_mismatch_never_reencrypts_or_sets_session(
 
 
 def test_plaintext_vault_unlock_matching_confirm_restores_and_encrypts(
-    tk_root, temp_app, tmp_path,
+    tk_root, temp_app, tmp_path, immediate_threads,
 ):
+    _seed_data_file(_minimal_v2_payload(), encrypted=False, passphrase=None)
     plain_zip = str(tmp_path / "plain.zip")
     backup.export_backup(plain_zip, profile_id="default")
-    _seed_data_file(_minimal_v2_payload(), encrypted=False, passphrase=None)
     data_path = paths.data_file()
     passphrase = "vault-secret-12"
 
@@ -446,7 +446,8 @@ def test_legacy_json_restore_keeps_backup_notes_with_stale_profile(temp_app, tmp
     assert stale_marker not in json.dumps(restored)
 
 
-def test_legacy_json_wrong_sync_direction_restores_stale_notes(temp_app, tmp_path):
+def test_wrong_sync_direction_no_longer_overwrites_live_restore(temp_app, tmp_path):
+    """Profile-copy sync is a no-op (#178); live restore must keep backup notes."""
     backup_marker = "legacy-json-backup-notes"
     stale_marker = "stale-profile-before-restore"
     legacy = tmp_path / "legacy.json"
@@ -464,8 +465,8 @@ def test_legacy_json_wrong_sync_direction_restores_stale_notes(temp_app, tmp_pat
 
     with open(data_path, encoding="utf-8") as handle:
         on_disk = json.load(handle)
-    assert _day_notes(on_disk, day="2000-01-01") == stale_marker
-    assert backup_marker not in json.dumps(on_disk)
+    assert _day_notes(on_disk) == backup_marker
+    assert stale_marker not in json.dumps(on_disk)
 
 
 def test_profile_zip_restore_keeps_backup_notes_with_stale_profile(temp_app, tmp_path):

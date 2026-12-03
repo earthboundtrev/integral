@@ -13,6 +13,7 @@ pytest.importorskip("cryptography")
 
 import backup
 import backup_dialog_ui
+import paths
 import personal_dev_tracker
 import profile_journal_sync
 import profiles
@@ -57,14 +58,15 @@ def tk_root():
 def test_restore_reencrypt_failure_removes_new_profile_journal_ui(
     tk_root, temp_app, tmp_path, immediate_threads,
 ):
-    """UI restore: import succeeds, re-encrypt fails, profile data.json created during restore is removed."""
+    """UI restore: re-encrypt fails; live journal rolls back (no separate profile copy #178)."""
     enc = str(tmp_path / "vault-restore.enc")
     profiles.set_active_profile("default")
-    profile_path = profile_journal_sync.resolved_active_profile_data_path()
-    assert profile_path
-    if os.path.lexists(profile_path):
-        os.remove(profile_path)
-    assert not os.path.lexists(profile_path)
+    live_path = paths.data_file()
+    stale_profile_path = os.path.join(profiles.get_profile_dir("default"), "data.json")
+    os.makedirs(os.path.dirname(stale_profile_path), exist_ok=True)
+    with open(stale_profile_path, "w", encoding="utf-8") as handle:
+        handle.write('{"stale-marker": true}')
+    stale_before = open(stale_profile_path, "rb").read()
 
     payload = _minimal_v2_payload()
     _seed_data_file(payload)
@@ -121,20 +123,23 @@ def test_restore_reencrypt_failure_removes_new_profile_journal_ui(
         )
 
     assert GENERIC_REENCRYPT_ERROR in banner._message_var.get()
-    assert not os.path.lexists(profile_path)
+    assert os.path.isfile(live_path)
+    assert open(stale_profile_path, "rb").read() == stale_before
 
 
 def test_restore_import_failure_removes_new_profile_journal_ui(
     tk_root, temp_app, tmp_path, immediate_threads,
 ):
-    """UI restore: import fails after creating profile artifacts; rollback removes new profile journal."""
+    """Import failure rolls back live journal; stale profile copy is not created (#178)."""
     enc = str(tmp_path / "fail-import.enc")
     backup.export_backup(enc, passphrase="twelve-char-pp")
     profiles.set_active_profile("default")
-    profile_path = profile_journal_sync.resolved_active_profile_data_path()
-    assert profile_path
-    if os.path.lexists(profile_path):
-        os.remove(profile_path)
+    live_path = paths.data_file()
+    stale_profile_path = os.path.join(profiles.get_profile_dir("default"), "data.json")
+    os.makedirs(os.path.dirname(stale_profile_path), exist_ok=True)
+    with open(stale_profile_path, "w", encoding="utf-8") as handle:
+        handle.write('{"stale-marker": true}')
+    stale_before = open(stale_profile_path, "rb").read()
     _seed_data_file(_minimal_v2_payload())
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     banner = tracker.ensure_status_banner()
@@ -175,4 +180,5 @@ def test_restore_import_failure_removes_new_profile_journal_ui(
         _find_button(dialog, "Restore", exclude="from").invoke()
         pump_tk_until(tk_root, lambda: call_count > 0, timeout_s=3.0)
 
-    assert not os.path.lexists(profile_path)
+    assert os.path.isfile(live_path)
+    assert open(stale_profile_path, "rb").read() == stale_before

@@ -15,13 +15,12 @@ from tests.test_backup import temp_app  # noqa: F401
 
 
 def _write_profile_note(profile_id: str, marker: str) -> None:
+    profiles.set_active_profile(profile_id)
     data = storage.load()
     data.setdefault("entries", {})["2099-01-01"] = {
         "Emotional Wellbeing": {"rating": 1, "checklist": {}, "metrics": {}, "notes": marker}
     }
-    path = os.path.join(profiles.get_profile_dir(profile_id), "data.json")
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2)
+    storage.save(data)
 
 
 def test_replace_removes_extra_profile_and_creative_preserves_bak(temp_app, tmp_path, monkeypatch):
@@ -86,7 +85,9 @@ def test_replace_failure_rolls_back_aside_moves(temp_app, tmp_path, monkeypatch)
 
     profiles.create_profile("extra")
     _write_profile_note("extra", "extra-live")
-    extra_data = os.path.join(profiles.get_profiles_root(), "extra", "data.json")
+    import paths
+
+    extra_data = paths.data_file()
     assert os.path.isfile(extra_data)
     live_text = open(extra_data, encoding="utf-8").read()
 
@@ -121,9 +122,7 @@ def test_replace_leaves_profile_sidecar_files(temp_app, tmp_path, monkeypatch):
     monkeypatch.setattr(backup.paths, "creative_projects_dir", lambda: creative_root)
     profiles.set_active_profile("default")
     default_dir = profiles.get_profile_dir("default")
-    data_path = os.path.join(default_dir, "data.json")
-    with open(data_path, "w", encoding="utf-8") as handle:
-        json.dump({"entries": {}, "categories": storage.get_default_categories()}, handle)
+    storage.save({"entries": {}, "categories": storage.get_default_categories()})
 
     zip_path = str(tmp_path / "s.zip")
     backup.export_backup(zip_path, profile_id="default")

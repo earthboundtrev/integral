@@ -44,6 +44,39 @@ MANIFEST_NAME = "manifest.json"
 PROFILE_ARTIFACTS = ("data.json", "fitness.db")
 CREATIVE_PREFIX = "creative/"
 
+
+def _is_active_profile_id(profile_id: str) -> bool:
+    safe_id = profiles.require_safe_profile_id(profile_id)
+    return safe_id == profiles.get_active_profile_id()
+
+
+def _export_journal_path(profile_id: str) -> str | None:
+    """Live journal for backup export (#178); only the active profile has journal data."""
+    if not _is_active_profile_id(profile_id):
+        return None
+    return paths.data_file()
+
+
+def _import_journal_path(profile_id: str) -> str:
+    """Canonical live journal path for backup restore (#178)."""
+    profiles.require_safe_profile_id(profile_id)
+    return paths.data_file()
+
+
+def _live_fitness_db_path(profile_id: str) -> str:
+    from progression.db import get_fitness_db_path
+
+    return get_fitness_db_path(profile_id)
+
+
+def _import_artifact_path(profile_id: str, filename: str) -> str | None:
+    if filename == storage.DATA_FILE_NAME:
+        return _import_journal_path(profile_id)
+    if filename == "fitness.db":
+        return _live_fitness_db_path(profile_id)
+    return None
+
+
 ENCRYPTED_BACKUP_MAGIC = b"INTGRBAK"
 ENCRYPTED_BACKUP_FORMAT_VERSION = 1
 ENCRYPTED_BACKUP_KDF_ITERATIONS = 600_000
@@ -379,25 +412,22 @@ def _manifest_profile_ids(manifest: dict) -> list[str]:
 
 def _write_profile_files(zf: zipfile.ZipFile, profile_id: str) -> list[str]:
     included: list[str] = []
-    profile_dir = profiles.get_profile_dir(profile_id)
-    data_path = os.path.join(profile_dir, storage.DATA_FILE_NAME)
-    if os.path.exists(data_path):
-        arcname = f"profiles/{profile_id}/{storage.DATA_FILE_NAME}"
-        zf.write(data_path, arcname)
-        included.append(arcname)
+    arc_data = f"profiles/{profile_id}/{storage.DATA_FILE_NAME}"
+    live_journal = _export_journal_path(profile_id)
+    if live_journal and os.path.isfile(live_journal):
+        zf.write(live_journal, arc_data)
     else:
-        arcname = f"profiles/{profile_id}/{storage.DATA_FILE_NAME}"
         zf.writestr(
-            arcname,
+            arc_data,
             json.dumps(storage.empty_data(), indent=2, ensure_ascii=False),
         )
-        included.append(arcname)
+    included.append(arc_data)
 
-    fitness_path = os.path.join(profile_dir, "fitness.db")
-    if os.path.exists(fitness_path):
-        arcname = f"profiles/{profile_id}/fitness.db"
-        zf.write(fitness_path, arcname)
-        included.append(arcname)
+    fitness_path = _live_fitness_db_path(profile_id)
+    if os.path.isfile(fitness_path):
+        arc_fitness = f"profiles/{profile_id}/fitness.db"
+        zf.write(fitness_path, arc_fitness)
+        included.append(arc_fitness)
     return included
 
 
@@ -477,15 +507,20 @@ def _assert_path_within_root(dest_path: str, root: str) -> None:
 
 def _install_profile_artifacts(staging_profiles: str, profile_id: str) -> None:
     safe_id = profiles.require_safe_profile_id(profile_id)
-    dest_dir = profiles.get_profile_dir(safe_id)
-    os.makedirs(dest_dir, exist_ok=True)
     staged_dir = os.path.join(staging_profiles, safe_id)
     if not os.path.isdir(staged_dir):
         return
     for filename in PROFILE_ARTIFACTS:
         src = os.path.join(staged_dir, filename)
-        if os.path.isfile(src):
-            shutil.copy2(src, os.path.join(dest_dir, filename))
+        if not os.path.isfile(src):
+            continue
+        dest = _import_artifact_path(safe_id, filename)
+        if dest is None:
+            continue
+        if filename == storage.DATA_FILE_NAME:
+            paths.guard_journal_write_path(dest)
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        shutil.copy2(src, dest)
 
 
 @dataclass
@@ -883,8 +918,6 @@ def _replace_profile_artifacts_from_staging(
     ledger: ReplaceAsideLedger,
 ) -> None:
     safe_id = profiles.require_safe_profile_id(profile_id)
-    dest_dir = profiles.get_profile_dir(safe_id)
-    os.makedirs(dest_dir, exist_ok=True)
     staged_dir = os.path.join(staging_profiles, safe_id)
     if not os.path.isdir(staged_dir):
         return
@@ -892,8 +925,12 @@ def _replace_profile_artifacts_from_staging(
         staged_src = os.path.join(staged_dir, filename)
         if not os.path.isfile(staged_src):
             continue
-        dest = os.path.join(dest_dir, filename)
-        aside_key = f"profiles-replaced/{safe_id}/{filename}"
+        dest = _import_artifact_path(safe_id, filename)
+        if dest is None:
+            continue
+        if filename == storage.DATA_FILE_NAME:
+            paths.guard_journal_write_path(dest)
+        aside_key = f"live-replaced/{safe_id}/{filename}"
         _atomic_install_staged_file(staged_src, dest, ledger, aside_key)
 
 

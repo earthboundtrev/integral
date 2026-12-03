@@ -1,4 +1,3 @@
-import json
 import os
 
 import profiles
@@ -7,12 +6,15 @@ DATA_FILE_NAME = "data.json"
 
 
 def get_data_dir():
-    profiles.ensure_app_structure()
-    return profiles.get_profile_dir()
+    import paths
+
+    return os.path.dirname(paths.data_file()) or paths.user_data_dir()
 
 
 def get_data_path():
-    return os.path.join(get_data_dir(), DATA_FILE_NAME)
+    import paths
+
+    return paths.data_file()
 
 
 def get_default_categories():
@@ -123,13 +125,14 @@ def ensure_data_dir():
 
 def load(data_path=None):
     path = data_path or get_data_path()
+    from vault import load_data_file
+
     ensure_data_dir()
     if not os.path.exists(path):
         data = empty_data()
         save(data, path)
         return data
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    data = load_data_file(path, passphrase=None)
     data.setdefault("categories", get_default_categories())
     data.setdefault("entries", {})
     return data
