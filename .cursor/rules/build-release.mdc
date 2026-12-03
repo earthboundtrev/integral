@@ -30,8 +30,9 @@ User-writable data → `data_file()` / `user_data_dir()` only — never beside e
 ## Release checklist
 
 - [ ] `python -m pytest` passes
-- [ ] `.\scripts\build_exe.ps1` / `.\build.ps1` succeeds
-- [ ] Zip `dist\Integral\` → `Integral-v{VERSION}-windows.zip` (match `APP_VERSION` in `paths.py`)
+- [ ] Tag `v{VERSION}` on `main` with `APP_VERSION` in `paths.py` matching the tag
+- [ ] Windows EXE workflow builds onefile exe + `SHA256SUMS` and publishes GitHub Release assets (do **not** commit `*.zip` / `*.exe` to the repo)
+- [ ] Local sanity (optional): `.\build-onefile.ps1` then `.\scripts\package_release_assets.ps1`
 - [ ] Release notes mention `%APPDATA%\Integral\data.json` backup path
 - [ ] Do not attach user `data/` to release artifacts
 - [ ] **README Features gate (required)** — before committing the release zip/tag:
@@ -43,34 +44,21 @@ User-writable data → `data_file()` / `user_data_dir()` only — never beside e
 
 ## Release hygiene (required on every version push)
 
-Keep **one** current release on `main` — not a pile of old zips and tags.
+Release binaries live on **GitHub Releases**, not in git.
 
-1. **Zip artifacts in repo root**
-   - Add only `Integral-v{VERSION}-windows.zip` for the version you are shipping
-   - `git rm` every older `Integral-v*-windows.zip` before committing the new one
+1. Bump `APP_VERSION` in `paths.py` and update `CHANGELOG.md` on `main` (no `*.zip` / `*.exe` in commits — `.gitignore` blocks them).
+2. Tag `v{VERSION}` on the release commit and push the tag; CI uploads `Integral-v{VERSION}.exe` + `SHA256SUMS`.
+3. **GitHub Release** — workflow attaches assets; supersede old release binaries on GitHub when republishing a tag if needed.
+4. **Commit message** — use `Release v{VERSION}: <short summary>.` to match existing history.
+5. **History purge** — old committed zips/exe in git history are purged manually by the maintainer when ready (#139); agents do not force-push.
 
-2. **Git tags**
-   - Create tag `v{VERSION}` for the release commit
-   - Delete all older local tags: `git tag -l "v*" | Where-Object { $_ -ne "v{VERSION}" } | ForEach-Object { git tag -d $_ }`
-   - After push, delete stale remote tags: `git push origin --delete <old-tag>` for each removed tag (or batch delete)
-
-3. **GitHub Release** (when publishing)
-   - Attach only the new zip; remove or supersede prior release assets on GitHub if applicable
-
-4. **Commit message**
-   - Use `Release v{VERSION}: <short summary>.` to match existing history
-
-Example (replacing v0.2.8 with v0.2.9):
+Example:
 
 ```powershell
-git rm Integral-v0.2.8-windows.zip
-Compress-Archive -Path dist\Integral\* -DestinationPath Integral-v0.2.9-windows.zip
-git add Integral-v0.2.9-windows.zip paths.py CHANGELOG.md ...
-git commit -m "Release v0.2.9: Windows reminders and midnight day rollover."
+# On main after version bump + changelog:
 git tag -a v0.2.9 -m "Integral v0.2.9"
-git tag -d v0.2.8
 git push origin main v0.2.9
-git push origin --delete v0.2.8
+# CI builds exe + SHA256SUMS and publishes the GitHub Release for v0.2.9
 ```
 
 ## Do not

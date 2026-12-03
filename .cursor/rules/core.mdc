@@ -164,7 +164,7 @@ Working tree should be clean (or only intentional WIP). Branch should include la
 - **Architecture** → `docs/architecture.md`
 - **Roadmap** → `docs/ROADMAP.md` — update when shipping roadmap-tier features
 - **User-facing features** → update root `README.md` **Features** section in the same PR (`.cursor/rules/documentation.mdc`)
-- **Releases** → build with `.\build.ps1`; attach zip to GitHub Releases
+- **Releases** → push `v*` tag; CI publishes GitHub Release assets (`Integral-v{version}.exe` + `SHA256SUMS`)
 
 ## Build & release
 
@@ -175,12 +175,11 @@ Working tree should be clean (or only intentional WIP). Branch should include la
 
 ### Release hygiene (required when shipping a version)
 
-On every release push to `main`, keep **only the latest** artifact and tag:
+On every release push to `main`:
 
-1. `git rm` older `Integral-v*-windows.zip` files; add only the new zip matching `APP_VERSION` in `paths.py`
-2. Tag `v{VERSION}` on the release commit; delete all older `v*` tags locally and on `origin`
-3. Push `main` and the new tag; `git push origin --delete` each stale remote tag
-4. **Validate README** — compare CHANGELOG / commits since last tag; if any user-facing feature shipped, `README.md` Features (“What you get”) must already mention it before the release commit is pushed. See `.cursor/rules/build-release.mdc` → **README Features gate**.
+1. Do **not** commit release `*.zip` / `*.exe` (`.gitignore`); binaries publish via GitHub Releases on `v*` tag push.
+2. Tag `v{VERSION}` matching `APP_VERSION` in `paths.py` and push the tag; CI uploads `SHA256SUMS` + the versioned exe.
+3. **Validate README** — compare CHANGELOG / commits since last tag; if any user-facing feature shipped, `README.md` Features (“What you get”) must already mention it before the release commit is pushed. See `.cursor/rules/build-release.mdc` → **README Features gate**.
 
 Full checklist and PowerShell examples: `.cursor/rules/build-release.mdc` → **Release hygiene**.
 

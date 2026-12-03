@@ -52,4 +52,4 @@ if ($appVersion -match '-') {
 "integral_version=$appVersion" >> $env:GITHUB_OUTPUT
 "integral_prerelease=$prerelease" >> $env:GITHUB_OUTPUT
 "integral_asset_exe=Integral-v$appVersion.exe" >> $env:GITHUB_OUTPUT
-"integral_asset_sha=Integral-v$appVersion.exe.sha256" >> $env:GITHUB_OUTPUT
+"integral_asset_sums=SHA256SUMS" >> $env:GITHUB_OUTPUT
