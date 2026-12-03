@@ -779,10 +779,12 @@ class PersonalDevelopmentTracker:
         self._retheme_open_windows()
         self._update_theme_reopen_banner()
 
-    def merge_categories_with_defaults(self, stored: dict | None) -> dict:
+    def merge_categories_with_defaults(
+        self, stored: dict | None, *, persist: bool = True
+    ) -> tuple[dict, bool]:
         defaults = self.get_default_categories()
         if not stored:
-            return defaults
+            return defaults, False
 
         merged = dict(stored)
         changed = False
@@ -810,9 +812,9 @@ class PersonalDevelopmentTracker:
                     cat.setdefault("metrics", []).append(metric)
                     changed = True
 
-        if changed:
+        if changed and persist:
             self.save_data(categories=merged)
-        return merged
+        return merged, changed
 
     def load_data(self) -> None:
         ensure_data_file()
@@ -873,7 +875,10 @@ class PersonalDevelopmentTracker:
             self._extra_top_level = extract_extra_top_level(migrated)
             hydrate_registered_from_migrated(self, migrated)
             apply_ephemeral_from_migrated(self, migrated)
-            self.categories = self.merge_categories_with_defaults(migrated.get("categories"))
+            self.categories, category_merge_dirty = self.merge_categories_with_defaults(
+                migrated.get("categories"),
+                persist=False,
+            )
             self.entries = migrated.get("entries", {})
             self.settings = normalize_notification_settings(
                 {**{"dark_mode": False}, **migrated.get("settings", {})}
@@ -939,7 +944,7 @@ class PersonalDevelopmentTracker:
                             "Your data is safe. Backups were created if migration started.",
                         )
 
-            dirty = migration_dirty
+            dirty = migration_dirty or category_merge_dirty
             if sync_fitness_sessions_to_entries(self.entries, self.settings.get("fitness")):
                 dirty = True
             qc_flags = dict(self.settings.get("quick_capture") or {})
