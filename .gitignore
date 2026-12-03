@@ -5,3 +5,7 @@ dist/
 build/
 data/
 *.spec.bak
+
+# Release binaries — publish via GitHub Releases only (#139)
+*.zip
+*.exe
