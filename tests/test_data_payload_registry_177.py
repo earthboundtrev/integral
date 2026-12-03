@@ -79,16 +79,6 @@ def _clear_ephemeral_registry():
     clear_ephemeral_top_level_keys()
 
 
-@pytest.fixture(autouse=True)
-def _sync_tracker_data_file(monkeypatch):
-    """Keep personal_dev_tracker.DATA_FILE aligned with isolated paths.data_file()."""
-    monkeypatch.setattr(
-        personal_dev_tracker,
-        "DATA_FILE",
-        paths.data_file(),
-    )
-
-
 @pytest.fixture
 def tk_root():
     root = tk.Tk()
@@ -207,10 +197,12 @@ def test_unknown_keys_survive_save_and_reload(tk_root):
 def test_frozen_user_data_path_same_behavior(monkeypatch, tmp_path, tk_root):
     appdata = tmp_path / "AppData" / "Roaming" / "Integral"
     appdata.mkdir(parents=True)
+    from tests.integral_pytest_data import point_integral_data_dir
+
     monkeypatch.setattr(paths, "is_frozen", lambda: True)
     monkeypatch.setattr(paths, "user_data_dir", lambda: str(appdata))
+    point_integral_data_dir(monkeypatch, appdata)
     data_path = paths.data_file()
-    monkeypatch.setattr(personal_dev_tracker, "DATA_FILE", data_path)
     assert data_path == os.path.join(str(appdata), "data.json")
 
     expected_extra = _unknown_extras()

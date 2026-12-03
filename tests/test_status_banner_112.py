@@ -207,7 +207,8 @@ class TestSaveFailureBanner(unittest.TestCase):
         root = tk.Tk()
         root.withdraw()
         try:
-            from personal_dev_tracker import DATA_FILE, PersonalDevelopmentTracker
+            from paths import data_file
+            from personal_dev_tracker import PersonalDevelopmentTracker
 
             host = tk.Frame(root)
             host.pack()
@@ -239,7 +240,7 @@ class TestSaveFailureBanner(unittest.TestCase):
                 PersonalDevelopmentTracker._flush_save(tracker, sync=True)
             root.update()
             self.assertEqual(banner._kind, "error")
-            self.assertIn("data.json", banner._message_var.get() or DATA_FILE)
+            self.assertIn("data.json", banner._message_var.get() or data_file())
             self.assertIsNone(tracker._pending_save_payload)
             self.assertEqual(mock_save.call_count, 1)
         finally:

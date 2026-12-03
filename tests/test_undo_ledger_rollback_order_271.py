@@ -37,7 +37,6 @@ def test_load_data_runs_only_after_data_json_exists_on_undo_failure(
 
     import personal_dev_tracker as pdt_mod
 
-    monkeypatch.setattr(pdt_mod, "DATA_FILE", data_path)
     tracker = pdt_mod.PersonalDevelopmentTracker(tk_root)
 
     rollback_started = threading.Event()
@@ -92,7 +91,6 @@ def test_deferred_save_flushes_after_restore_operation(temp_app, tmp_path, monke
 
     _seed_data_file(_minimal_v2_payload())
     data_path = paths.data_file()
-    monkeypatch.setattr(pdt_mod, "DATA_FILE", data_path)
     root = create_tk_root(withdraw=True)
     try:
         tracker = pdt_mod.PersonalDevelopmentTracker(root)

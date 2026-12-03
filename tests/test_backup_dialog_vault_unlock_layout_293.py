@@ -36,9 +36,6 @@ _DIALOG_GEOMETRIES = ("580x520", "560x420")
 _DIALOG_SCALINGS = (1.333, 2.0)
 
 
-@pytest.fixture(autouse=True)
-def _sync_data_file(monkeypatch):
-    monkeypatch.setattr(pdt_mod, "DATA_FILE", paths.data_file())
 
 
 @pytest.fixture(autouse=True)

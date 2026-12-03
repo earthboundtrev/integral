@@ -49,9 +49,6 @@ class _ImmediateThread:
             self._target()
 
 
-@pytest.fixture(autouse=True)
-def _sync_data_file(monkeypatch):
-    monkeypatch.setattr(personal_dev_tracker, "DATA_FILE", paths.data_file())
 
 
 @pytest.fixture(autouse=True)

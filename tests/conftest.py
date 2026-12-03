@@ -110,8 +110,14 @@ def _register_tempfile_mkdtemp_for_journal_writes() -> Iterator[None]:
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _session_standin_default_home(tmp_path_factory, pytestconfig) -> Path:
+def _session_standin_default_home(tmp_path_factory, pytestconfig) -> Iterator[Path]:
     """Fake default HOME/APPDATA with dummy Integral data — must stay untouched (#361)."""
+    import paths
+
+    saved_home = os.environ.get("HOME")
+    saved_appdata = os.environ.get("APPDATA")
+    saved_standin_journal = os.environ.get(paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV)
+
     standin_home = tmp_path_factory.mktemp("standin-default-home")
     if sys.platform == "win32":
         integral_dir = standin_home / "AppData" / "Roaming" / "Integral"
@@ -119,11 +125,35 @@ def _session_standin_default_home(tmp_path_factory, pytestconfig) -> Path:
     else:
         integral_dir = standin_home / ".integral"
     _seed_stand_in_integral_tree(integral_dir)
-    os.environ["INTEGRAL_PYTEST_STANDIN_JOURNAL"] = str(integral_dir / "data.json")
+    os.environ[paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV] = str(integral_dir / "data.json")
     os.environ["HOME"] = str(standin_home)
     pytestconfig._integral_standin_home = standin_home  # type: ignore[attr-defined]
     pytestconfig._integral_standin_checksums_before = _sha256_tree(standin_home)  # type: ignore[attr-defined]
-    return standin_home
+    yield standin_home
+
+    if saved_home is not None:
+        os.environ["HOME"] = saved_home
+    else:
+        os.environ.pop("HOME", None)
+    if saved_appdata is not None:
+        os.environ["APPDATA"] = saved_appdata
+    else:
+        os.environ.pop("APPDATA", None)
+    if saved_standin_journal is not None:
+        os.environ[paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV] = saved_standin_journal
+    else:
+        os.environ.pop(paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV, None)
+
+
+@pytest.fixture(autouse=True)
+def _per_test_integral_data_dir(tmp_path, monkeypatch) -> Iterator[None]:
+    """Fresh ``INTEGRAL_DATA_DIR`` per test so journal state cannot leak (#361)."""
+    from tests.integral_pytest_data import point_integral_data_dir
+
+    data_root = tmp_path / "integral-data"
+    data_root.mkdir(exist_ok=True)
+    point_integral_data_dir(monkeypatch, data_root)
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -225,13 +255,22 @@ def _seed_stand_in_integral_tree(integral_dir: Path) -> None:
     (integral_dir / "backups" / "backup.zip").write_bytes(b"PK\x03\x04")
 
 
+def _diff_tree_checksums(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    changed: list[str] = []
+    for key in sorted(set(before) | set(after)):
+        if before.get(key) != after.get(key):
+            changed.append(key)
+    return changed
+
+
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     standin = session.config._integral_standin_home  # type: ignore[attr-defined]
     if standin is None:
         return
     before = session.config._integral_standin_checksums_before  # type: ignore[attr-defined]
     after = _sha256_tree(standin)
-    assert before == after, "Stand-in default Integral data folder was modified during pytest"
+    changed = _diff_tree_checksums(before, after)
+    assert not changed, f"Stand-in default Integral data modified: {changed}"
 
 
 def pytest_configure(config: pytest.Config) -> None:

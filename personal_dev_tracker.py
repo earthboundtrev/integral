@@ -50,7 +50,8 @@ import practices
 import youtube_takeout
 from milestones import merge_milestones, milestone_summary
 from notifications import ReminderScheduler, normalize_notification_settings, show_windows_notification
-from paths import APP_NAME, APP_VERSION, data_file, ensure_data_file, icon_path, show_test_build_window_marker
+import paths
+from paths import APP_NAME, APP_VERSION, ensure_data_file, icon_path, show_test_build_window_marker
 from progression.sessions import bridge_fitness_to_daily_entries, sync_fitness_sessions_to_entries
 import streak
 from theme import (
@@ -120,7 +121,7 @@ INLINE_TODO_PLACEHOLDER = "Add a todo… (Enter to save, Ctrl+Shift+T from anywh
 
 def __getattr__(name: str):
     if name == "DATA_FILE":
-        return data_file()
+        return paths.data_file()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Environment variables for debugging and performance measurement (issue #135)
@@ -163,7 +164,7 @@ class PersonalDevelopmentTracker:
         self.day_plans: dict = day_plans.empty_day_plans()
         self.program_state: dict = {}
         self.programs: dict = load_program_definitions()
-        self.data_path = data_file()
+        self.data_path = paths.data_file()
         self.vault_passphrase: str | None = None
         self.theme = get_theme(False)
         self._insights_cache = None
@@ -797,7 +798,7 @@ class PersonalDevelopmentTracker:
 
     def load_data(self) -> None:
         ensure_data_file()
-        journal_path = data_file()
+        journal_path = paths.data_file()
         self.data_path = journal_path
         if os.path.exists(journal_path):
             def on_recovery_prompt(bak_path, bak_timestamp):
@@ -1053,7 +1054,7 @@ class PersonalDevelopmentTracker:
             self._save_after_callbacks.append(on_complete)
         payload = self._payload(recompute_fitness=recompute_fitness)
         self._pending_save_payload = payload
-        journal_path = data_file()
+        journal_path = paths.data_file()
         self.data_path = journal_path
         os.makedirs(os.path.dirname(journal_path), exist_ok=True)
         if flush:
@@ -1087,7 +1088,7 @@ class PersonalDevelopmentTracker:
     def _show_save_error_banner(self, error: BaseException | None) -> None:
         logging.error("Save failed: %s", error)
         banner = self.ensure_status_banner()
-        file_label = os.path.basename(data_file()) or "data.json"
+        file_label = os.path.basename(paths.data_file()) or "data.json"
         detail = str(error) if error else "Could not save your data."
         banner.show_error(f"Save failed: {detail}", file_name=file_label)
 
@@ -1134,7 +1135,7 @@ class PersonalDevelopmentTracker:
 
         encrypted = bool(self.settings.get("encryption_enabled"))
         passphrase = self.vault_passphrase
-        path = data_file()
+        path = paths.data_file()
         self.data_path = path
 
         def write() -> None:

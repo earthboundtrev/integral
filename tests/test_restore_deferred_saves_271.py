@@ -41,7 +41,6 @@ def tracker_with_data(tk_root, temp_app, monkeypatch):
     import personal_dev_tracker as pdt_mod
 
     _seed_data_file(_minimal_v2_payload())
-    monkeypatch.setattr(pdt_mod, "DATA_FILE", paths.data_file())
     return pdt_mod.PersonalDevelopmentTracker(tk_root)
 
 
@@ -63,7 +62,6 @@ def test_undo_success_discards_queued_saves(temp_app, tmp_path, monkeypatch, tk_
     app_dir, zip_path, creative_root = _seed_replace_scenario(temp_app, tmp_path, monkeypatch)
     _seed_data_file(_minimal_v2_payload())
     data_path = paths.data_file()
-    monkeypatch.setattr(pdt_mod, "DATA_FILE", data_path)
     tracker = pdt_mod.PersonalDevelopmentTracker(tk_root)
     tracker.data_path = data_path
 
@@ -102,7 +100,6 @@ def test_restore_success_discards_queued_saves(temp_app, tmp_path, monkeypatch, 
     app_dir, zip_path, creative_root = _seed_replace_scenario(temp_app, tmp_path, monkeypatch)
     _seed_data_file(_minimal_v2_payload())
     data_path = paths.data_file()
-    monkeypatch.setattr(pdt_mod, "DATA_FILE", data_path)
     tracker = pdt_mod.PersonalDevelopmentTracker(tk_root)
     tracker.data_path = data_path
 
@@ -144,7 +141,6 @@ def test_restore_rollback_replays_queued_save(temp_app, tmp_path, monkeypatch, t
 
     _seed_data_file(_minimal_v2_payload())
     data_path = paths.data_file()
-    monkeypatch.setattr(pdt_mod, "DATA_FILE", data_path)
     tracker = pdt_mod.PersonalDevelopmentTracker(tk_root)
     tracker.data_path = data_path
     before = open(data_path, encoding="utf-8").read()

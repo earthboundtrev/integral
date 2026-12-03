@@ -208,9 +208,6 @@ def test_wait_for_in_flight_save_uses_sleep_not_tight_update(tk_root):
     assert poll_count["n"] <= len(sleeps) + 1
 
 
-@pytest.fixture(autouse=True)
-def _sync_tracker_data_file(monkeypatch):
-    monkeypatch.setattr(personal_dev_tracker, "DATA_FILE", paths.data_file())
 
 
 def test_change_passphrase_confirm_cancel_is_silent(tk_root, request):
