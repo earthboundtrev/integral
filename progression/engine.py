@@ -50,10 +50,6 @@ def first_unmet_prerequisite_finish_phrase(
     if not progression_locks_enabled(settings):
         return None
 
-    progress = repo.get_user_progress(exercise_id)
-    if progress is not None and progress.status == "locked":
-        return None
-
     for edge in repo.list_incoming_edges(exercise_id):
         if edge.edge_type != "prerequisite":
             continue

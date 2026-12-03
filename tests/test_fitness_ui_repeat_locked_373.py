@@ -257,6 +257,13 @@ def test_locked_repeat_shows_save_confirm_and_partial_save(tmp_path, tk_root):
 
     _buttons_with_text(dialog, "Save Session")[0].invoke()
     pump_tk(tk_root, 15)
+    dialog.event_generate("<Return>")
+    pump_tk(tk_root, 10)
+    assert dialog.winfo_exists()
+    assert len([s for s in repo.list_workout_sessions(limit=50) if s.date == "2026-03-01"]) == 0
+
+    _buttons_with_text(dialog, "Save Session")[0].invoke()
+    pump_tk(tk_root, 15)
     _buttons_with_text(dialog, "Save 1 exercises")[0].invoke()
     pump_tk(tk_root, 40)
 

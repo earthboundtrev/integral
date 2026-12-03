@@ -194,7 +194,7 @@ def format_partial_save_success_suffix(left_out: list[dict]) -> str:
         if phrase:
             parts.append(f"{name} was left out: {phrase}.")
         else:
-            parts.append(f"{name} was left out: finish earlier steps first.")
+            parts.append(f"{name} was left out: {LOCK_FINISH_FALLBACK}.")
     return " ".join(parts)
 
 
@@ -1057,7 +1057,15 @@ def open_new_session_dialog(
     confirm_frame = ttk.Frame(dialog, padding=20)
     confirm_title = ttk.Label(confirm_frame, text="", font=("Helvetica", 12, "bold"))
     confirm_title.pack(anchor="w", pady=(0, 8))
-    confirm_body = ttk.Label(confirm_frame, text="", justify=tk.LEFT)
+    confirm_body = tk.Label(
+        confirm_frame,
+        text="",
+        justify=tk.LEFT,
+        bg=theme["bg"],
+        fg=theme.get("text", "#111827"),
+        wraplength=480,
+        font=("Helvetica", 10),
+    )
     confirm_body.pack(anchor="w", fill=tk.X, pady=(0, 16))
     confirm_btn_row = ttk.Frame(confirm_frame)
     confirm_btn_row.pack(anchor="w")
@@ -1283,10 +1291,12 @@ def open_new_session_dialog(
     )
 
     def update_from_session_hint() -> None:
-        if any(item.get("prefilled") for item in pending_sets):
+        has_prefilled = any(item.get("prefilled") for item in pending_sets)
+        if has_prefilled:
             from_session_hint.pack(side=tk.LEFT, padx=(8, 0))
         else:
             from_session_hint.pack_forget()
+            repeat_prefill_loaded["value"] = False
 
     preview = tk.Listbox(form, height=6, exportselection=False)
     app_theme.style_listbox(preview, theme)
@@ -1715,6 +1725,8 @@ def open_new_session_dialog(
                 success_msg,
                 undo_label="Undo",
                 undo_callback=undo_session,
+                auto_hide_ms=0 if left_out else None,
+                closable=bool(left_out),
             )
 
         if on_session_saved is not None:
@@ -1923,12 +1935,35 @@ def open_new_session_dialog(
     cancel_session_btn.pack(side=tk.LEFT)
     date_var.trace_add("write", refresh_repeat_availability)
     refresh_repeat_availability()
-    from ui_accent import wire_dialog_accent_keys
+    from ui_accent import wire_escape_cancel
 
-    wire_dialog_accent_keys(dialog, save_session_btn, cancel_btn=cancel_session_btn)
+    wire_escape_cancel(dialog, cancel_btn=cancel_session_btn)
+
+    def on_dialog_return(event: tk.Event) -> str | None:
+        if confirm_state["mode"] == "active":
+            escape_action = confirm_state.get("escape_action")
+            if callable(escape_action):
+                escape_action()
+            return "break"
+        replace_choose = _on_return_replace_bar()
+        if replace_choose == "break":
+            return "break"
+        focus = event.widget
+        if focus is not None:
+            try:
+                if focus.winfo_class() in ("Text", "ScrolledText", "Scrolledtext"):
+                    return None
+            except tk.TclError:
+                pass
+        try:
+            save_session_btn.invoke()
+        except tk.TclError:
+            pass
+        return "break"
+
+    dialog.bind("<Return>", on_dialog_return, add="+")
+    dialog.bind("<KP_Enter>", on_dialog_return, add="+")
     dialog.bind("<Escape>", _confirm_escape_keep, add="+")
-    dialog.bind("<Return>", _confirm_escape_keep, add="+")
-    dialog.bind("<KP_Enter>", _confirm_escape_keep, add="+")
 
     def on_ctrl_save(_event=None):
         save_session()
