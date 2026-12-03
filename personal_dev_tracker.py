@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from typing import Any, Callable
@@ -93,7 +94,9 @@ from data_payload_registry import (
     merge_extra_top_level_into_payload,
 )
 from vault import (
+    PlaintextJournalDowngradeRefusedError,
     VaultPassphraseError,
+    allow_plaintext_journal_downgrade,
     drop_mismatched_journal_backups_after_journal_open,
     encrypted_journal_envelope_path,
     is_encrypted_file,
@@ -173,9 +176,14 @@ class PersonalDevelopmentTracker:
         self._session_counts_cache: dict[str, int] | None = None
         self._save_after_id: str | None = None
         self._pending_save_payload: dict | None = None
+        self._pending_save_allow_plaintext_downgrade = False
         self._save_after_callbacks: list[Callable[[bool, BaseException | None], None]] = []
         self._restore_deferred_saves: list[
-            tuple[dict | None, list[Callable[[bool, BaseException | None], None]]]
+            tuple[
+                dict | None,
+                list[Callable[[bool, BaseException | None], None]],
+                bool,
+            ]
         ] = []
         self._save_write_in_progress = False
         self._save_idle_event = threading.Event()
@@ -719,7 +727,16 @@ class PersonalDevelopmentTracker:
         from creative_ui import flush_open_document_windows
 
         flush_open_document_windows()
-        self._flush_save(sync=True)
+        save_result = self._flush_save(sync=True)
+        if save_result is not None and not save_result[0]:
+            quit_anyway = messagebox.askyesno(
+                "Save failed",
+                "Your journal could not be saved. Quit anyway?\n\n"
+                "Unsaved changes will stay in memory until you open Integral again.",
+                icon="warning",
+            )
+            if not quit_anyway:
+                return
         self.root.destroy()
 
     def _start_day_watch(self) -> None:
@@ -811,15 +828,21 @@ class PersonalDevelopmentTracker:
                     icon="warning"
                 )
             
+            both_corrupt_start_empty = False
+
             def on_both_corrupt_prompt():
                 """Prompt user when both files are corrupt."""
-                return messagebox.askyesno(
+                accepted = messagebox.askyesno(
                     "Data Recovery",
                     "Both your data file and backup appear to be damaged.\n\n"
                     "The damaged files will be preserved with a timestamp.\n"
                     "Start with a fresh, empty journal?",
-                    icon="warning"
+                    icon="warning",
                 )
+                if accepted:
+                    nonlocal both_corrupt_start_empty
+                    both_corrupt_start_empty = True
+                return accepted
             
             try:
                 data = load_data_file_with_recovery(
@@ -931,7 +954,9 @@ class PersonalDevelopmentTracker:
                 )
                 dirty = True
             drop_mismatched_journal_backups_after_journal_open()
-            if dirty:
+            if both_corrupt_start_empty:
+                self.save_data(flush=True, allow_plaintext_downgrade=True)
+            elif dirty:
                 self.save_data(flush=True)
         else:
             self.categories = self.get_default_categories()
@@ -979,6 +1004,7 @@ class PersonalDevelopmentTracker:
                 pass
             self._save_after_id = None
         self._pending_save_payload = None
+        self._pending_save_allow_plaintext_downgrade = False
         self._save_after_callbacks = []
 
     def defer_saves_for_restore(self) -> None:
@@ -991,23 +1017,29 @@ class PersonalDevelopmentTracker:
             self._save_after_id = None
         if self._pending_save_payload is not None or self._save_after_callbacks:
             self._restore_deferred_saves.append(
-                (self._pending_save_payload, list(self._save_after_callbacks))
+                (
+                    self._pending_save_payload,
+                    list(self._save_after_callbacks),
+                    self._pending_save_allow_plaintext_downgrade,
+                )
             )
         self._pending_save_payload = None
+        self._pending_save_allow_plaintext_downgrade = False
         self._save_after_callbacks = []
 
     def discard_deferred_saves_after_restore(self) -> None:
         """Drop saves queued during restore; notify waiters without writing disk."""
-        for _payload, callbacks in self._restore_deferred_saves:
+        for _payload, callbacks, _allow in self._restore_deferred_saves:
             self._invoke_save_callbacks(callbacks, False, None)
         self._restore_deferred_saves.clear()
 
     def flush_deferred_saves_after_restore(self) -> None:
         if not self._restore_deferred_saves:
             return
-        for payload, callbacks in self._restore_deferred_saves:
+        for payload, callbacks, allow_downgrade in self._restore_deferred_saves:
             if payload is not None:
                 self._pending_save_payload = payload
+            self._pending_save_allow_plaintext_downgrade = allow_downgrade
             self._save_after_callbacks.extend(callbacks)
         self._restore_deferred_saves.clear()
         if self._pending_save_payload is not None:
@@ -1038,6 +1070,7 @@ class PersonalDevelopmentTracker:
         recompute_fitness: bool = False,
         flush: bool = False,
         on_complete: Callable[[bool, BaseException | None], None] | None = None,
+        allow_plaintext_downgrade: bool = False,
     ) -> None:
         from backup_dialog_ui import restore_operation_in_progress
 
@@ -1046,7 +1079,7 @@ class PersonalDevelopmentTracker:
             callbacks: list[Callable[[bool, BaseException | None], None]] = []
             if on_complete is not None:
                 callbacks.append(on_complete)
-            self._restore_deferred_saves.append((payload, callbacks))
+            self._restore_deferred_saves.append((payload, callbacks, allow_plaintext_downgrade))
             return
         if categories is not None:
             self.categories = categories
@@ -1054,6 +1087,7 @@ class PersonalDevelopmentTracker:
             self._save_after_callbacks.append(on_complete)
         payload = self._payload(recompute_fitness=recompute_fitness)
         self._pending_save_payload = payload
+        self._pending_save_allow_plaintext_downgrade = allow_plaintext_downgrade
         journal_path = paths.data_file()
         self.data_path = journal_path
         os.makedirs(os.path.dirname(journal_path), exist_ok=True)
@@ -1086,10 +1120,15 @@ class PersonalDevelopmentTracker:
         self._invoke_save_callbacks(callbacks, ok, error)
 
     def _show_save_error_banner(self, error: BaseException | None) -> None:
-        logging.error("Save failed: %s", error)
+        if isinstance(error, PlaintextJournalDowngradeRefusedError):
+            logging.error("Save failed: journal write was refused")
+            detail = str(error)
+            file_label = None
+        else:
+            logging.error("Save failed: %s", error)
+            file_label = os.path.basename(paths.data_file()) or "data.json"
+            detail = str(error) if error else "Could not save your data."
         banner = self.ensure_status_banner()
-        file_label = os.path.basename(paths.data_file()) or "data.json"
-        detail = str(error) if error else "Could not save your data."
         banner.show_error(f"Save failed: {detail}", file_name=file_label)
 
     def _finish_save(self, ok: bool, error: BaseException | None) -> None:
@@ -1109,37 +1148,52 @@ class PersonalDevelopmentTracker:
             return
         self._save_after_id = self.root.after(0, lambda: self._flush_save(sync=False))
 
-    def _flush_save(self, sync: bool = False) -> None:
+    def _flush_save(self, sync: bool = False) -> tuple[bool, BaseException | None] | None:
         from backup_dialog_ui import restore_operation_in_progress
 
         self._save_after_id = None
         pending_payload = self._pending_save_payload
+        pending_allow = self._pending_save_allow_plaintext_downgrade
         pending_callbacks = list(self._save_after_callbacks)
         self._pending_save_payload = None
+        self._pending_save_allow_plaintext_downgrade = False
         self._save_after_callbacks = []
         if restore_operation_in_progress():
             if pending_payload is not None or pending_callbacks:
-                self._restore_deferred_saves.append((pending_payload, pending_callbacks))
-            return
+                self._restore_deferred_saves.append(
+                    (pending_payload, pending_callbacks, pending_allow)
+                )
+            return (False, None) if sync else None
         if self._save_write_in_progress:
             self._pending_save_payload = pending_payload
+            self._pending_save_allow_plaintext_downgrade = pending_allow
             self._save_after_callbacks = pending_callbacks
-            return
+            return (False, None) if sync else None
         payload = pending_payload
         if payload is None:
             if pending_callbacks:
                 self._invoke_save_callbacks(pending_callbacks, False, None)
-            return
+            return (True, None) if sync else None
 
         callbacks = pending_callbacks
 
+        allow_downgrade = pending_allow
         encrypted = bool(self.settings.get("encryption_enabled"))
         passphrase = self.vault_passphrase
+        if allow_downgrade:
+            encrypted = False
+            passphrase = None
         path = paths.data_file()
         self.data_path = path
 
         def write() -> None:
-            save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
+            ctx = (
+                allow_plaintext_journal_downgrade()
+                if allow_downgrade
+                else contextlib.nullcontext()
+            )
+            with ctx:
+                save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
 
         def on_done(ok: bool, error: BaseException | None) -> None:
             try:
@@ -1180,10 +1234,11 @@ class PersonalDevelopmentTracker:
                 write()
             except Exception as exc:  # noqa: BLE001
                 on_done(False, exc)
-            else:
-                on_done(True, None)
-            return
+                return False, exc
+            on_done(True, None)
+            return True, None
         threading.Thread(target=run_async, daemon=True).start()
+        return None
 
     def _collect_unread_unreadable_reps_warnings(
         self, warnings: list[dict[str, str]]
