@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import tempfile
 
 APP_NAME = "Integral"
 APP_SLUG = "Integral"
@@ -12,6 +13,7 @@ APP_VERSION = "0.3.11.5.6"
 
 INTEGRAL_DATA_DIR_ENV = "INTEGRAL_DATA_DIR"
 INTEGRAL_TEST_BUILD_ENV = "INTEGRAL_TEST_BUILD"
+INTEGRAL_PYTEST_ACTIVE_ENV = "INTEGRAL_PYTEST_ACTIVE"
 
 
 def _env_flag(name: str) -> bool:
@@ -74,6 +76,66 @@ def user_data_dir() -> str:
 def data_file() -> str:
     """Primary journal path — always under the canonical user data folder (#89)."""
     return os.path.join(user_data_dir(), "data.json")
+
+
+def running_under_pytest() -> bool:
+    """True when the pytest session has marked the process as a test run (#361)."""
+    return _env_flag(INTEGRAL_PYTEST_ACTIVE_ENV)
+
+
+def _is_path_within_dir(path: str, parent_dir: str) -> bool:
+    try:
+        parent = os.path.normcase(os.path.realpath(parent_dir))
+        target = os.path.normcase(os.path.realpath(path))
+    except OSError:
+        return False
+    if target == parent:
+        return True
+    return target.startswith(parent + os.sep)
+
+
+def assert_pytest_data_dir_is_temp(data_dir: str) -> None:
+    """Fail fast when pytest is not pointed at a throwaway folder (#361)."""
+    if not data_dir.strip():
+        raise RuntimeError("INTEGRAL_DATA_DIR must be set during pytest.")
+    resolved = os.path.realpath(data_dir)
+    temp_root = os.path.realpath(tempfile.gettempdir())
+    if _is_path_within_dir(resolved, temp_root):
+        return
+    if "pytest" in resolved.replace("\\", "/").lower():
+        return
+    raise RuntimeError(
+        "INTEGRAL_DATA_DIR must be a throwaway temp directory during pytest."
+    )
+
+
+def _is_throwaway_pytest_journal_dir(journal_dir: str) -> bool:
+    """True when a journal directory is an allowed pytest temp location (#361)."""
+    if not journal_dir.strip():
+        return False
+    try:
+        resolved = os.path.realpath(journal_dir)
+    except OSError:
+        return False
+    allowed_root = os.environ.get(INTEGRAL_DATA_DIR_ENV, "").strip()
+    if allowed_root and _is_path_within_dir(resolved, allowed_root):
+        return True
+    temp_root = os.path.realpath(tempfile.gettempdir())
+    return _is_path_within_dir(resolved, temp_root)
+
+
+def assert_journal_write_allowed_for_pytest(journal_path: str) -> None:
+    """Refuse journal writes outside pytest temp data (no I/O on rejection)."""
+    if not running_under_pytest():
+        return
+    allowed_root = os.environ.get(INTEGRAL_DATA_DIR_ENV, "").strip()
+    if not allowed_root:
+        raise RuntimeError("INTEGRAL_DATA_DIR must be set during pytest.")
+    assert_pytest_data_dir_is_temp(allowed_root)
+    journal_dir = os.path.dirname(journal_path) or "."
+    if _is_throwaway_pytest_journal_dir(journal_dir):
+        return
+    raise ValueError("Refusing journal write outside isolated test data folder.")
 
 
 def programs_dir() -> str:

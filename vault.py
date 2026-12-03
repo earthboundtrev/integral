@@ -459,6 +459,9 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
     Write to temp file, fsync, then os.replace. Before replacing, rotate the
     current good data.json to data.json.bak. Use a lock to serialize saves.
     """
+    import paths
+
+    paths.assert_journal_write_allowed_for_pytest(path)
     with _save_lock:
         retry_journal_save_artifact_cleanup(path)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)

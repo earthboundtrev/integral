@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
+from pathlib import Path
+
+from tests import pytest_bootstrap  # noqa: F401 — INTEGRAL_DATA_DIR before app imports (#361)
 
 from tests.tcl_tk_env import ensure_windows_ci_tcl_tk_env, install_tk_constructor_guard
 
@@ -159,9 +163,51 @@ def _stub_tk_messageboxes(request: pytest.FixtureRequest) -> Iterator[None]:
         yield
 
 
+def _sha256_tree(root: Path) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    if not root.exists():
+        return digests
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(root).as_posix()
+            digests[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return digests
+
+
+def _seed_stand_in_integral_tree(integral_dir: Path) -> None:
+    integral_dir.mkdir(parents=True, exist_ok=True)
+    (integral_dir / "config.json").write_text("{}", encoding="utf-8")
+    (integral_dir / "data.json").write_text('{"entries":{}}', encoding="utf-8")
+    (integral_dir / "data.json.bak").write_bytes(b"fake-bak")
+    (integral_dir / "profiles" / "default").mkdir(parents=True, exist_ok=True)
+    (integral_dir / "fitness.db").write_bytes(b"SQLite format 3\x00")
+    (integral_dir / "logs").mkdir(exist_ok=True)
+    (integral_dir / "logs" / "integral.log").write_text("log", encoding="utf-8")
+    (integral_dir / "backups").mkdir(exist_ok=True)
+    (integral_dir / "backups" / "backup.zip").write_bytes(b"PK\x03\x04")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _stand_in_default_integral_unchanged_after_suite(tmp_path_factory):
+    """Fake default-location Integral folder must survive the full test suite (#361)."""
+    standin_home = tmp_path_factory.mktemp("standin-home")
+    if sys.platform == "win32":
+        integral_dir = standin_home / "AppData" / "Roaming" / "Integral"
+    else:
+        integral_dir = standin_home / ".integral"
+    _seed_stand_in_integral_tree(integral_dir)
+    before = _sha256_tree(standin_home)
+    yield standin_home
+    after = _sha256_tree(standin_home)
+    assert before == after, "Stand-in default Integral data folder was modified during pytest"
+
+
 def pytest_configure(config: pytest.Config) -> None:
     ensure_windows_ci_tcl_tk_env()
     install_tk_constructor_guard()
+    import paths
+
+    paths.assert_pytest_data_dir_is_temp(os.environ.get(paths.INTEGRAL_DATA_DIR_ENV, ""))
     config.addinivalue_line(
         "markers",
         "allow_tk_messagebox: do not stub tkinter.messagebox for this test",
@@ -171,6 +217,9 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_sessionstart(session: pytest.Session) -> None:
     ensure_windows_ci_tcl_tk_env()
     install_tk_constructor_guard()
+    import paths
+
+    paths.assert_pytest_data_dir_is_temp(os.environ.get(paths.INTEGRAL_DATA_DIR_ENV, ""))
 
 
 # GitHub Actions windows-latest: Tk focus / clamp geometry differs from dev machines.
