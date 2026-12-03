@@ -50,6 +50,21 @@ def _is_active_profile_id(profile_id: str) -> bool:
     return safe_id == profiles.get_active_profile_id()
 
 
+def _journal_owner_profile_id(
+    *,
+    manifest: dict | None = None,
+    imported_config: dict | None = None,
+) -> str:
+    """Profile whose data.json targets the live journal for this backup operation."""
+    for source in (imported_config, manifest):
+        if not source:
+            continue
+        raw = source.get("active_profile_id")
+        if raw is not None and str(raw).strip():
+            return profiles.require_safe_profile_id(str(raw).strip())
+    return profiles.get_active_profile_id()
+
+
 def _export_journal_path(profile_id: str) -> str | None:
     """Live journal for backup export (#178); only the active profile has journal data."""
     if not _is_active_profile_id(profile_id):
@@ -57,9 +72,11 @@ def _export_journal_path(profile_id: str) -> str | None:
     return paths.data_file()
 
 
-def _import_journal_path(profile_id: str) -> str:
-    """Canonical live journal path for backup restore (#178)."""
-    profiles.require_safe_profile_id(profile_id)
+def _import_journal_path(profile_id: str, journal_owner_id: str) -> str | None:
+    """Live journal restore target — only the backup's journal owner (#178)."""
+    safe_id = profiles.require_safe_profile_id(profile_id)
+    if safe_id != journal_owner_id:
+        return None
     return paths.data_file()
 
 
@@ -69,9 +86,14 @@ def _live_fitness_db_path(profile_id: str) -> str:
     return get_fitness_db_path(profile_id)
 
 
-def _import_artifact_path(profile_id: str, filename: str) -> str | None:
+def _import_artifact_path(
+    profile_id: str,
+    filename: str,
+    *,
+    journal_owner_id: str,
+) -> str | None:
     if filename == storage.DATA_FILE_NAME:
-        return _import_journal_path(profile_id)
+        return _import_journal_path(profile_id, journal_owner_id)
     if filename == "fitness.db":
         return _live_fitness_db_path(profile_id)
     return None
@@ -412,16 +434,17 @@ def _manifest_profile_ids(manifest: dict) -> list[str]:
 
 def _write_profile_files(zf: zipfile.ZipFile, profile_id: str) -> list[str]:
     included: list[str] = []
-    arc_data = f"profiles/{profile_id}/{storage.DATA_FILE_NAME}"
     live_journal = _export_journal_path(profile_id)
-    if live_journal and os.path.isfile(live_journal):
-        zf.write(live_journal, arc_data)
-    else:
-        zf.writestr(
-            arc_data,
-            json.dumps(storage.empty_data(), indent=2, ensure_ascii=False),
-        )
-    included.append(arc_data)
+    if live_journal:
+        arc_data = f"profiles/{profile_id}/{storage.DATA_FILE_NAME}"
+        if os.path.isfile(live_journal):
+            zf.write(live_journal, arc_data)
+        else:
+            zf.writestr(
+                arc_data,
+                json.dumps(storage.empty_data(), indent=2, ensure_ascii=False),
+            )
+        included.append(arc_data)
 
     fitness_path = _live_fitness_db_path(profile_id)
     if os.path.isfile(fitness_path):
@@ -505,7 +528,12 @@ def _assert_path_within_root(dest_path: str, root: str) -> None:
         raise ValueError("Backup archive contains an unsafe path.")
 
 
-def _install_profile_artifacts(staging_profiles: str, profile_id: str) -> None:
+def _install_profile_artifacts(
+    staging_profiles: str,
+    profile_id: str,
+    *,
+    journal_owner_id: str,
+) -> None:
     safe_id = profiles.require_safe_profile_id(profile_id)
     staged_dir = os.path.join(staging_profiles, safe_id)
     if not os.path.isdir(staged_dir):
@@ -514,7 +542,7 @@ def _install_profile_artifacts(staging_profiles: str, profile_id: str) -> None:
         src = os.path.join(staged_dir, filename)
         if not os.path.isfile(src):
             continue
-        dest = _import_artifact_path(safe_id, filename)
+        dest = _import_artifact_path(safe_id, filename, journal_owner_id=journal_owner_id)
         if dest is None:
             continue
         if filename == storage.DATA_FILE_NAME:
@@ -916,6 +944,8 @@ def _replace_profile_artifacts_from_staging(
     staging_profiles: str,
     profile_id: str,
     ledger: ReplaceAsideLedger,
+    *,
+    journal_owner_id: str,
 ) -> None:
     safe_id = profiles.require_safe_profile_id(profile_id)
     staged_dir = os.path.join(staging_profiles, safe_id)
@@ -925,7 +955,7 @@ def _replace_profile_artifacts_from_staging(
         staged_src = os.path.join(staged_dir, filename)
         if not os.path.isfile(staged_src):
             continue
-        dest = _import_artifact_path(safe_id, filename)
+        dest = _import_artifact_path(safe_id, filename, journal_owner_id=journal_owner_id)
         if dest is None:
             continue
         if filename == storage.DATA_FILE_NAME:
@@ -978,6 +1008,7 @@ def _apply_replace_app_state(
     creative_dest: str,
     backup_profile_ids: list[str],
     imported_config: dict,
+    journal_owner_id: str,
 ) -> tuple[int, ReplaceAsideLedger]:
     config_before = profiles.load_config()
     ledger = _create_replace_aside_ledger()
@@ -996,7 +1027,12 @@ def _apply_replace_app_state(
         _aside_creative_orphans(creative_dest, backup_creative_rels, ledger)
         _replace_test_hook("after-aside-creative")
         for pid in backup_profile_ids:
-            _replace_profile_artifacts_from_staging(staging_profiles, pid, ledger)
+            _replace_profile_artifacts_from_staging(
+                staging_profiles,
+                pid,
+                ledger,
+                journal_owner_id=journal_owner_id,
+            )
         _replace_test_hook("after-profile-artifacts")
         restored_docs = _install_creative_tree_replace(staging_creative, creative_dest, ledger)
         _replace_test_hook("after-creative-install")
@@ -1084,8 +1120,15 @@ def validate_backup(zip_path: str, *, passphrase: str | None = None) -> dict:
             profile_filenames=PROFILE_ARTIFACTS,
         )
 
-        for pid in profile_ids:
-            data_arc = f"profiles/{pid}/data.json"
+        active_id = manifest.get("active_profile_id")
+        if active_id is not None and str(active_id).strip():
+            journal_pid = profiles.require_safe_profile_id(str(active_id).strip())
+        elif profile_ids:
+            journal_pid = profile_ids[0]
+        else:
+            journal_pid = profiles.DEFAULT_PROFILE_ID
+        if journal_pid in profile_ids:
+            data_arc = f"profiles/{journal_pid}/{storage.DATA_FILE_NAME}"
             if data_arc not in names:
                 raise ValueError(f"Backup missing required file: {data_arc}")
 
@@ -1112,6 +1155,10 @@ def import_backup(
         budget = zip_import_safety.prepare_zip_import(zf)
         imported_config = json.loads(
             zip_import_safety.read_zip_member_bytes(zf, "config.json", budget).decode("utf-8")
+        )
+        journal_owner_id = _journal_owner_profile_id(
+            manifest=manifest,
+            imported_config=imported_config,
         )
 
         with _backup_import_staging() as staging:
@@ -1144,10 +1191,15 @@ def import_backup(
                     creative_dest=creative_dest,
                     backup_profile_ids=backup_profile_ids,
                     imported_config=imported_config,
+                    journal_owner_id=journal_owner_id,
                 )
             else:
                 for pid in backup_profile_ids:
-                    _install_profile_artifacts(staging_profiles, pid)
+                    _install_profile_artifacts(
+                        staging_profiles,
+                        pid,
+                        journal_owner_id=journal_owner_id,
+                    )
                 restored_docs = _install_creative_tree(staging_creative, creative_dest)
 
         manifest = {**manifest, "restored_creative_files": restored_docs}
