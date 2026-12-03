@@ -296,7 +296,7 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         wraplength=500,
     ).pack(anchor="w", padx=15, pady=8)
 
-    def _save_security_settings() -> BaseException | None:
+    def _save_security_settings(*, allow_plaintext_downgrade: bool = False) -> BaseException | None:
         """Flush settings to disk; return an error when the write fails."""
         err_holder: list[BaseException | None] = [None]
         ok_holder: list[bool] = [False]
@@ -307,7 +307,11 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
         if not wait_for_tracker_save_idle(tracker):
             return OSError("Another save is still in progress. Try again in a moment.")
-        tracker.save_data(flush=True, on_complete=on_complete)
+        tracker.save_data(
+            flush=True,
+            on_complete=on_complete,
+            allow_plaintext_downgrade=allow_plaintext_downgrade,
+        )
         if ok_holder[0]:
             return None
         return err_holder[0] or OSError("Could not save data.")
@@ -376,7 +380,7 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         try:
             tracker.settings["encryption_enabled"] = False
             tracker.vault_passphrase = None
-            save_err = _save_security_settings()
+            save_err = _save_security_settings(allow_plaintext_downgrade=True)
             if save_err is not None:
                 tracker.settings["encryption_enabled"] = prev_enabled
                 tracker.vault_passphrase = prev_passphrase

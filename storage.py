@@ -1,6 +1,5 @@
 import json
 import os
-import tempfile
 
 import profiles
 
@@ -137,33 +136,14 @@ def load(data_path=None):
 
 
 def save(data, data_path=None):
-    """Atomically save data.json with backup rotation.
-    
-    Write to temp file, fsync, then os.replace. Before replacing, rotate the
-    current good data.json to data.json.bak.
-    """
+    """Persist profile data through the vault journal writer (rotation + encryption guard)."""
     path = data_path or get_data_path()
     import paths
+    from vault import is_encrypted_file, save_data_file
 
     paths.guard_journal_write_path(path)
     ensure_data_dir()
-    directory = os.path.dirname(path)
-    fd, temp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        
-        # Rotate current good file to backup before replacing
-        bak_path = f"{path}.bak"
-        if os.path.exists(path):
-            if os.path.exists(bak_path):
-                os.remove(bak_path)
-            os.replace(path, bak_path)
-        
-        os.replace(temp_path, path)
-    except Exception:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
+    settings = data.get("settings") or {}
+    on_disk_encrypted = is_encrypted_file(path)
+    encrypted = bool(settings.get("encryption_enabled")) or on_disk_encrypted
+    save_data_file(path, data, encrypted=encrypted, passphrase=None)

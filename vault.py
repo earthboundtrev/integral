@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import threading
-from typing import Any
+from typing import Any, Iterator
 
 try:
     from cryptography.fernet import Fernet, InvalidToken
@@ -48,6 +49,50 @@ class PassphraseRequiredError(VaultPassphraseError):
 
 class WrongPassphraseError(VaultPassphraseError):
     """Decryption failed because the passphrase does not match."""
+
+
+class PlaintextJournalDowngradeRefusedError(Exception):
+    """A plaintext save was blocked to keep encrypted journal files unchanged."""
+
+    def __init__(self) -> None:
+        super().__init__("Could not save your data.")
+
+
+_plaintext_downgrade_allow_depth = threading.local()
+
+
+@contextlib.contextmanager
+def allow_plaintext_journal_downgrade() -> Iterator[None]:
+    """Allow replacing encrypted journal artifacts with a plaintext save (explicit user paths only)."""
+    depth = getattr(_plaintext_downgrade_allow_depth, "value", 0)
+    _plaintext_downgrade_allow_depth.value = depth + 1
+    try:
+        yield
+    finally:
+        _plaintext_downgrade_allow_depth.value = depth
+
+
+def plaintext_journal_downgrade_allowed() -> bool:
+    return getattr(_plaintext_downgrade_allow_depth, "value", 0) > 0
+
+
+def _plaintext_save_would_harm_encrypted_artifacts(path: str) -> bool:
+    """True when a plaintext save would replace encrypted on-disk journal artifacts."""
+    if is_encrypted_file(path):
+        return True
+    bak_path = f"{path}.bak"
+    if os.path.exists(bak_path) and is_encrypted_file(bak_path):
+        return True
+    return False
+
+
+def _assert_plaintext_save_allowed(path: str, *, encrypted: bool) -> None:
+    if encrypted:
+        return
+    if plaintext_journal_downgrade_allowed():
+        return
+    if _plaintext_save_would_harm_encrypted_artifacts(path):
+        raise PlaintextJournalDowngradeRefusedError()
 
 
 def _is_readable_plaintext_journal(path: str) -> bool:
@@ -453,6 +498,23 @@ def load_data_file_with_recovery(
 
 
 
+def _post_save_mismatch_cleanup(saved_path: str, *, encrypted: bool) -> None:
+    if encrypted:
+        _drop_mismatched_backups_on_validated_journal_paths()
+        return
+    if plaintext_journal_downgrade_allowed():
+        _remove_mismatched_journal_backup(saved_path, encrypted=False)
+        return
+    for data_path in _validated_journal_sweep_data_paths():
+        bak_path = f"{data_path}.bak"
+        if os.path.exists(bak_path) and is_encrypted_file(bak_path):
+            continue
+        live_format = confirmed_live_journal_encrypted(data_path)
+        if live_format is None:
+            continue
+        _remove_mismatched_journal_backup(data_path, encrypted=live_format)
+
+
 def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passphrase: str | None) -> None:
     """Atomically save data.json with backup rotation.
     
@@ -463,6 +525,7 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
 
     paths.guard_journal_write_path(path)
     with _save_lock:
+        _assert_plaintext_save_allowed(path, encrypted=encrypted)
         retry_journal_save_artifact_cleanup(path)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         if encrypted:
@@ -503,4 +566,4 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
                     pass
             raise
     with _save_lock:
-        _drop_mismatched_backups_on_validated_journal_paths()
+        _post_save_mismatch_cleanup(path, encrypted=encrypted)
