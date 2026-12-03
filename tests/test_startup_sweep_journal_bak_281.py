@@ -12,6 +12,7 @@ import tkinter as tk
 import personal_dev_tracker
 from integral_dialogs import wait_for_tracker_save_idle
 from tests.conftest import pump_tk
+from tests.integral_pytest_data import patch_journal_data_file, point_integral_data_dir
 from tests.test_data_payload_registry_177 import _minimal_v2_payload
 from vault import (
     drop_mismatched_journal_backup_after_journal_open,
@@ -127,10 +128,9 @@ def test_cancelled_unlock_leaves_mismatched_bak(tmp_path, monkeypatch):
     import paths
     import profiles
 
+    patch_journal_data_file(monkeypatch, data_path, data_dir_root=tmp_path)
     monkeypatch.setattr(paths, "user_data_dir", lambda: str(app_dir))
     monkeypatch.setattr(profiles, "get_app_dir", lambda: str(app_dir))
-    monkeypatch.setattr(paths, "data_file", lambda: str(data_path))
-    personal_dev_tracker.DATA_FILE = str(data_path)
 
     good = _minimal_v2_payload()
     _corrupt_live_envelope_ciphertext(data_path, "live-pass", good)
@@ -164,8 +164,7 @@ def test_failed_unlock_leaves_mismatched_bak(tmp_path, monkeypatch):
 
     import paths
 
-    monkeypatch.setattr(paths, "data_file", lambda: str(data_path))
-    personal_dev_tracker.DATA_FILE = str(data_path)
+    patch_journal_data_file(monkeypatch, data_path)
 
     root = tk.Tk()
     root.withdraw()
@@ -192,8 +191,7 @@ def test_second_launch_without_unlock_still_has_bak(tmp_path, monkeypatch):
 
     import paths
 
-    monkeypatch.setattr(paths, "data_file", lambda: str(data_path))
-    personal_dev_tracker.DATA_FILE = str(data_path)
+    patch_journal_data_file(monkeypatch, data_path)
 
     def _quit_unlock(_tracker):
         return False
@@ -242,8 +240,7 @@ def test_tracker_open_drops_mismatched_bak_after_unlock(tmp_path, monkeypatch, t
 
     import paths
 
-    monkeypatch.setattr(paths, "data_file", lambda: str(data_path))
-    personal_dev_tracker.DATA_FILE = str(data_path)
+    patch_journal_data_file(monkeypatch, data_path)
 
     def _unlock(tracker):
         tracker.vault_passphrase = passphrase
@@ -276,11 +273,10 @@ def _configure_first_launch_two_journals(
     with open(app_dir / "config.json", "w", encoding="utf-8") as handle:
         json.dump(config, handle)
 
+    root_data = app_dir / "data.json"
+    patch_journal_data_file(monkeypatch, root_data)
     monkeypatch.setattr(paths, "user_data_dir", lambda: str(app_dir))
     monkeypatch.setattr(profiles, "get_app_dir", lambda: str(app_dir))
-    root_data = app_dir / "data.json"
-    monkeypatch.setattr(paths, "data_file", lambda: str(root_data))
-    personal_dev_tracker.DATA_FILE = str(root_data)
     profiles.ensure_app_structure()
 
     root_bak = app_dir / "data.json.bak"

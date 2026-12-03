@@ -166,7 +166,6 @@ def tk_root():
 @pytest.mark.allow_tk_messagebox
 def test_tracker_opens_after_non_dict_session_migration_failure(tk_root, monkeypatch):
     path = ensure_data_file()
-    monkeypatch.setattr(personal_dev_tracker, "DATA_FILE", path)
     sessions = [
         {
             "date": "2026-01-01",

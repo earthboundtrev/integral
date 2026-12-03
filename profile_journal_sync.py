@@ -149,6 +149,9 @@ def _safe_copy(src: str, dest: str) -> None:
     _refuse_link(profile_dir)
     if os.path.lexists(journal_path):
         _refuse_link(journal_path)
+    import paths
+
+    paths.guard_journal_write_path(dest)
     shutil.copy2(src, dest)
 
 
@@ -178,4 +181,7 @@ def sync_active_profile_journal_to_tracker(tracker_journal_path: str) -> None:
     _refuse_link(src)
     tracker_dir = os.path.dirname(tracker_journal_path)
     os.makedirs(tracker_dir, exist_ok=True)
+    import paths
+
+    paths.guard_journal_write_path(tracker_journal_path)
     shutil.copy2(src, tracker_journal_path)

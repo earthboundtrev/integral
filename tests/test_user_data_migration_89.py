@@ -284,6 +284,7 @@ def test_placeholder_root_data_json_sidelined_when_legacy_has_root(data_roots):
 
 
 def test_user_data_dir_frozen_points_at_integral(monkeypatch):
+    monkeypatch.delenv(paths.INTEGRAL_DATA_DIR_ENV, raising=False)
     monkeypatch.setattr(paths, "is_frozen", lambda: True)
     resolved = paths.user_data_dir()
     if sys.platform == "win32":

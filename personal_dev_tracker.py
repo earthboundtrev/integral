@@ -50,7 +50,8 @@ import practices
 import youtube_takeout
 from milestones import merge_milestones, milestone_summary
 from notifications import ReminderScheduler, normalize_notification_settings, show_windows_notification
-from paths import APP_NAME, APP_VERSION, data_file, ensure_data_file, icon_path, show_test_build_window_marker
+import paths
+from paths import APP_NAME, APP_VERSION, ensure_data_file, icon_path, show_test_build_window_marker
 from progression.sessions import bridge_fitness_to_daily_entries, sync_fitness_sessions_to_entries
 import streak
 from theme import (
@@ -115,9 +116,13 @@ from todays_log import (
     toggle_pinned_domain,
 )
 
-DATA_FILE = data_file()
-
 INLINE_TODO_PLACEHOLDER = "Add a todo… (Enter to save, Ctrl+Shift+T from anywhere)"
+
+
+def __getattr__(name: str):
+    if name == "DATA_FILE":
+        return paths.data_file()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Environment variables for debugging and performance measurement (issue #135)
 try:
@@ -159,7 +164,7 @@ class PersonalDevelopmentTracker:
         self.day_plans: dict = day_plans.empty_day_plans()
         self.program_state: dict = {}
         self.programs: dict = load_program_definitions()
-        self.data_path = DATA_FILE
+        self.data_path = paths.data_file()
         self.vault_passphrase: str | None = None
         self.theme = get_theme(False)
         self._insights_cache = None
@@ -257,7 +262,7 @@ class PersonalDevelopmentTracker:
         sweep_replace_aside_pending_at_startup()
         sweep_pre_restore_journal_snaps_at_startup()
 
-        if encrypted_journal_envelope_path(DATA_FILE) and not prompt_vault_unlock(self):
+        if encrypted_journal_envelope_path(self.data_path) and not prompt_vault_unlock(self):
             messagebox.showerror("Locked", "Cannot open encrypted journal without passphrase.")
             root.destroy()
             return
@@ -793,7 +798,9 @@ class PersonalDevelopmentTracker:
 
     def load_data(self) -> None:
         ensure_data_file()
-        if os.path.exists(DATA_FILE):
+        journal_path = paths.data_file()
+        self.data_path = journal_path
+        if os.path.exists(journal_path):
             def on_recovery_prompt(bak_path, bak_timestamp):
                 """Prompt user to restore from backup."""
                 return messagebox.askyesno(
@@ -816,7 +823,7 @@ class PersonalDevelopmentTracker:
             
             try:
                 data = load_data_file_with_recovery(
-                    DATA_FILE, 
+                    journal_path,
                     self.vault_passphrase,
                     on_recovery_prompt=on_recovery_prompt,
                     on_both_corrupt_prompt=on_both_corrupt_prompt
@@ -825,7 +832,7 @@ class PersonalDevelopmentTracker:
                 if not prompt_vault_unlock(self):
                     raise
                 data = load_data_file_with_recovery(
-                    DATA_FILE, 
+                    journal_path,
                     self.vault_passphrase,
                     on_recovery_prompt=on_recovery_prompt,
                     on_both_corrupt_prompt=on_both_corrupt_prompt
@@ -859,7 +866,7 @@ class PersonalDevelopmentTracker:
             self.sessions = migrated.get("sessions", [])
             self._invalidate_session_counts()
 
-            on_disk_encrypted = is_encrypted_file(DATA_FILE)
+            on_disk_encrypted = is_encrypted_file(journal_path)
             if on_disk_encrypted and not self.settings.get("encryption_enabled"):
                 self.settings["encryption_enabled"] = True
 
@@ -888,7 +895,7 @@ class PersonalDevelopmentTracker:
                         result = run_in_memory_migration(
                             self.sessions,
                             get_fitness_db_path(),
-                            data_path=DATA_FILE,
+                            data_path=journal_path,
                             include_free_text_notes=not journal_encrypted,
                             app_settings=self.settings,
                         )
@@ -1047,7 +1054,9 @@ class PersonalDevelopmentTracker:
             self._save_after_callbacks.append(on_complete)
         payload = self._payload(recompute_fitness=recompute_fitness)
         self._pending_save_payload = payload
-        os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
+        journal_path = paths.data_file()
+        self.data_path = journal_path
+        os.makedirs(os.path.dirname(journal_path), exist_ok=True)
         if flush:
             if self._save_after_id:
                 self.root.after_cancel(self._save_after_id)
@@ -1079,7 +1088,7 @@ class PersonalDevelopmentTracker:
     def _show_save_error_banner(self, error: BaseException | None) -> None:
         logging.error("Save failed: %s", error)
         banner = self.ensure_status_banner()
-        file_label = os.path.basename(DATA_FILE) or "data.json"
+        file_label = os.path.basename(paths.data_file()) or "data.json"
         detail = str(error) if error else "Could not save your data."
         banner.show_error(f"Save failed: {detail}", file_name=file_label)
 
@@ -1126,7 +1135,8 @@ class PersonalDevelopmentTracker:
 
         encrypted = bool(self.settings.get("encryption_enabled"))
         passphrase = self.vault_passphrase
-        path = DATA_FILE
+        path = paths.data_file()
+        self.data_path = path
 
         def write() -> None:
             save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)

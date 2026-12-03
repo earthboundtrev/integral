@@ -420,6 +420,9 @@ def _move_unreadable_artifact_aside(live_path: str) -> str | None:
 
 
 def _replace_snap_onto_live(snap_path: str, live_path: str) -> bool:
+    import paths
+
+    paths.guard_journal_write_path(live_path)
     try:
         with _save_lock:
             os.replace(snap_path, live_path)

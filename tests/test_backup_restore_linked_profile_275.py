@@ -28,9 +28,6 @@ from tests.test_backup_dialog_pr275_ui import _find_button, _label_texts, _walk
 from tests.test_data_payload_registry_177 import _minimal_v2_payload, _seed_data_file
 
 
-@pytest.fixture(autouse=True)
-def _sync_data_file(monkeypatch):
-    monkeypatch.setattr(pdt_mod, "DATA_FILE", paths.data_file())
 
 
 @pytest.fixture

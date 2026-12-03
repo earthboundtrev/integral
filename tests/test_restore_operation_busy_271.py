@@ -29,7 +29,6 @@ def tracker_with_data(tk_root, temp_app, monkeypatch):
     import personal_dev_tracker as pdt_mod
 
     _seed_data_file(_minimal_v2_payload())
-    monkeypatch.setattr(pdt_mod, "DATA_FILE", paths.data_file())
     tracker = pdt_mod.PersonalDevelopmentTracker(tk_root)
     return tracker
 

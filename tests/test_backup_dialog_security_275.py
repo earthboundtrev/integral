@@ -35,9 +35,6 @@ from tests.test_data_payload_registry_177 import _minimal_v2_payload, _seed_data
 from vault import is_encrypted_file
 
 
-@pytest.fixture(autouse=True)
-def _sync_data_file(monkeypatch):
-    monkeypatch.setattr(personal_dev_tracker, "DATA_FILE", paths.data_file())
 
 
 @pytest.fixture

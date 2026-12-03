@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
+import tempfile
+from pathlib import Path
+
+from tests import pytest_bootstrap  # noqa: F401 — INTEGRAL_DATA_DIR before app imports (#361)
 
 from tests.tcl_tk_env import ensure_windows_ci_tcl_tk_env, install_tk_constructor_guard
 
@@ -87,9 +92,79 @@ def _windows_ci_tcl_tk_env_each_test() -> Iterator[None]:
     ensure_windows_ci_tcl_tk_env()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _register_tempfile_mkdtemp_for_journal_writes() -> Iterator[None]:
+    """Register unittest-style mkdtemp folders for journal save allowlist (#361)."""
+    import paths
+
+    original_mkdtemp = tempfile.mkdtemp
+
+    def _mkdtemp(*args, **kwargs):
+        created = original_mkdtemp(*args, **kwargs)
+        paths.register_pytest_journal_write_root(created)
+        return created
+
+    tempfile.mkdtemp = _mkdtemp  # type: ignore[method-assign]
+    yield
+    tempfile.mkdtemp = original_mkdtemp  # type: ignore[method-assign]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _session_standin_default_home(tmp_path_factory, pytestconfig) -> Iterator[Path]:
+    """Fake default HOME/APPDATA with dummy Integral data — must stay untouched (#361)."""
+    import paths
+
+    saved_home = os.environ.get("HOME")
+    saved_appdata = os.environ.get("APPDATA")
+    saved_standin_journal = os.environ.get(paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV)
+
+    standin_home = tmp_path_factory.mktemp("standin-default-home")
+    if sys.platform == "win32":
+        integral_dir = standin_home / "AppData" / "Roaming" / "Integral"
+        os.environ["APPDATA"] = str(standin_home / "AppData" / "Roaming")
+    else:
+        integral_dir = standin_home / ".integral"
+    _seed_stand_in_integral_tree(integral_dir)
+    os.environ[paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV] = str(integral_dir / "data.json")
+    os.environ["HOME"] = str(standin_home)
+    pytestconfig._integral_standin_home = standin_home  # type: ignore[attr-defined]
+    pytestconfig._integral_standin_checksums_before = _sha256_tree(standin_home)  # type: ignore[attr-defined]
+    yield standin_home
+
+    if saved_home is not None:
+        os.environ["HOME"] = saved_home
+    else:
+        os.environ.pop("HOME", None)
+    if saved_appdata is not None:
+        os.environ["APPDATA"] = saved_appdata
+    else:
+        os.environ.pop("APPDATA", None)
+    if saved_standin_journal is not None:
+        os.environ[paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV] = saved_standin_journal
+    else:
+        os.environ.pop(paths.INTEGRAL_PYTEST_STANDIN_JOURNAL_ENV, None)
+
+
+@pytest.fixture(autouse=True)
+def _per_test_integral_data_dir(tmp_path, monkeypatch) -> Iterator[None]:
+    """Fresh ``INTEGRAL_DATA_DIR`` per test so journal state cannot leak (#361)."""
+    import paths
+    from tests.integral_pytest_data import point_integral_data_dir
+
+    paths.reset_ephemeral_pytest_journal_write_roots()
+    data_root = tmp_path / "integral-data"
+    data_root.mkdir(exist_ok=True)
+    point_integral_data_dir(monkeypatch, data_root)
+    paths.register_pytest_journal_write_root(str(tmp_path))
+    yield
+
+
 @pytest.fixture(autouse=True)
 def _isolated_user_data_home(tmp_path, monkeypatch):
     """Never touch the developer's real home directory during pytest (#89)."""
+    import paths
+
+    paths.register_pytest_journal_write_root(str(tmp_path))
     home = tmp_path / "pytest-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -159,9 +234,63 @@ def _stub_tk_messageboxes(request: pytest.FixtureRequest) -> Iterator[None]:
         yield
 
 
+def _sha256_tree(root: Path) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    if not root.exists():
+        return digests
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(root).as_posix()
+            digests[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return digests
+
+
+def _seed_stand_in_integral_tree(integral_dir: Path) -> None:
+    integral_dir.mkdir(parents=True, exist_ok=True)
+    (integral_dir / "config.json").write_text("{}", encoding="utf-8")
+    (integral_dir / "data.json").write_text('{"entries":{}}', encoding="utf-8")
+    (integral_dir / "data.json.bak").write_bytes(b"fake-bak")
+    (integral_dir / "profiles" / "default").mkdir(parents=True, exist_ok=True)
+    (integral_dir / "fitness.db").write_bytes(b"SQLite format 3\x00")
+    (integral_dir / "logs").mkdir(exist_ok=True)
+    (integral_dir / "logs" / "integral.log").write_text("log", encoding="utf-8")
+    (integral_dir / "backups").mkdir(exist_ok=True)
+    (integral_dir / "backups" / "backup.zip").write_bytes(b"PK\x03\x04")
+
+
+def _diff_tree_checksums(before: dict[str, str], after: dict[str, str]) -> list[str]:
+    changed: list[str] = []
+    for key in sorted(set(before) | set(after)):
+        b = before.get(key)
+        a = after.get(key)
+        if b == a:
+            continue
+        if key not in before:
+            changed.append(f"+{key}")
+        elif key not in after:
+            changed.append(f"-{key}")
+        else:
+            changed.append(f"~{key}")
+    return changed
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    standin = session.config._integral_standin_home  # type: ignore[attr-defined]
+    if standin is None:
+        return
+    before = session.config._integral_standin_checksums_before  # type: ignore[attr-defined]
+    after = _sha256_tree(standin)
+    changed = _diff_tree_checksums(before, after)
+    assert not changed, f"Stand-in default Integral data modified: {changed}"
+
+
 def pytest_configure(config: pytest.Config) -> None:
     ensure_windows_ci_tcl_tk_env()
     install_tk_constructor_guard()
+    import paths
+
+    paths.assert_pytest_data_dir_is_temp(os.environ.get(paths.INTEGRAL_DATA_DIR_ENV, ""))
+    config._integral_standin_home = None  # type: ignore[attr-defined]
     config.addinivalue_line(
         "markers",
         "allow_tk_messagebox: do not stub tkinter.messagebox for this test",
@@ -171,6 +300,9 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_sessionstart(session: pytest.Session) -> None:
     ensure_windows_ci_tcl_tk_env()
     install_tk_constructor_guard()
+    import paths
+
+    paths.assert_pytest_data_dir_is_temp(os.environ.get(paths.INTEGRAL_DATA_DIR_ENV, ""))
 
 
 # GitHub Actions windows-latest: Tk focus / clamp geometry differs from dev machines.
