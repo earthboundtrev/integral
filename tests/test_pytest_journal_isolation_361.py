@@ -23,7 +23,7 @@ def test_pytest_session_uses_throwaway_data_dir() -> None:
 def test_data_file_resolves_after_bootstrap_not_import_snapshot() -> None:
     journal = paths.data_file()
     allowed_root = os.environ[paths.INTEGRAL_DATA_DIR_ENV]
-    assert paths._is_path_within_dir(journal, allowed_root)
+    assert paths._is_allowed_pytest_journal_dir(os.path.dirname(journal))
     assert personal_dev_tracker.data_file() == journal
 
 
@@ -45,6 +45,23 @@ def test_save_refuses_journal_outside_pytest_data_dir() -> None:
     finally:
         journal.unlink(missing_ok=True)
         bak.unlink(missing_ok=True)
+        if outside.exists():
+            outside.rmdir()
+
+
+def test_save_refuses_symlink_escape_to_outside_tree(tmp_path: Path) -> None:
+    outside = Path(__file__).resolve().parent.parent / "data" / "_361_guard_link"
+    outside.mkdir(parents=True, exist_ok=True)
+    real_journal = outside / "data.json"
+    real_journal.write_text("{}", encoding="utf-8")
+    link = tmp_path / "data.json"
+    link.symlink_to(real_journal)
+    try:
+        with pytest.raises(ValueError, match="isolated test data folder"):
+            save_data_file(str(link), {"entries": {}}, encrypted=False, passphrase=None)
+        assert real_journal.read_text(encoding="utf-8") == "{}"
+    finally:
+        real_journal.unlink(missing_ok=True)
         if outside.exists():
             outside.rmdir()
 

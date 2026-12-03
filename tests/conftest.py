@@ -91,9 +91,28 @@ def _windows_ci_tcl_tk_env_each_test() -> Iterator[None]:
     ensure_windows_ci_tcl_tk_env()
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _session_standin_default_home(tmp_path_factory, pytestconfig) -> Path:
+    """Fake default HOME/APPDATA with dummy Integral data — must stay untouched (#361)."""
+    standin_home = tmp_path_factory.mktemp("standin-default-home")
+    if sys.platform == "win32":
+        integral_dir = standin_home / "AppData" / "Roaming" / "Integral"
+        os.environ["APPDATA"] = str(standin_home / "AppData" / "Roaming")
+    else:
+        integral_dir = standin_home / ".integral"
+    _seed_stand_in_integral_tree(integral_dir)
+    os.environ["HOME"] = str(standin_home)
+    pytestconfig._integral_standin_home = standin_home  # type: ignore[attr-defined]
+    pytestconfig._integral_standin_checksums_before = _sha256_tree(standin_home)  # type: ignore[attr-defined]
+    return standin_home
+
+
 @pytest.fixture(autouse=True)
 def _isolated_user_data_home(tmp_path, monkeypatch):
     """Never touch the developer's real home directory during pytest (#89)."""
+    import paths
+
+    paths.register_pytest_journal_write_root(str(tmp_path))
     home = tmp_path / "pytest-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -187,18 +206,12 @@ def _seed_stand_in_integral_tree(integral_dir: Path) -> None:
     (integral_dir / "backups" / "backup.zip").write_bytes(b"PK\x03\x04")
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _stand_in_default_integral_unchanged_after_suite(tmp_path_factory):
-    """Fake default-location Integral folder must survive the full test suite (#361)."""
-    standin_home = tmp_path_factory.mktemp("standin-home")
-    if sys.platform == "win32":
-        integral_dir = standin_home / "AppData" / "Roaming" / "Integral"
-    else:
-        integral_dir = standin_home / ".integral"
-    _seed_stand_in_integral_tree(integral_dir)
-    before = _sha256_tree(standin_home)
-    yield standin_home
-    after = _sha256_tree(standin_home)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    standin = session.config._integral_standin_home  # type: ignore[attr-defined]
+    if standin is None:
+        return
+    before = session.config._integral_standin_checksums_before  # type: ignore[attr-defined]
+    after = _sha256_tree(standin)
     assert before == after, "Stand-in default Integral data folder was modified during pytest"
 
 
@@ -208,6 +221,7 @@ def pytest_configure(config: pytest.Config) -> None:
     import paths
 
     paths.assert_pytest_data_dir_is_temp(os.environ.get(paths.INTEGRAL_DATA_DIR_ENV, ""))
+    config._integral_standin_home = None  # type: ignore[attr-defined]
     config.addinivalue_line(
         "markers",
         "allow_tk_messagebox: do not stub tkinter.messagebox for this test",

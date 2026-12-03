@@ -31,6 +31,9 @@ def _ensure_session_data_dir() -> str:
     created = tempfile.mkdtemp(prefix="integral-pytest-data-")
     os.environ[INTEGRAL_DATA_DIR_ENV] = created
     _SESSION_DATA_DIR = created
+    from paths import register_pytest_journal_write_root
+
+    register_pytest_journal_write_root(created)
     atexit.register(lambda: shutil.rmtree(created, ignore_errors=True))
     return created
 
