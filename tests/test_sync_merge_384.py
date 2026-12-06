@@ -182,13 +182,12 @@ def test_record_drop_refused_without_confirmation():
         todos=case["local"].get("todos", {}),
         sync_state=sync_st,
         sync_conflicts=sync_state.empty_sync_conflicts(),
-        settings={"encryption_enabled": False},
+        settings={"encryption_enabled": False, "fitness": {}},
         vault_passphrase=None,
         _journal_load_complete=True,
         _payload=lambda: {},
         cancel_pending_save=lambda: None,
         wait_for_save_idle=lambda **kwargs: True,
-        settings={"fitness": {}},
     )
     mock_repo = SimpleNamespace(
         initialize=lambda: None,
@@ -196,7 +195,7 @@ def test_record_drop_refused_without_confirmation():
         list_workout_sessions=lambda limit=0: [],
         list_workout_sets=lambda _sid: [],
     )
-    with patch("sync_merge.ensure_fitness_seeded"), patch(
+    with patch("sync_workout_store.catalog_seed_exercise_ids", return_value=set()), patch(
         "sync_atomic_apply.atomic_apply_sync_merge"
     ) as atomic_apply:
         applied = sync_merge.apply_bundle_merge_to_tracker(

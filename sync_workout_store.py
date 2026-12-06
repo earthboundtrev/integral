@@ -13,6 +13,21 @@ if TYPE_CHECKING:
 CUSTOM_SOURCE_BOOK = "custom"
 
 
+def catalog_seed_exercise_ids() -> set[str]:
+    """Book exercise ids from bundled seed JSON — no SQLite writes."""
+    from progression.seed_loader import list_seed_files, load_seed_file
+
+    ids: set[str] = set()
+    for filename in list_seed_files():
+        if filename == "cross_links.json":
+            continue
+        payload = load_seed_file(filename)
+        for item in payload.get("exercises") or []:
+            if isinstance(item, dict) and item.get("key"):
+                ids.add(str(item["key"]))
+    return ids
+
+
 def is_custom_sync_exercise(exercise: Exercise | dict[str, Any]) -> bool:
     if isinstance(exercise, Exercise):
         return (exercise.source_book or "").strip().lower() == CUSTOM_SOURCE_BOOK

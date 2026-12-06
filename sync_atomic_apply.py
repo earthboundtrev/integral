@@ -217,14 +217,18 @@ def atomic_apply_sync_merge(
             apply_merged_workout_view(staged_repo, merged_workout, progress_seed_exercise_ids=seed_ids)
             del staged_repo
 
+        import profiles
+
         _sync_install_hook("before-install")
         if not workouts_unchanged:
+            profiles._remove_writable_fitness_sidecars(fitness_path)  # noqa: SLF001
             backup._atomic_install_staged_file(  # noqa: SLF001
                 staged_fitness,
                 fitness_path,
                 ledger,
                 "live-replaced/fitness.db",
             )
+            profiles._remove_writable_fitness_sidecars(fitness_path)  # noqa: SLF001
         backup._atomic_install_staged_file(  # noqa: SLF001
             staged_journal,
             journal_path,
@@ -232,13 +236,24 @@ def atomic_apply_sync_merge(
             "live-replaced/data.json",
         )
         _sync_install_hook("after-install")
-        ledger.commit()
+        try:
+            ledger.commit()
+        except Exception:
+            if ledger.is_finished():
+                return outcome
+            if ledger.rollback():
+                _restore_tracker(tracker, prior)
+            return MergeResult(
+                result="refused",
+                reason="install_failed",
+                user_message="Sync could not finish. Your data was not changed.",
+            )
         return outcome
     except OSError as exc:
         from progression.sessions import is_fitness_db_lock_error
 
-        ledger.rollback()
-        _restore_tracker(tracker, prior)
+        if not ledger.is_finished() and ledger.rollback():
+            _restore_tracker(tracker, prior)
         if is_fitness_db_lock_error(exc):
             return MergeResult(
                 result="refused",
@@ -253,8 +268,8 @@ def atomic_apply_sync_merge(
             user_message="Sync could not finish. Your data was not changed.",
         )
     except Exception:
-        ledger.rollback()
-        _restore_tracker(tracker, prior)
+        if not ledger.is_finished() and ledger.rollback():
+            _restore_tracker(tracker, prior)
         return MergeResult(
             result="refused",
             reason="install_failed",
