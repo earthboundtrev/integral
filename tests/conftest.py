@@ -160,6 +160,17 @@ def _per_test_integral_data_dir(tmp_path, monkeypatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _drain_background_journal_saves(_per_test_integral_data_dir: None) -> Iterator[None]:
+    """Prevent async journal saves from bleeding into the next test (#383 / #134)."""
+    yield
+    import personal_dev_tracker
+
+    assert personal_dev_tracker.wait_for_background_saves_idle(
+        timeout_s=30.0
+    ), "background journal save still running after test"
+
+
+@pytest.fixture(autouse=True)
 def _isolated_user_data_home(tmp_path, monkeypatch):
     """Never touch the developer's real home directory during pytest (#89)."""
     import paths

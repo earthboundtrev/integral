@@ -45,13 +45,26 @@ PROFILE_ARTIFACTS = ("data.json", "fitness.db")
 CREATIVE_PREFIX = "creative/"
 
 
-def _backup_active_profile_id() -> str:
-    return profiles.read_config()["active_profile_id"]
+def _read_backup_config(*, app_data_dir: str | None) -> dict:
+    if app_data_dir is None:
+        return profiles.read_config()
+    config_path = os.path.join(app_data_dir, profiles.CONFIG_FILE_NAME)
+    if not os.path.isfile(config_path):
+        return profiles.default_config()
+    with open(config_path, encoding="utf-8") as handle:
+        config = json.load(handle)
+    config.setdefault("active_profile_id", profiles.DEFAULT_PROFILE_ID)
+    config.setdefault("profiles", profiles.default_config()["profiles"])
+    return config
 
 
-def _is_active_profile_id(profile_id: str) -> bool:
+def _backup_active_profile_id(*, app_data_dir: str | None = None) -> str:
+    return _read_backup_config(app_data_dir=app_data_dir)["active_profile_id"]
+
+
+def _is_active_profile_id(profile_id: str, *, app_data_dir: str | None = None) -> bool:
     safe_id = profiles.require_safe_profile_id(profile_id)
-    return safe_id == _backup_active_profile_id()
+    return safe_id == _backup_active_profile_id(app_data_dir=app_data_dir)
 
 
 def _require_backup_active_profile_id(
@@ -78,11 +91,13 @@ def _journal_owner_profile_id(
     return _require_backup_active_profile_id(manifest=manifest, imported_config=imported_config)
 
 
-def _export_journal_path(profile_id: str) -> str | None:
+def _export_journal_path(profile_id: str, *, app_data_dir: str | None = None) -> str | None:
     """Live journal for backup export (#178); only the active profile has journal data."""
-    if not _is_active_profile_id(profile_id):
+    if not _is_active_profile_id(profile_id, app_data_dir=app_data_dir):
         return None
-    return paths.data_file()
+    if app_data_dir is None:
+        return paths.data_file()
+    return os.path.join(app_data_dir, storage.DATA_FILE_NAME)
 
 
 def _import_journal_path(profile_id: str, journal_owner_id: str) -> str | None:
@@ -93,11 +108,17 @@ def _import_journal_path(profile_id: str, journal_owner_id: str) -> str | None:
     return paths.data_file()
 
 
-def _live_fitness_db_path(profile_id: str) -> str:
+def _profiles_root_for(*, app_data_dir: str | None) -> str:
+    if app_data_dir is None:
+        return profiles.get_profiles_root()
+    return os.path.join(app_data_dir, profiles.PROFILES_DIR_NAME)
+
+
+def _live_fitness_db_path(profile_id: str, *, app_data_dir: str | None = None) -> str:
     from progression.db import FITNESS_DB_NAME
 
     safe_id = profiles.require_safe_profile_id(profile_id)
-    return os.path.join(profiles.get_profiles_root(), safe_id, FITNESS_DB_NAME)
+    return os.path.join(_profiles_root_for(app_data_dir=app_data_dir), safe_id, FITNESS_DB_NAME)
 
 
 def _import_artifact_path(
@@ -446,9 +467,47 @@ def _manifest_profile_ids(manifest: dict) -> list[str]:
     return profiles.validate_manifest_profile_ids(manifest)
 
 
-def _write_profile_files(zf: zipfile.ZipFile, profile_id: str) -> list[str]:
+def _write_fitness_db_to_zip(
+    zf: zipfile.ZipFile,
+    fitness_path: str,
+    arc_fitness: str,
+    *,
+    snapshot: bool = False,
+) -> None:
+    """Write fitness.db into a backup zip (optional SQLite backup snapshot)."""
+    _assert_fitness_db_exportable(fitness_path)
+    if not snapshot:
+        zf.write(fitness_path, arc_fitness)
+        return
+    import sqlite3
+
+    tmp_path = f"{fitness_path}.export-snap-{os.getpid()}-{os.urandom(4).hex()}"
+    source = sqlite3.connect(fitness_path, timeout=10.0)
+    try:
+        snap = sqlite3.connect(tmp_path)
+        try:
+            source.backup(snap)
+        finally:
+            snap.close()
+        zf.write(tmp_path, arc_fitness)
+    finally:
+        source.close()
+        try:
+            if os.path.isfile(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+def _write_profile_files(
+    zf: zipfile.ZipFile,
+    profile_id: str,
+    *,
+    app_data_dir: str | None = None,
+    fitness_snapshot: bool = False,
+) -> list[str]:
     included: list[str] = []
-    live_journal = _export_journal_path(profile_id)
+    live_journal = _export_journal_path(profile_id, app_data_dir=app_data_dir)
     if live_journal:
         arc_data = f"profiles/{profile_id}/{storage.DATA_FILE_NAME}"
         if os.path.isfile(live_journal):
@@ -460,11 +519,15 @@ def _write_profile_files(zf: zipfile.ZipFile, profile_id: str) -> list[str]:
             )
         included.append(arc_data)
 
-    fitness_path = _live_fitness_db_path(profile_id)
+    fitness_path = _live_fitness_db_path(profile_id, app_data_dir=app_data_dir)
     if os.path.isfile(fitness_path):
-        _assert_fitness_db_exportable(fitness_path)
         arc_fitness = f"profiles/{profile_id}/fitness.db"
-        zf.write(fitness_path, arc_fitness)
+        _write_fitness_db_to_zip(
+            zf,
+            fitness_path,
+            arc_fitness,
+            snapshot=fitness_snapshot,
+        )
         included.append(arc_fitness)
     return included
 
@@ -491,8 +554,10 @@ def _populate_backup_zip(
     *,
     profile_id: str | None,
     creative_root: str | None,
+    app_data_dir: str | None = None,
+    fitness_snapshot: bool = False,
 ) -> dict:
-    config = profiles.read_config()
+    config = _read_backup_config(app_data_dir=app_data_dir)
     profile_ids = [profile_id] if profile_id else [p["id"] for p in config["profiles"]]
 
     manifest = {
@@ -506,7 +571,14 @@ def _populate_backup_zip(
 
     zf.writestr("config.json", json.dumps(config, indent=2, ensure_ascii=False))
     for pid in profile_ids:
-        manifest["files"].extend(_write_profile_files(zf, pid))
+        manifest["files"].extend(
+            _write_profile_files(
+                zf,
+                pid,
+                app_data_dir=app_data_dir,
+                fitness_snapshot=fitness_snapshot,
+            )
+        )
     creative_files = _write_creative_files(zf, creative_root=creative_root)
     manifest["files"].extend(creative_files)
     manifest["creative_file_count"] = len(creative_files)
@@ -1120,18 +1192,28 @@ def export_backup(
     *,
     creative_root: str | None = None,
     passphrase: str | None = None,
+    app_data_dir: str | None = None,
+    fitness_snapshot: bool | None = None,
 ) -> dict:
     """Write a zip backup. One profile if profile_id set, else all profiles.
 
     When ``passphrase`` is set, the zip is built in memory and written as an
     encrypted container (not readable as a zip file). No plaintext zip is left on disk.
+
+    ``fitness_snapshot`` defaults to true when ``app_data_dir`` is set (async intro
+  safety copies pin the data root and may run beside live SQLite writers).
     """
+    use_fitness_snapshot = (
+        fitness_snapshot if fitness_snapshot is not None else app_data_dir is not None
+    )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         manifest = _populate_backup_zip(
             zf,
             profile_id=profile_id,
             creative_root=creative_root,
+            app_data_dir=app_data_dir,
+            fitness_snapshot=use_fitness_snapshot,
         )
     zip_bytes = buffer.getvalue()
 

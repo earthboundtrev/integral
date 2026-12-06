@@ -23,6 +23,8 @@ REGISTERED_TOP_LEVEL_KEYS: tuple[str, ...] = (
     "practices",
     "program_state",
     "user_levels",
+    "sync_state",
+    "sync_conflicts",
 )
 
 _TRACKER_ATTR: dict[str, str] = {
@@ -131,6 +133,7 @@ def _hydrate_normalizers() -> dict[str, Any]:
     import day_plans
     import journal
     import practices
+    import sync_state as sync_state_mod
     import todos
     import youtube_takeout
 
@@ -149,6 +152,8 @@ def _hydrate_normalizers() -> dict[str, Any]:
         "practices": practices.normalize_practices,
         "program_state": lambda raw: raw if isinstance(raw, dict) else {},
         "user_levels": _user_levels,
+        "sync_state": sync_state_mod.normalize_sync_state,
+        "sync_conflicts": sync_state_mod.normalize_sync_conflicts,
     }
 
 
@@ -200,6 +205,8 @@ def assert_payload_registry_parity() -> None:
         practices = {}
         program_state = {}
         user_levels = {}
+        sync_state = {}
+        sync_conflicts = {"items": []}
 
     stub = _Stub()
     for _key, attr in _EPHEMERAL.items():

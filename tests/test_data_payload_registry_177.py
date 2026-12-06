@@ -60,6 +60,8 @@ def _minimal_v2_payload(**extra: object) -> dict:
         "practices": {"items": []},
         "program_state": {},
         "user_levels": {"x": 1},
+        "sync_state": {"format_version": 1, "peers": {}},
+        "sync_conflicts": {"items": []},
     }
     base.update(extra)
     return base
@@ -422,6 +424,8 @@ def test_payload_keys_match_registry_set():
         practices={},
         program_state={},
         user_levels={},
+        sync_state={"format_version": 1, "peers": {}},
+        sync_conflicts={"items": []},
     )
     assert set(build_known_top_level_payload(stub).keys()) == set(REGISTERED_TOP_LEVEL_KEYS)
 

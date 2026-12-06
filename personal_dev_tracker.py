@@ -10,6 +10,16 @@ import os
 import sys
 import threading
 import time
+
+_BACKGROUND_SAVE_LOCK = threading.Lock()
+_BACKGROUND_SAVE_COUNT = 0
+_BACKGROUND_SAVES_IDLE = threading.Event()
+_BACKGROUND_SAVES_IDLE.set()
+
+
+def wait_for_background_saves_idle(*, timeout_s: float = 30.0) -> bool:
+    """Wait for in-flight daemon-thread journal saves from any tracker."""
+    return _BACKGROUND_SAVES_IDLE.wait(timeout=timeout_s)
 import tkinter as tk
 from datetime import datetime, timedelta
 from tkinter import messagebox, scrolledtext, simpledialog, ttk
@@ -227,6 +237,11 @@ class PersonalDevelopmentTracker:
         self.todos: dict = todos.empty_todos()
         self.practices: dict = practices.empty_practices()
         self.user_levels: dict = {}
+        import sync_state as sync_state_mod
+
+        self.sync_state: dict = sync_state_mod.empty_sync_state()
+        self.sync_conflicts: dict = sync_state_mod.empty_sync_conflicts()
+        self._journal_load_complete = False
         self._extra_top_level: dict = {}
         self._nav_buttons: dict[str, ttk.Widget] = {}
         self._nav_pack_order: list[str] = []
@@ -960,6 +975,7 @@ class PersonalDevelopmentTracker:
                 )
                 dirty = True
             drop_mismatched_journal_backups_after_journal_open()
+            self._journal_load_complete = True
             if both_corrupt_start_empty:
                 self.save_data(flush=True, allow_plaintext_downgrade=True)
             elif dirty:
@@ -987,7 +1003,12 @@ class PersonalDevelopmentTracker:
             self.practices = practices.empty_practices()
             self.program_state = compute_program_state(self.programs, self.sessions, self.settings)
             self.user_levels = {}
+            import sync_state as sync_state_mod
+
+            self.sync_state = sync_state_mod.empty_sync_state()
+            self.sync_conflicts = sync_state_mod.empty_sync_conflicts()
             self._extra_top_level = {}
+            self._journal_load_complete = True
             self.save_data(flush=True)
 
     def _payload(self, *, recompute_fitness: bool = False) -> dict:
@@ -1194,13 +1215,23 @@ class PersonalDevelopmentTracker:
         path = paths.data_file()
         self.data_path = path
 
+        app_data_dir = paths.user_data_dir()
+
         def write() -> None:
+            from sync_journal_intro import guard_sync_keys_introduction_write
+
             ctx = (
                 allow_plaintext_journal_downgrade()
                 if allow_downgrade
                 else contextlib.nullcontext()
             )
             with ctx:
+                guard_sync_keys_introduction_write(
+                    self,
+                    path,
+                    payload,
+                    app_data_dir=app_data_dir,
+                )
                 save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
 
         def on_done(ok: bool, error: BaseException | None) -> None:
@@ -1221,6 +1252,7 @@ class PersonalDevelopmentTracker:
                     idle.set()
 
         def run_async() -> None:
+            global _BACKGROUND_SAVE_COUNT
             save_ok = False
             save_err: BaseException | None = None
             try:
@@ -1228,6 +1260,12 @@ class PersonalDevelopmentTracker:
                 save_ok = True
             except Exception as exc:  # noqa: BLE001
                 save_err = exc
+            finally:
+                with _BACKGROUND_SAVE_LOCK:
+                    _BACKGROUND_SAVE_COUNT -= 1
+                    if _BACKGROUND_SAVE_COUNT <= 0:
+                        _BACKGROUND_SAVE_COUNT = 0
+                        _BACKGROUND_SAVES_IDLE.set()
             try:
                 self.root.after(0, lambda o=save_ok, e=save_err: on_done(o, e))
             except (tk.TclError, RuntimeError):
@@ -1245,6 +1283,10 @@ class PersonalDevelopmentTracker:
                 return False, exc
             on_done(True, None)
             return True, None
+        global _BACKGROUND_SAVE_COUNT
+        with _BACKGROUND_SAVE_LOCK:
+            _BACKGROUND_SAVE_COUNT += 1
+            _BACKGROUND_SAVES_IDLE.clear()
         threading.Thread(target=run_async, daemon=True).start()
         return None
 

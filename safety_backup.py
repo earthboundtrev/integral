@@ -123,6 +123,7 @@ def write_pre_restore_safety_backup(
     vault_on: bool,
     passphrase: str | None,
     creative_root: str,
+    app_data_dir: str | None = None,
 ) -> str:
     """Write and verify a safety backup; prune older copies on success."""
     if vault_on and not (passphrase or "").strip():
@@ -142,6 +143,7 @@ def write_pre_restore_safety_backup(
                 dest_path,
                 creative_root=creative_root,
                 passphrase=enc_passphrase,
+                app_data_dir=app_data_dir,
             )
         except Exception as exc:  # noqa: BLE001
             raise SafetyBackupError(_user_friendly_write_error(exc)) from exc
