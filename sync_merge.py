@@ -179,6 +179,18 @@ def _incoming_day_map(bundle: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def incoming_record_hashes(bundle: dict[str, Any]) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    for date, cats in _incoming_day_map(bundle).items():
+        for category, entry in cats.items():
+            key = sync_hash.day_entry_record_key(date, category)
+            hashes[key] = sync_hash.hash_day_entry(date, category, entry)
+    for todo_id, item in _incoming_todo_map(bundle).items():
+        key = sync_hash.todo_record_key(todo_id)
+        hashes[key] = sync_hash.hash_todo_item(item)
+    return hashes
+
+
 def _incoming_todo_map(bundle: dict[str, Any]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for row in bundle.get("todos") or []:
@@ -237,24 +249,8 @@ def merge_notes_three_way(
     base_set = set(base_lines)
     local_only = [ln for ln in local_lines if ln not in base_set]
     incoming_only = [ln for ln in incoming_lines if ln not in base_set]
-    shared_new = sorted(
-        set(local_only) & set(incoming_only),
-        key=lambda s: s.encode("utf-8"),
-    )
-    for line in merged:
-        if line not in base_set and line in shared_new:
-            shared_new.remove(line)
-    local_unique = sorted(
-        [ln for ln in local_only if ln not in incoming_only],
-        key=lambda s: s.encode("utf-8"),
-    )
-    incoming_unique = sorted(
-        [ln for ln in incoming_only if ln not in local_only],
-        key=lambda s: s.encode("utf-8"),
-    )
-    merged.extend(local_unique)
-    merged.extend(shared_new)
-    merged.extend(incoming_unique)
+    new_lines = sorted(set(local_only) | set(incoming_only), key=lambda s: s.encode("utf-8"))
+    merged.extend(new_lines)
     return _join_notes(merged), conflict
 
 
@@ -419,6 +415,25 @@ def merge_sync_bundle(
     incoming_todos = _incoming_todo_map(incoming_bundle)
     base_hashes = {k: v.lower() for k, v in (base_record_hashes or {}).items()}
     snapshots = dict(base_record_snapshots or {})
+    if base_hashes and not snapshots:
+        base_hashes = {}
+        snapshots = {}
+
+    incoming_hashes = incoming_record_hashes(incoming_bundle)
+    if existing_sync_state and peer_id:
+        prior_incoming = sync_state.peer_last_incoming_hashes(existing_sync_state, peer_id)
+        if prior_incoming and prior_incoming == incoming_hashes:
+            return MergeResult(
+                result="merged",
+                entries=local_entries,
+                todos=local_todos,
+                sync_conflicts=copy.deepcopy(
+                    existing_sync_conflicts or sync_state.empty_sync_conflicts()
+                ),
+                sync_state=copy.deepcopy(existing_sync_state or sync_state.empty_sync_state()),
+                sync_conflicts_new=0,
+                noop=True,
+            )
 
     if _bundle_is_empty(incoming_bundle):
         return MergeResult(
@@ -460,20 +475,7 @@ def merge_sync_bundle(
         if local_entry is None and incoming_entry is None:
             continue
         if local_entry is None and incoming_entry is not None:
-            if base_hash:
-                new_conflicts.append(
-                    _make_day_conflict_item(
-                        record_key,
-                        date,
-                        category,
-                        {"rating": 0, "checklist": {}, "metrics": {}, "notes": ""},
-                        incoming_entry,
-                        local_label=local_label,
-                        incoming_label=incoming_label,
-                    )
-                )
-            else:
-                merged_entries.setdefault(date, {})[category] = copy.deepcopy(incoming_entry)
+            merged_entries.setdefault(date, {})[category] = copy.deepcopy(incoming_entry)
             continue
         if incoming_entry is None and local_entry is not None:
             continue
@@ -554,6 +556,7 @@ def merge_sync_bundle(
         peer_id,
         merged_hashes,
         record_snapshots=merged_snapshots,
+        last_incoming_record_hashes=incoming_hashes,
         last_sync_at=str(incoming_bundle.get("exported_at") or ""),
     )
 
@@ -611,10 +614,6 @@ def apply_bundle_merge_to_tracker(
     peer_id = str(incoming_bundle.get("exporter_device_id") or "").strip()
     base_hashes = sync_state.peer_hashes(getattr(tracker, "sync_state", {}), peer_id)
     base_snapshots = sync_state.peer_snapshots(getattr(tracker, "sync_state", {}), peer_id)
-    if not base_snapshots and base_hashes:
-        base_snapshots = sync_state.build_record_snapshots_from_journal(
-            {"entries": getattr(tracker, "entries", {}), "todos": getattr(tracker, "todos", {})}
-        )
 
     before_count = _count_records(getattr(tracker, "entries", {}), getattr(tracker, "todos", {}))
     local = {"entries": getattr(tracker, "entries", {}), "todos": getattr(tracker, "todos", {})}
@@ -637,17 +636,31 @@ def apply_bundle_merge_to_tracker(
             user_message="Sync would remove records. Confirm before continuing.",
         )
 
+    prior_entries = copy.deepcopy(getattr(tracker, "entries", {}))
+    prior_todos = copy.deepcopy(getattr(tracker, "todos", {}))
+    prior_state = copy.deepcopy(getattr(tracker, "sync_state", {}))
+    prior_conflicts = copy.deepcopy(getattr(tracker, "sync_conflicts", {}))
+
     tracker.entries = outcome.entries
     tracker.todos = outcome.todos
     tracker.sync_state = outcome.sync_state
     tracker.sync_conflicts = outcome.sync_conflicts
     tracker.cancel_pending_save()
     import paths
-    from sync_journal_intro import guard_sync_keys_introduction_write
+    from sync_journal_intro import SyncJournalIntroductionError, guard_sync_keys_introduction_write
+    from vault import PlaintextJournalDowngradeRefusedError
 
     path = paths.data_file()
-    payload = tracker._payload()
-    guard_sync_keys_introduction_write(tracker, path, payload)
-    tracker.save_data(flush=True, allow_plaintext_downgrade=False)
-    tracker.wait_for_save_idle()
+    try:
+        payload = tracker._payload()
+        guard_sync_keys_introduction_write(tracker, path, payload)
+        tracker.save_data(flush=True, allow_plaintext_downgrade=False)
+        tracker.wait_for_save_idle()
+    except (SyncJournalIntroductionError, PlaintextJournalDowngradeRefusedError, OSError) as exc:
+        tracker.entries = prior_entries
+        tracker.todos = prior_todos
+        tracker.sync_state = prior_state
+        tracker.sync_conflicts = prior_conflicts
+        msg = getattr(exc, "user_message", None) or str(exc)
+        return MergeResult(result="refused", reason="save_failed", user_message=msg)
     return outcome

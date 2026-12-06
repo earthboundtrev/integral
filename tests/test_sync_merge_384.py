@@ -192,3 +192,20 @@ def test_record_drop_refused_without_confirmation():
 
 def test_pytest_journal_canary_after_merge_suite():
     paths.assert_pytest_data_dir_is_temp(os.environ.get(paths.INTEGRAL_DATA_DIR_ENV, ""))
+
+
+def test_replayed_phone_bundle_noop_after_merge():
+    case = json.loads((FIXTURE_ROOT / "notes_append_both_sides.json").read_text(encoding="utf-8"))
+    first = sync_merge.merge_from_fixture_case(case)
+    assert first.result == "merged"
+    assert first.sync_conflicts_new == 0
+    second = sync_merge.merge_sync_bundle(
+        {"entries": first.entries, "todos": first.todos},
+        sync_state.peer_hashes(first.sync_state, case["incoming_bundle"]["exporter_device_id"]),
+        sync_state.peer_snapshots(first.sync_state, case["incoming_bundle"]["exporter_device_id"]),
+        case["incoming_bundle"],
+        existing_sync_state=first.sync_state,
+        existing_sync_conflicts=first.sync_conflicts,
+    )
+    assert second.noop is True
+    assert second.entries == first.entries
