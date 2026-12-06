@@ -38,8 +38,27 @@ def normalize_sync_state(stored: dict[str, Any] | None) -> dict[str, Any]:
                 val = str(digest).strip().lower()
                 if key and len(val) == 64:
                     record_hashes[key] = val
+        snapshots_in = peer_blob.get("record_snapshots")
+        record_snapshots: dict[str, Any] = {}
+        if isinstance(snapshots_in, dict):
+            for rkey, snap in snapshots_in.items():
+                key = str(rkey).strip()
+                if key and isinstance(snap, dict):
+                    record_snapshots[key] = dict(snap)
+        incoming_in = peer_blob.get("last_incoming_record_hashes")
+        last_incoming: dict[str, str] = {}
+        if isinstance(incoming_in, dict):
+            for rkey, digest in incoming_in.items():
+                key = str(rkey).strip()
+                val = str(digest).strip().lower()
+                if key and len(val) == 64:
+                    last_incoming[key] = val
         last_sync_at = peer_blob.get("last_sync_at")
         peer_out: dict[str, Any] = {"record_hashes": record_hashes}
+        if record_snapshots:
+            peer_out["record_snapshots"] = record_snapshots
+        if last_incoming:
+            peer_out["last_incoming_record_hashes"] = last_incoming
         if isinstance(last_sync_at, str) and last_sync_at.strip():
             peer_out["last_sync_at"] = last_sync_at.strip()
         peers_out[peer_key] = peer_out
@@ -104,15 +123,68 @@ def with_peer_hashes(
     peer_id: str,
     record_hashes: dict[str, str],
     *,
+    record_snapshots: dict[str, dict[str, Any]] | None = None,
+    last_incoming_record_hashes: dict[str, str] | None = None,
     last_sync_at: str | None = None,
 ) -> dict[str, Any]:
     state = normalize_sync_state(sync_state)
     peers = dict(state.get("peers") or {})
     peer_body: dict[str, Any] = {"record_hashes": dict(record_hashes)}
+    if record_snapshots:
+        peer_body["record_snapshots"] = {k: dict(v) for k, v in record_snapshots.items()}
+    if last_incoming_record_hashes:
+        peer_body["last_incoming_record_hashes"] = {
+            k: v.lower() for k, v in last_incoming_record_hashes.items()
+        }
     if last_sync_at:
         peer_body["last_sync_at"] = last_sync_at
     peers[str(peer_id)] = peer_body
     return {"format_version": SYNC_STATE_FORMAT_VERSION, "peers": peers}
+
+
+def peer_last_incoming_hashes(sync_state: dict[str, Any], peer_id: str) -> dict[str, str]:
+    state = normalize_sync_state(sync_state)
+    peer = state.get("peers", {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return {}
+    raw = peer.get("last_incoming_record_hashes")
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v).lower() for k, v in raw.items()}
+
+
+def peer_snapshots(sync_state: dict[str, Any], peer_id: str) -> dict[str, dict[str, Any]]:
+    state = normalize_sync_state(sync_state)
+    peer = state.get("peers", {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return {}
+    snaps = peer.get("record_snapshots")
+    if not isinstance(snaps, dict):
+        return {}
+    return {str(k): dict(v) for k, v in snaps.items() if isinstance(v, dict)}
+
+
+def build_record_snapshots_from_journal(journal: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Canonical snapshot objects for day entries and todos in a journal fragment."""
+    out: dict[str, dict[str, Any]] = {}
+    entries = journal.get("entries") if isinstance(journal.get("entries"), dict) else {}
+    for date, cats in entries.items():
+        if not isinstance(cats, dict):
+            continue
+        for category, entry in cats.items():
+            if not isinstance(entry, dict):
+                continue
+            key = sync_hash.day_entry_record_key(str(date), str(category))
+            out[key] = sync_hash.canonical_day_entry(str(date), str(category), entry)
+    import todos as todos_mod
+
+    for item in todos_mod.list_items(journal.get("todos") if isinstance(journal.get("todos"), dict) else {}):
+        todo_id = str(item.get("id") or "")
+        if not todo_id:
+            continue
+        key = sync_hash.todo_record_key(todo_id)
+        out[key] = sync_hash.canonical_todo_item(item)
+    return out
 
 
 def record_in_base_not_in_view(base_hashes: dict[str, str], view_hashes: dict[str, str]) -> set[str]:
