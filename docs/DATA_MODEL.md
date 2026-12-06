@@ -1,5 +1,7 @@
 # Data Model Reference
 
+**Device-to-device sync (v1):** record keys, merge rules, `sync_state`, and bundle shape are defined in [`docs/specs/sync-v1.md`](specs/sync-v1.md). Encrypted file wrapper: [`docs/specs/sync-container-v1.md`](specs/sync-container-v1.md).
+
 ## Life Domain Entry (Phase 1)
 
 ### Category Definition

@@ -1,0 +1,243 @@
+---
+id: SPEC-SYNC-001
+title: Device-to-device sync data v1
+phase: sync
+status: approved
+prd_refs: [PRD §7, ADR-010]
+adr_refs: [ADR-002, ADR-010, ADR-007]
+issue_refs: [#380, #397]
+---
+
+# SPEC-SYNC-001: Sync data v1
+
+## 1. Target (Outcome)
+
+Windows desktop and the Android companion merge **the same logical records** identically: day entries, capture todos, workout sessions, workout sets, and **custom** exercises referenced by those sets. Conflicts never silently drop user text; real disagreements surface as **keep-both** items for desktop review in v1. Pins, journal bodies, settings, `user_exercise_progress`, and `body_composition_logs` are **out of v1**.
+
+**User story:** As someone who logs on phone and desktop, I want optional sync that keeps both copies when I edited the same day on both devices, so I never lose an honest entry.
+
+## 2. Boundary (Scope)
+
+### In scope
+
+- Record identity, canonical hashing, three-way merge rules, `sync_state` / `sync_conflicts` journal keys, plaintext **bundle** JSON shape (inner payload before encryption — see `sync-container-v1.md`).
+- Test vectors under `tests/fixtures/sync_v1/`.
+- Notes line-merge and absence-from-base deletes for todos/workouts; **never auto-delete day entries** in v1.
+
+### Out of scope
+
+- Wi‑Fi transport (#387), UI (#388, #390, #396), encrypting `fitness.db` (#392), implementing merge code in this spec (tickets #383–#386).
+- Tombstone records in `data.json`.
+- Per-edit revision counters on entries.
+
+### Files allowed to create/modify (this spec PR)
+
+- `docs/specs/sync-v1.md`
+- `docs/specs/sync-container-v1.md`
+- `docs/DATA_MODEL.md` (link only)
+- `docs/specs/README.md`
+- `tests/fixtures/sync_v1/**`
+- `tests/test_sync_v1_vectors_380.py`
+- `tests/test_sync_container_vectors_382.py`
+
+### Dependencies
+
+- [ADR-010](../adr/010-private-device-sync.md) accepted (#381).
+
+## 3. Design
+
+### Architecture
+
+```mermaid
+flowchart LR
+  subgraph desktop [Desktop]
+    J[data.json + sync_state]
+    M[sync_merge.py]
+    J --> M
+  end
+  subgraph wire [Encrypted file]
+    C[INTGRBAK container]
+    B[sync_bundle.json]
+    C --> B
+  end
+  subgraph phone [Android]
+    K[Kotlin merge same vectors]
+  end
+  M --> C
+  C --> K
+```
+
+### Three-way model
+
+At sync time each side has:
+
+- **Local** current data.
+- **Base** per peer: map `record_key → content_hash` from the last successful sync with that peer, stored in `sync_state` inside the encrypted journal.
+- **Incoming** bundle from the other device.
+
+Compare local and incoming hashes to base to classify each record as unchanged, one-sided add/edit, both-sided edit, or absence-from-base delete (todos/workouts only).
+
+**Lost base:** treat base as empty for that peer → full compare; more keep-both; never infer deletes from emptiness alone.
+
+### Record keys and identity
+
+| Kind | Stable key | Identity |
+|------|------------|----------|
+| Day entry | `day:{YYYY-MM-DD}:{category}` | Tuple `(date, category)` — category is life-domain name string |
+| Todo | `todo:{id}` | Existing todo `id` (hex string) |
+| Workout session | `session:{id}` | UUID string |
+| Workout set | `set:{id}` | UUID string |
+| Exercise | `exercise:{id}` | UUID; **bundle includes only custom** exercises (not seeded book ids). Sets may reference seed ids by id |
+
+Device ids in bundles and `sync_state` are random UUIDs. **MUST NOT** use hostname, MAC, or Android ID.
+
+### Canonical JSON and content hash
+
+Implementations **MUST** hash records using:
+
+1. Build a canonical object per record type (below).
+2. `canonical_bytes = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")`
+3. `content_hash = sha256(canonical_bytes).hexdigest()` (lowercase hex)
+
+**Day entry canonical object:**
+
+```json
+{"category": "…", "date": "YYYY-MM-DD", "rating": 7, "checklist": {…}, "metrics": {…}, "notes": "…"}
+```
+
+- `checklist` and `metrics` object keys sorted lexicographically in output.
+- Missing optional fields use normalized empty defaults: `rating` 0 if absent, `checklist` `{}`, `metrics` `{}`, `notes` `""`.
+
+**Todo canonical object:** normalized todo item dict as stored in `todos.items[]` (fields: `id`, `text`, `done`, `work_date`, `category`, `completed_at`).
+
+**Workout session canonical:** `id`, `date`, `notes`, `duration_minutes`, `body_weight_kg`, `created_at` (null if absent).
+
+**Workout set canonical:** `id`, `session_id`, `exercise_id`, `sets`, `reps`, `hold_seconds`, `weight_kg`, `form_quality`, `ordinal`, `created_at`.
+
+**Exercise canonical (custom only):** `id`, `name`, `source_book`, `family`, `mastery_criteria`, `metadata` (JSON objects with sorted keys).
+
+### Journal keys
+
+Registered top-level keys (implemented in #383):
+
+**`sync_state`**
+
+```json
+{
+  "format_version": 1,
+  "peers": {
+    "<peer_device_uuid>": {
+      "record_hashes": { "<record_key>": "<content_hash>", … },
+      "last_sync_at": "display-only ISO-8601"
+    }
+  }
+}
+```
+
+**`sync_conflicts`** — items needing desktop review:
+
+```json
+{
+  "items": [
+    {
+      "conflict_id": "<sha256 of sorted canonical pair>",
+      "record_key": "day:2026-06-01:Body & Presence",
+      "kind": "day_entry",
+      "status": "needs_review",
+      "chosen_rating": null,
+      "versions": [
+        {"source": "from phone", "content_hash": "…", "payload": {…}},
+        {"source": "from computer", "content_hash": "…", "payload": {…}}
+      ]
+    }
+  ]
+}
+```
+
+- `conflict_id` **MUST** be identical on both devices for the same disagreement.
+- While unresolved, the **main slot** (e.g. `entries[date][category]`) keeps the **local** version so dashboard/streaks keep working until review (#390).
+- Phone never hosts the review UI in v1; it may show a plain “Something needs a look on your computer.”
+
+### Merge rules (v1)
+
+1. **Empty bundle** → **no-op**; refuse if schema invalid.
+2. **Unknown or newer `bundle_format_version`** → refuse; no writes.
+3. **Malformed / oversized JSON** → refuse.
+4. **Add:** record on one side only (vs base) → take new record.
+5. **One-sided edit:** hash changed on one side vs base → take changed side.
+6. **Both-sided edit:** see notes rule and field rules below.
+7. **Deletes:** **absence-from-base** only — record present in base, missing from one side’s current view. Apply delete to todos/workouts **only if** the other side still matches base. **Never auto-delete a day entry** in v1 (missing day entry on one side is **not** a delete on the other).
+8. **No tombstones** in journal or bundle.
+9. **Replay:** applying the same bundle twice → no-op (idempotent).
+10. **Symmetry:** `merge(A,B)` and `merge(B,A)` yield the same record set and conflict ids (given symmetric base handling).
+11. **Clock skew:** `created_at` / `last_sync_at` are display-only; never pick winners by wall clock.
+12. **Unknown fields** in bundle records: phone **ignores** on read and **preserves** on next export (forward-compatible).
+13. **`user_exercise_progress`:** not synced; recompute after merge on each device.
+
+### Notes rule (day entries)
+
+Line-based three-way merge of `notes` against base:
+
+- Split notes on `\n` (preserve order; no trailing newline normalization beyond stripping final empty line optional).
+- Lines only on local → keep.
+- Lines only on incoming → keep.
+- Lines only in base removed on one side → line removed.
+- **Same line text changed on both sides** → **keep-both** conflict (needs review), not auto-joined.
+- Lines **added on both sides** (new lines not in base) → **auto-join** in deterministic order: sort by UTF-8 bytes of line text, then concatenate with `\n`.
+
+**Rating / checklist / metrics disagreement** when both sides edited vs base → keep-both conflict; desktop review picks one rating (#390).
+
+### Plaintext bundle (`sync_bundle.json`)
+
+```json
+{
+  "bundle_format_version": 1,
+  "bundle_kind": "integral_sync_v1",
+  "exporter_device_id": "uuid",
+  "exported_at": "2026-06-01T12:00:00Z",
+  "day_entries": [ { "date": "…", "category": "…", "rating": 1, … } ],
+  "todos": [ { "id": "…", … } ],
+  "workout_sessions": [ … ],
+  "workout_sets": [ … ],
+  "exercises": [ … ]
+}
+```
+
+- Strict JSON; max bundle size **16 MiB** uncompressed (implementations refuse larger).
+- No file paths in bundle.
+- Same `bundle_kind` inside zip after decrypt; container spec in `sync-container-v1.md`.
+
+### Write-safety invariants (apply path — #384–#386)
+
+- Refuse if vault locked or load unfinished (#394).
+- Refuse bundle that would drop total record count without explicit confirmation flag (desktop UI).
+- #376 guard: encrypted journal must not be replaced by plaintext.
+
+## 4. Acceptance Criteria (EARS)
+
+| ID | Criterion |
+|----|-----------|
+| AC-1 | **When** vectors in `tests/fixtures/sync_v1/merge/` are validated, **the** schema **shall** match this spec. |
+| AC-2 | **When** merge vectors include symmetric pairs, **the** expected outputs **shall** document identical conflict ids for both orders. |
+| AC-3 | **If** a vector expects refusal, **then** `expected.result` **shall** be `refused` with a reason code. |
+| AC-4 | **The** spec **shall** be linked from `docs/DATA_MODEL.md`. |
+
+## 5. Verification (Proof)
+
+| AC ID | Verification method |
+|-------|---------------------|
+| AC-1–AC-3 | `python -m pytest tests/test_sync_v1_vectors_380.py -q` |
+| AC-4 | Manual: link present in DATA_MODEL.md |
+
+## 6. Tasks (checklist)
+
+1. [x] Author spec (this file).
+2. [x] Add merge + refusal fixtures under `tests/fixtures/sync_v1/`.
+3. [x] Add vector schema test module.
+4. [x] Link from DATA_MODEL.md.
+
+## 7. Revision history
+
+| Date | Change |
+|------|--------|
+| 2026-12-06 | Initial approved spec for #380 |

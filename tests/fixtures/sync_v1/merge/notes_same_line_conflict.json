@@ -1,0 +1,60 @@
+{
+  "case_id": "notes_same_line_conflict",
+  "description": "Same base line edited differently on both sides; keep-both with sources.",
+  "base_record_hashes": {
+    "day:2026-06-04:Family/Logistics": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "local": {
+    "entries": {
+      "2026-06-04": {
+        "Family/Logistics": {
+          "rating": 5,
+          "checklist": {},
+          "metrics": {},
+          "notes": "called mom"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "44444444-4444-4444-4444-444444444444",
+    "exported_at": "2026-06-04T22:00:00Z",
+    "day_entries": [
+      {
+        "date": "2026-06-04",
+        "category": "Family/Logistics",
+        "rating": 5,
+        "checklist": {},
+        "metrics": {},
+        "notes": "called dad"
+      }
+    ],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {
+      "2026-06-04": {
+        "Family/Logistics": {
+          "rating": 5,
+          "checklist": {},
+          "metrics": {},
+          "notes": "called mom"
+        }
+      }
+    },
+    "sync_conflicts_new": 1,
+    "conflict": {
+      "record_key": "day:2026-06-04:Family/Logistics",
+      "sources": ["from computer", "from phone"]
+    }
+  }
+}

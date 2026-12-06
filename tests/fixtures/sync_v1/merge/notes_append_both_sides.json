@@ -1,0 +1,57 @@
+{
+  "case_id": "notes_append_both_sides",
+  "description": "Both sides append different new lines vs base; auto-join, no review item.",
+  "base_record_hashes": {
+    "day:2026-06-03:Creative/Mental Work": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  },
+  "local": {
+    "entries": {
+      "2026-06-03": {
+        "Creative/Mental Work": {
+          "rating": 8,
+          "checklist": {},
+          "metrics": {},
+          "notes": "base line\nline from computer"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "33333333-3333-3333-3333-333333333333",
+    "exported_at": "2026-06-03T21:00:00Z",
+    "day_entries": [
+      {
+        "date": "2026-06-03",
+        "category": "Creative/Mental Work",
+        "rating": 8,
+        "checklist": {},
+        "metrics": {},
+        "notes": "base line\nline from phone"
+      }
+    ],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {
+      "2026-06-03": {
+        "Creative/Mental Work": {
+          "rating": 8,
+          "checklist": {},
+          "metrics": {},
+          "notes": "base line\nline from computer\nline from phone"
+        }
+      }
+    },
+    "sync_conflicts_new": 0,
+    "notes_merge_rule": "deterministic_sort_join"
+  }
+}

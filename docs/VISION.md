@@ -69,8 +69,8 @@ Eight original domains expanded to eighteen, including career, relationships, ho
 
 ## Non-Goals (For Now)
 
-- Cloud sync or online accounts
-- Mobile native apps
+- Cloud sync or online accounts (see [ADR-010](adr/010-private-device-sync.md) for opt-in **device-to-device** sync between your own machines—no third-party server)
+- Mandatory mobile accounts or treating the phone as a cloud client. An optional Android companion is allowed per ADR-010; Integral stays desktop-first.
 - Social features
 - Electron / heavy web stacks
 

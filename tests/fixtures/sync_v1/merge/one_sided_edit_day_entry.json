@@ -1,0 +1,56 @@
+{
+  "case_id": "one_sided_edit",
+  "description": "Incoming changes notes; local still at base; incoming wins.",
+  "base_record_hashes": {
+    "day:2026-06-02:Emotional Wellbeing": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "local": {
+    "entries": {
+      "2026-06-02": {
+        "Emotional Wellbeing": {
+          "rating": 6,
+          "checklist": {},
+          "metrics": {},
+          "notes": "before"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "22222222-2222-2222-2222-222222222222",
+    "exported_at": "2026-06-02T20:00:00Z",
+    "day_entries": [
+      {
+        "date": "2026-06-02",
+        "category": "Emotional Wellbeing",
+        "rating": 6,
+        "checklist": {},
+        "metrics": {},
+        "notes": "after sync"
+      }
+    ],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {
+      "2026-06-02": {
+        "Emotional Wellbeing": {
+          "rating": 6,
+          "checklist": {},
+          "metrics": {},
+          "notes": "after sync"
+        }
+      }
+    },
+    "sync_conflicts_new": 0
+  }
+}

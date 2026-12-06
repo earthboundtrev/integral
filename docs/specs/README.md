@@ -19,6 +19,15 @@ Implement **in order** unless a spec declares otherwise. Human sets `approved` �
 |------|--------|-------|
 | [001-standalone-exe](infra/001-standalone-exe.md) | done | Windows EXE (local-first) |
 
+## Sync (multi-device — ADR-010, epic #397)
+
+Implement **in this order:** data spec → container spec → desktop `sync_state` (#383) → merge (#384–#385) → export/import (#386).
+
+| Order | Spec | Status | Title |
+|-------|------|--------|-------|
+| 1 | [sync-v1](sync-v1.md) | approved | Sync records, merge rules, vectors (#380) |
+| 2 | [sync-container-v1](sync-container-v1.md) | approved | INTGRBAK sync file (#382) |
+
 ## Phase 2 (Fitness DAG)
 
 | Spec | Status | Title |

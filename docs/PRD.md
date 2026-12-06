@@ -99,8 +99,8 @@ Fixed names — see ADR-005. Each has checklist, metrics, daily rating 1–10, n
 
 ## 7. Non-Goals
 
-- Cloud sync or online accounts (local profiles only — ADR-008)
-- Mobile native apps
+- Cloud sync or online accounts (local profiles only — ADR-008). **Opt-in encrypted sync between your own devices** (file copy or paired LAN, no vendor server) is described in [ADR-010](adr/010-private-device-sync.md); that is not cloud sync.
+- Mandatory mobile/cloud accounts or Play Store–only distribution for the companion phone app. An **optional sideloaded Android companion** is in scope per ADR-010; desktop + Windows exe remain primary.
 - Social / leaderboards
 - Electron or heavy web stacks
 - Rewriting in C++ (see ADR-001)

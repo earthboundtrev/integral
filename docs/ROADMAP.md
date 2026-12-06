@@ -8,7 +8,7 @@ Known gaps vs funded competitors, tracked as intentional future work. Integral s
 
 | # | Gap today | Who does it better | Roadmap direction |
 |---|-----------|-------------------|-------------------|
-| 1 | **No cloud sync** | [Benji](https://www.benji.so/), AuraOne, HALO | Optional multi-device sync — user-controlled export/import first, then encrypted sync you opt into (no mandatory account) |
+| 1 | **No mandatory cloud sync** | [Benji](https://www.benji.so/), AuraOne, HALO | Optional multi-device sync — encrypted file/USB first, then paired LAN; see [ADR-010](adr/010-private-device-sync.md) (no account, no vendor server) |
 | 2 | **No AI layer** | [Orakemu](https://orakemu.com/), [Sinqly](https://sinqly.app/), [nopy](https://github.com/JoshuaHarris391/nopy) | Local, privacy-preserving AI — optional; your API key or local model; grounded in your logs and guidance playbooks |
 | 3 | **No encryption at rest** | [Mini Diarium](https://github.com/fjrevoredo/mini-diarium), Line by Line | Encrypt `data.json` (or SQLite vault) with passphrase; unlock on app start |
 | 4 | **Brand / polish behind funded SaaS** | Benji, Daylio, LifeWheel, HALO | App icon ✓, installer UX, onboarding, typography, empty states, release branding |
@@ -40,16 +40,18 @@ Known gaps vs funded competitors, tracked as intentional future work. Integral s
 
 ---
 
-## Phase C — Optional cloud sync
+## Phase C — Optional multi-device sync (not cloud)
 
-**Goal:** Benji-level multi-device convenience for users who want it — never required.
+**Goal:** Multi-device convenience for users who want it — never required, never a third-party account. Policy: [ADR-010](adr/010-private-device-sync.md). Specs: `docs/specs/sync-v1.md`, `docs/specs/sync-container-v1.md`. Epic: GitHub **#397**.
 
-- [ ] One-click encrypted backup to user-chosen folder (Dropbox/iCloud/Google Drive via OS sync)
-- [x] Manual merge / import from backup file
-- [ ] Optional end-to-end encrypted sync (design TBD — no vendor lock-in)
-- [ ] Conflict resolution for multi-device edits
+- [ ] Encrypted **sync bundle** export/import (USB or any file copy) — v1 record merge, keep-both on real conflicts
+- [x] Full profile backup / restore (separate from sync bundle)
+- [ ] User-chosen **folder** backup via OS tools (Dropbox/iCloud/Google Drive) — user controls the cloud, Integral does not
+- [ ] Paired **LAN** sync (QR + long-string pairing) after file path ships
+- [ ] Native **Android companion** (Kotlin, sideloaded) sharing the same merge vectors as desktop
+- [ ] Desktop kept-both review UI for conflicts
 
-*Principle:* Local remains the source of truth. Sync is opt-in.
+*Principle:* Local remains the source of truth. Sync is opt-in and off by default. **Cloud sync / online accounts remain non-goals.**
 
 ---
 
@@ -99,7 +101,7 @@ Known gaps vs funded competitors, tracked as intentional future work. Integral s
 | Mandatory cloud account | Conflicts with local-first promise |
 | Social feeds / public timelines | Out of scope; privacy focus |
 | Wearable auto-import | Large integration surface; revisit after core polish |
-| Native mobile apps | Separate product effort; desktop + exe first |
+| iOS / Play Store mobile apps | Desktop + sideloaded Android companion per ADR-010 first; store distribution deferred |
 
 ---
 

@@ -1,0 +1,47 @@
+{
+  "case_id": "day_missing_not_delete",
+  "description": "Day entry absent on incoming side must not delete local day entry.",
+  "base_record_hashes": {
+    "day:2026-06-07:Search Practice": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "local": {
+    "entries": {
+      "2026-06-07": {
+        "Search Practice": {
+          "rating": 9,
+          "checklist": {},
+          "metrics": {},
+          "notes": "still here"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "77777777-7777-7777-7777-777777777777",
+    "exported_at": "2026-06-07T12:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {
+      "2026-06-07": {
+        "Search Practice": {
+          "rating": 9,
+          "checklist": {},
+          "metrics": {},
+          "notes": "still here"
+        }
+      }
+    },
+    "sync_conflicts_new": 0
+  }
+}
