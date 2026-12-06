@@ -621,6 +621,33 @@ def _validate_merged_workout_consistency(
     )
 
 
+def _restore_base_sets_for_incoming_restored_sessions(
+    merged_sessions: dict[str, dict[str, Any]],
+    merged_sets: dict[str, dict[str, Any]],
+    base_hashes: dict[str, str],
+    snapshots: dict[str, dict[str, Any]],
+    incoming_restored_session_ids: set[str],
+) -> None:
+    """Reattach base-matching sets when both peers dropped them but incoming restored the session."""
+    if not incoming_restored_session_ids or not snapshots:
+        return
+    for record_key, base_hash in base_hashes.items():
+        if not record_key.startswith("set:"):
+            continue
+        set_id = record_key.split(":", 1)[1]
+        if set_id in merged_sets:
+            continue
+        snap = snapshots.get(record_key)
+        if not isinstance(snap, dict):
+            continue
+        sid = str(snap.get("session_id") or "")
+        if sid not in incoming_restored_session_ids or sid not in merged_sessions:
+            continue
+        if sync_hash.hash_workout_set(snap) != base_hash:
+            continue
+        merged_sets[set_id] = copy.deepcopy(snap)
+
+
 def _retain_exercises_referenced_by_sets(
     merged_sets: dict[str, dict[str, Any]],
     merged_exercises: dict[str, dict[str, Any]],
@@ -910,6 +937,13 @@ def merge_sync_bundle(
                 continue
             if in_base and local_item is None and incoming_item is not None:
                 if incoming_matches_base:
+                    if (
+                        record_prefix == "set"
+                        and incoming_restored_session_ids
+                        and str(incoming_item.get("session_id") or "")
+                        in incoming_restored_session_ids
+                    ):
+                        target_map[record_id] = copy.deepcopy(incoming_item)
                     continue
                 target_map[record_id] = copy.deepcopy(incoming_item)
                 continue
@@ -963,6 +997,14 @@ def merge_sync_bundle(
         merged_exercises,
         sync_hash.hash_exercise,
         sync_hash.canonical_exercise,
+    )
+
+    _restore_base_sets_for_incoming_restored_sessions(
+        merged_sessions,
+        merged_sets,
+        base_hashes,
+        snapshots,
+        incoming_restored_session_ids,
     )
 
     merged_sets = _prune_orphan_workout_sets(
