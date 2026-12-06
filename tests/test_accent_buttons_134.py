@@ -122,7 +122,8 @@ def test_goto_destinations_each_toplevel_at_most_one_accent(tracker):
         if label in skip_labels:
             continue
         before = {id(w) for w in _open_toplevels(tracker.root)}
-        dest["action"]()
+        with patch("fitness_ui.ensure_fitness_seeded"):
+            dest["action"]()
         tracker.root.update()
         new_windows = [w for w in _open_toplevels(tracker.root) if id(w) not in before]
         targets = new_windows if new_windows else [tracker.root]
