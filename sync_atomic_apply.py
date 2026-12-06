@@ -252,32 +252,38 @@ def atomic_apply_sync_merge(
 
     try:
         if not workouts_unchanged:
-            if os.path.isfile(fitness_path):
-                from progression.fitness_store_io import (
-                    export_plain_sqlite_copy,
-                    is_encrypted_fitness_envelope,
-                )
+            from progression import fitness_store_io as fsi
 
-                if is_encrypted_fitness_envelope(fitness_path):
-                    export_plain_sqlite_copy(
-                        fitness_path,
-                        staged_fitness,
-                        passphrase=passphrase if encrypted else None,
-                    )
+            prior_vault_on = fsi.fitness_vault_active()
+            prior_passphrase = fsi.fitness_vault_passphrase()
+            fsi.configure_fitness_vault(encryption_enabled=False, passphrase=None)
+            try:
+                if os.path.isfile(fitness_path):
+                    if fsi.is_encrypted_fitness_envelope(fitness_path):
+                        fsi.export_plain_sqlite_copy(
+                            fitness_path,
+                            staged_fitness,
+                            passphrase=passphrase if encrypted else None,
+                        )
+                    else:
+                        shutil.copy2(fitness_path, staged_fitness)
                 else:
-                    shutil.copy2(fitness_path, staged_fitness)
-            else:
+                    from progression.db import FitnessRepository
+
+                    FitnessRepository(db_path=staged_fitness).initialize()
                 from progression.db import FitnessRepository
 
-                FitnessRepository(db_path=staged_fitness).initialize()
-            from progression.db import FitnessRepository
-
-            staged_repo = FitnessRepository(db_path=staged_fitness)
-            staged_repo.initialize()
-            seed_all_fitness(staged_repo)
-            seed_ids = {ex.id for ex in staged_repo.list_exercises()}
-            apply_merged_workout_view(staged_repo, merged_workout, progress_seed_exercise_ids=seed_ids)
-            del staged_repo
+                staged_repo = FitnessRepository(db_path=staged_fitness)
+                staged_repo.initialize()
+                seed_all_fitness(staged_repo)
+                seed_ids = {ex.id for ex in staged_repo.list_exercises()}
+                apply_merged_workout_view(staged_repo, merged_workout, progress_seed_exercise_ids=seed_ids)
+                del staged_repo
+            finally:
+                fsi.configure_fitness_vault(
+                    encryption_enabled=prior_vault_on,
+                    passphrase=prior_passphrase,
+                )
 
         import profiles
 

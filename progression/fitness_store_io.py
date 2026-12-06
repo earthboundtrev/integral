@@ -126,6 +126,35 @@ def _assert_plain_fitness_save_allowed(path: str, *, encrypted: bool) -> None:
         raise PlaintextFitnessDowngradeRefusedError()
 
 
+def _remove_mismatched_fitness_backup(path: str, *, encrypted: bool) -> None:
+    bak_path = f"{path}.bak"
+    if not os.path.exists(bak_path):
+        return
+    bak_encrypted = is_encrypted_fitness_envelope(bak_path)
+    mismatch = (encrypted and not bak_encrypted) or (not encrypted and bak_encrypted)
+    if not mismatch:
+        return
+    try:
+        os.remove(bak_path)
+    except OSError:
+        pass
+
+
+def sweep_fitness_migrate_backups(container_dir: str) -> None:
+    """Remove leftover pre-vault migrate copies in a profile folder."""
+    try:
+        names = os.listdir(container_dir)
+    except OSError:
+        return
+    for name in names:
+        if "fitness.db.pre-vault-migrate-" not in name:
+            continue
+        try:
+            os.remove(os.path.join(container_dir, name))
+        except OSError:
+            pass
+
+
 def _remove_fitness_sqlite_sidecars(db_path: str) -> None:
     for suffix in ("-wal", "-journal", "-shm"):
         sidecar = f"{db_path}{suffix}"
@@ -167,7 +196,7 @@ def _decrypt_fitness_envelope(path: str, passphrase: str) -> bytes:
 
 
 def _memory_connection_from_blob(blob: bytes) -> sqlite3.Connection:
-    conn = sqlite3.connect(":memory:")
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
     conn.deserialize(blob)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -219,6 +248,7 @@ def save_fitness_store_file(
                 rotated = True
             os.replace(temp_path, path)
             _remove_fitness_sqlite_sidecars(path)
+            _remove_mismatched_fitness_backup(path, encrypted=True)
         except Exception:
             if os.path.exists(temp_path):
                 try:
@@ -253,6 +283,7 @@ def _export_connection_to_plain_file(conn: sqlite3.Connection, dest_path: str) -
             os.replace(dest_path, bak_path)
             rotated = True
         os.replace(temp_path, dest_path)
+        _remove_mismatched_fitness_backup(dest_path, encrypted=False)
     except Exception:
         if os.path.exists(temp_path):
             try:
@@ -364,8 +395,8 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
         if os.path.isfile(backup_path):
             try:
                 os.remove(backup_path)
-            except OSError:
-                pass
+            except OSError as exc:
+                raise ValueError("Workout store migration backup could not be removed.") from exc
     return True
 
 
@@ -403,7 +434,7 @@ def get_vault_memory_connection(db_path: str, *, timeout: float = 5.0) -> sqlite
             blob = _decrypt_fitness_envelope(db_path, passphrase)
             conn = _memory_connection_from_blob(blob)
         elif not os.path.isfile(db_path):
-            conn = sqlite3.connect(":memory:")
+            conn = sqlite3.connect(":memory:", check_same_thread=False)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
         else:
@@ -413,15 +444,37 @@ def get_vault_memory_connection(db_path: str, *, timeout: float = 5.0) -> sqlite
         return conn
 
 
-def persist_vault_memory_connection(db_path: str) -> None:
-    conn = _memory_by_path.get(db_path)
-    if conn is None:
-        return
+def ensure_vault_fitness_on_disk_encrypted(db_path: str) -> None:
+    """Load or migrate the workout store so the live file is an encrypted envelope."""
     if not fitness_vault_active():
         return
     passphrase = _vault_passphrase
     if not passphrase:
         raise FitnessStorePassphraseError("Unlock the vault first.")
+    if is_encrypted_fitness_envelope(db_path):
+        get_vault_memory_connection(db_path)
+        return
+    if is_plain_sqlite_file(db_path):
+        migrate_plain_to_encrypted_if_needed(db_path, passphrase=passphrase)
+        get_vault_memory_connection(db_path)
+        return
+    if not os.path.isfile(db_path):
+        get_vault_memory_connection(db_path)
+        persist_vault_memory_connection(db_path)
+
+
+def persist_vault_memory_connection(db_path: str) -> None:
+    if not fitness_vault_active():
+        return
+    passphrase = _vault_passphrase
+    if not passphrase:
+        raise FitnessStorePassphraseError("Unlock the vault first.")
+    conn = _memory_by_path.get(db_path)
+    if conn is None:
+        ensure_vault_fitness_on_disk_encrypted(db_path)
+        conn = _memory_by_path.get(db_path)
+    if conn is None:
+        return
     save_fitness_store_file(db_path, conn, encrypted=True, passphrase=passphrase)
 
 
@@ -455,23 +508,32 @@ def persist_active_profile_fitness_store(db_path: str, *, encrypted: bool, passp
 
 
 class PersistOnCommitConnection:
-    """Wrap a SQLite connection to persist vault store after successful transaction."""
+    """Wrap a SQLite connection to persist vault store after successful writes."""
 
-    __slots__ = ("_conn", "_db_path")
+    __slots__ = ("_changes_before", "_conn", "_db_path")
 
     def __init__(self, conn: sqlite3.Connection, db_path: str) -> None:
         self._conn = conn
         self._db_path = db_path
+        self._changes_before = 0
 
     def __enter__(self) -> sqlite3.Connection:
+        self._changes_before = self._conn.total_changes
         self._conn.__enter__()
         return self._conn
 
     def __exit__(self, exc_type, exc, tb) -> bool | None:
         result = self._conn.__exit__(exc_type, exc, tb)
-        if exc_type is None and fitness_vault_active():
+        if (
+            exc_type is None
+            and fitness_vault_active()
+            and self._conn.total_changes > self._changes_before
+        ):
             persist_vault_memory_connection(self._db_path)
         return result
+
+    def close(self) -> None:
+        """Shared in-memory connection must outlive short-lived UI holders."""
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._conn, name)

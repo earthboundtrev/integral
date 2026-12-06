@@ -66,8 +66,22 @@ def test_plain_migration_writes_encrypted_envelope(temp_app):
 
     assert is_encrypted_fitness_envelope(db_path)
     assert not is_plain_sqlite_file(db_path)
+    assert not os.path.exists(f"{db_path}.bak")
     for suffix in ("-wal", "-journal", "-shm", ".tmp"):
         assert not os.path.exists(db_path + suffix)
+
+
+def test_enable_save_encrypts_plain_fitness_without_prior_open(temp_app):
+    profiles.set_active_profile("default")
+    db_path = get_fitness_db_path()
+    _seed_fake_workout(db_path)
+    passphrase = _fake_passphrase()
+    from progression.fitness_store_io import ensure_vault_fitness_on_disk_encrypted
+
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    ensure_vault_fitness_on_disk_encrypted(db_path)
+    assert is_encrypted_fitness_envelope(db_path)
+    assert not is_plain_sqlite_file(db_path)
 
 
 def test_vault_on_off_round_trip_preserves_workout(temp_app):
@@ -150,7 +164,7 @@ def test_log_workout_stays_within_performance_budget(temp_app):
     start = time.perf_counter()
     record_performance(repo, "cc1_push_01", {"sets": 3, "reps": 50}, session_id="perf-392")
     elapsed_ms = (time.perf_counter() - start) * 1000
-    assert elapsed_ms < 200, f"vault workout save took {elapsed_ms:.1f}ms (budget 100ms per PERFORMANCE.md)"
+    assert elapsed_ms < 100, f"vault workout save took {elapsed_ms:.1f}ms (budget 100ms per PERFORMANCE.md)"
     assert fitness_vault_active()
     assert on_disk_fitness_is_encrypted(db_path)
     assert is_encrypted_file(db_path)

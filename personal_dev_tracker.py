@@ -924,6 +924,10 @@ class PersonalDevelopmentTracker:
             )
             self.settings = apply_todays_log_settings(self.settings)
             self.settings["fitness"] = get_fitness_settings(self.settings)
+            configure_fitness_vault(
+                encryption_enabled=bool(self.settings.get("encryption_enabled")),
+                passphrase=self.vault_passphrase,
+            )
             self._pending_unreadable_reps_warnings = self._collect_unread_unreadable_reps_warnings(
                 drained_unreadable_reps_warnings
             )
@@ -995,10 +999,10 @@ class PersonalDevelopmentTracker:
                 )
                 dirty = True
             drop_mismatched_journal_backups_after_journal_open()
-            configure_fitness_vault(
-                encryption_enabled=bool(self.settings.get("encryption_enabled")),
-                passphrase=self.vault_passphrase,
-            )
+            from progression.db import get_fitness_db_path
+            from progression.fitness_store_io import sweep_fitness_migrate_backups
+
+            sweep_fitness_migrate_backups(os.path.dirname(get_fitness_db_path()))
             self._prepare_fitness_store_after_journal_load()
             self._journal_load_complete = True
             if both_corrupt_start_empty:
@@ -1262,6 +1266,7 @@ class PersonalDevelopmentTracker:
                 from progression.db import get_fitness_db_path
                 from progression.fitness_store_io import (
                     allow_plaintext_fitness_downgrade,
+                    ensure_vault_fitness_on_disk_encrypted,
                     persist_active_profile_fitness_store,
                 )
 
@@ -1272,8 +1277,11 @@ class PersonalDevelopmentTracker:
                 )
                 with fitness_ctx:
                     fitness_passphrase = self.vault_passphrase or passphrase
+                    fitness_path = get_fitness_db_path()
+                    if encrypted and fitness_passphrase:
+                        ensure_vault_fitness_on_disk_encrypted(fitness_path)
                     persist_active_profile_fitness_store(
-                        get_fitness_db_path(),
+                        fitness_path,
                         encrypted=encrypted,
                         passphrase=fitness_passphrase,
                     )
