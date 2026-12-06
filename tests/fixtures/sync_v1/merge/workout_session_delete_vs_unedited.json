@@ -1,0 +1,65 @@
+{
+  "case_id": "workout_session_delete_vs_unedited",
+  "description": "Session in base, local matches base, incoming omits it → delete locally.",
+  "seed_exercise_ids": ["cc1_push_01"],
+  "base": {
+    "entries": {},
+    "todos": { "items": [] },
+    "workout_sessions": [
+      {
+        "id": "sess-del",
+        "date": "2026-06-15",
+        "notes": "Leg day",
+        "duration_minutes": 30,
+        "body_weight_kg": 80.0,
+        "created_at": "2026-06-15T10:00:00Z"
+      }
+    ],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "base_record_hashes": {
+    "session:sess-del": "998f353c621051ba76d0cda7687eeb5ae0a7f3a98632152ac332f1bf96325a5a"
+  },
+  "local": {
+    "entries": {},
+    "todos": { "items": [] },
+    "workout_sessions": [
+      {
+        "id": "sess-del",
+        "date": "2026-06-15",
+        "notes": "Leg day",
+        "duration_minutes": 30,
+        "body_weight_kg": 80.0,
+        "created_at": "2026-06-15T10:00:00Z"
+      }
+    ],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+    "exported_at": "2026-06-16T12:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": [
+      {
+        "id": "filler-ex-workout",
+        "name": "Filler",
+        "source_book": "custom",
+        "family": "push",
+        "mastery_criteria": {},
+        "metadata": {}
+      }
+    ]
+  },
+  "expected": {
+    "result": "merged",
+    "workout_sessions": {},
+    "sync_conflicts_new": 0
+  }
+}

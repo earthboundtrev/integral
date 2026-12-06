@@ -83,5 +83,9 @@ def test_merge_fixture_catalog_covers_core_cases():
         "empty_base_first_sync",
         "replayed_bundle_noop",
         "clock_skew_ignored",
+        "workout_session_delete_vs_unedited",
+        "workout_set_with_custom_exercise",
+        "workout_set_missing_exercise_refused",
+        "duplicate_custom_exercise_same_on_both",
     }
     assert required <= ids

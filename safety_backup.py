@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -17,7 +18,10 @@ if TYPE_CHECKING:
 
 SAFETY_BACKUPS_DIRNAME = "Safety backups"
 SAFETY_BACKUP_BASENAME_PREFIX = "before-restore-"
+PRE_SYNC_BACKUP_DIR_PREFIX = "pre-sync-"
 SAFETY_BACKUP_MAX_KEPT = 5
+PRE_SYNC_BACKUP_MAX_KEPT = 5
+PRE_SYNC_INCOMING_BASENAME = "incoming-sync-bundle.json"
 
 UNLOCK_VAULT_FIRST_MSG = "Unlock the vault first, then restore."
 SAFETY_COPY_FAILED_BANNER = (
@@ -98,6 +102,138 @@ def _user_friendly_write_error(exc: BaseException) -> str:
     if isinstance(exc, ValueError):
         return "The safety copy didn't pass validation after being written."
     return "The safety copy couldn't be saved."
+
+
+def _pre_sync_backup_dirs() -> list[str]:
+    directory = safety_backups_dir()
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return []
+    out: list[str] = []
+    for name in names:
+        if name.startswith(PRE_SYNC_BACKUP_DIR_PREFIX):
+            out.append(os.path.join(directory, name))
+    return out
+
+
+def prune_pre_sync_backups(*, keep: int = PRE_SYNC_BACKUP_MAX_KEPT) -> None:
+    paths: list[tuple[float, str]] = []
+    for folder in _pre_sync_backup_dirs():
+        try:
+            paths.append((os.path.getmtime(folder), folder))
+        except OSError:
+            continue
+    paths.sort(key=lambda item: item[0], reverse=True)
+    for _mtime, folder in paths[keep:]:
+        try:
+            shutil.rmtree(folder)
+        except OSError:
+            pass
+
+
+def _reserve_pre_sync_folder(moment: datetime | None = None) -> str:
+    moment = moment or datetime.now()
+    base_name = moment.strftime(f"{PRE_SYNC_BACKUP_DIR_PREFIX}%Y%m%d-%H%M")
+    directory = safety_backups_dir()
+    candidate = os.path.join(directory, base_name)
+    if not os.path.exists(candidate):
+        os.makedirs(candidate, exist_ok=True)
+        return candidate
+    for second in range(moment.second + 1, 60):
+        alt = moment.replace(second=second)
+        name = alt.strftime(f"{PRE_SYNC_BACKUP_DIR_PREFIX}%Y%m%d-%H%M")
+        candidate = os.path.join(directory, name)
+        if not os.path.exists(candidate):
+            os.makedirs(candidate, exist_ok=True)
+            return candidate
+    suffix = 2
+    while suffix < 1000:
+        candidate = os.path.join(directory, f"{base_name}-{suffix}")
+        if not os.path.exists(candidate):
+            os.makedirs(candidate, exist_ok=True)
+            return candidate
+        suffix += 1
+    raise SafetyBackupError("A pre-sync backup folder could not be allocated.")
+
+
+def write_pre_sync_safety_backup(
+    *,
+    tracker: PersonalDevelopmentTracker,
+    vault_on: bool,
+    passphrase: str | None,
+    creative_root: str,
+    incoming_sync_bytes: bytes,
+    app_data_dir: str | None = None,
+) -> str:
+    """Verified local snapshot + unchanged incoming bundle before sync apply (#385)."""
+    if vault_on and not (passphrase or "").strip():
+        raise SafetyBackupError(
+            "Unlock the vault before applying sync so the safety copy can be encrypted."
+        )
+    folder = _reserve_pre_sync_folder()
+    ext = backup.ENCRYPTED_BACKUP_DEFAULT_SUFFIX if vault_on else ".zip"
+    dest_path = os.path.join(folder, f"local-copy{ext}")
+    incoming_path = os.path.join(folder, PRE_SYNC_INCOMING_BASENAME)
+    partial = dest_path + ".partial"
+    try:
+        try:
+            profile_journal_sync.sync_tracker_journal_to_active_profile(tracker.data_path)
+        except profile_journal_sync.ProfileJournalSyncError as exc:
+            raise SafetyBackupError(_user_friendly_write_error(exc)) from exc
+        enc_passphrase = passphrase if vault_on else None
+        try:
+            backup.export_backup(
+                dest_path,
+                creative_root=creative_root,
+                passphrase=enc_passphrase,
+                app_data_dir=app_data_dir,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise SafetyBackupError(_user_friendly_write_error(exc)) from exc
+        if not os.path.isfile(dest_path) or os.path.getsize(dest_path) <= 0:
+            raise SafetyBackupError("The safety copy didn't pass validation after being written.")
+        try:
+            backup.validate_backup(dest_path, passphrase=enc_passphrase)
+        except Exception as exc:  # noqa: BLE001
+            raise SafetyBackupError(_user_friendly_write_error(exc)) from exc
+        if vault_on and not backup.is_encrypted_backup_file(dest_path):
+            raise SafetyBackupError("The safety copy didn't pass validation after being written.")
+        try:
+            with open(incoming_path, "wb") as handle:
+                handle.write(incoming_sync_bytes)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except OSError as exc:
+            raise SafetyBackupError(_user_friendly_write_error(exc)) from exc
+        prune_pre_sync_backups()
+        return folder
+    except SafetyBackupError:
+        for stray in (dest_path, partial, incoming_path):
+            try:
+                if os.path.isfile(stray):
+                    os.remove(stray)
+            except OSError:
+                pass
+        try:
+            if os.path.isdir(folder) and not os.listdir(folder):
+                os.rmdir(folder)
+        except OSError:
+            pass
+        raise
+    except Exception as exc:  # noqa: BLE001
+        for stray in (dest_path, partial, incoming_path):
+            try:
+                if os.path.isfile(stray):
+                    os.remove(stray)
+            except OSError:
+                pass
+        try:
+            if os.path.isdir(folder) and not os.listdir(folder):
+                os.rmdir(folder)
+        except OSError:
+            pass
+        raise SafetyBackupError(_user_friendly_write_error(exc)) from exc
 
 
 def prune_safety_backups(*, keep: int = SAFETY_BACKUP_MAX_KEPT) -> None:

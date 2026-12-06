@@ -96,6 +96,41 @@ def build_day_entry_hash_map(entries: dict[str, Any] | None) -> dict[str, str]:
     return out
 
 
+def build_workout_session_hash_map(sessions: dict[str, Any] | list | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    from sync_workout_store import sync_view_session_maps
+
+    session_map, _, _ = sync_view_session_maps({"workout_sessions": sessions or {}})
+    for sid, row in session_map.items():
+        key = sync_hash.record_key_session(sid)
+        out[key] = sync_hash.hash_workout_session(row)
+    return out
+
+
+def build_workout_set_hash_map(sets: dict[str, Any] | list | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    from sync_workout_store import sync_view_session_maps
+
+    _, set_map, _ = sync_view_session_maps({"workout_sets": sets or {}})
+    for sid, row in set_map.items():
+        key = sync_hash.record_key_set(sid)
+        out[key] = sync_hash.hash_workout_set(row)
+    return out
+
+
+def build_custom_exercise_hash_map(exercises: dict[str, Any] | list | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    from sync_workout_store import is_custom_sync_exercise, sync_view_session_maps
+
+    _, _, exercise_map = sync_view_session_maps({"exercises": exercises or {}})
+    for eid, row in exercise_map.items():
+        if not is_custom_sync_exercise(row):
+            continue
+        key = sync_hash.record_key_exercise(eid)
+        out[key] = sync_hash.hash_exercise(row)
+    return out
+
+
 def build_todo_hash_map(todos: dict[str, Any] | None) -> dict[str, str]:
     out: dict[str, str] = {}
     import todos as todos_mod
@@ -164,6 +199,26 @@ def peer_snapshots(sync_state: dict[str, Any], peer_id: str) -> dict[str, dict[s
     return {str(k): dict(v) for k, v in snaps.items() if isinstance(v, dict)}
 
 
+def build_record_snapshots_from_merge_state(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Canonical snapshots for journal + workout merge inputs."""
+    out = build_record_snapshots_from_journal(state)
+    from sync_workout_store import is_custom_sync_exercise, sync_view_session_maps
+
+    sessions, sets, exercises = sync_view_session_maps(state)
+    for sid, row in sessions.items():
+        key = sync_hash.record_key_session(sid)
+        out[key] = sync_hash.canonical_workout_session(row)
+    for sid, row in sets.items():
+        key = sync_hash.record_key_set(sid)
+        out[key] = sync_hash.canonical_workout_set(row)
+    for eid, row in exercises.items():
+        if not is_custom_sync_exercise(row):
+            continue
+        key = sync_hash.record_key_exercise(eid)
+        out[key] = sync_hash.canonical_exercise(row)
+    return out
+
+
 def build_record_snapshots_from_journal(journal: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Canonical snapshot objects for day entries and todos in a journal fragment."""
     out: dict[str, dict[str, Any]] = {}
@@ -196,3 +251,11 @@ def record_in_base_not_in_view(base_hashes: dict[str, str], view_hashes: dict[st
 
 def is_day_entry_record_key(record_key: str) -> bool:
     return record_key.startswith("day:")
+
+
+def is_workout_record_key(record_key: str) -> bool:
+    return (
+        record_key.startswith("session:")
+        or record_key.startswith("set:")
+        or record_key.startswith("exercise:")
+    )

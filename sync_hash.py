@@ -145,8 +145,9 @@ def hash_exercise(exercise: dict[str, Any]) -> str:
 
 
 def hashes_for_base_state(base: dict[str, Any]) -> dict[str, str]:
-    """Build record_key → content_hash for entries/todos present in a base snapshot."""
+    """Build record_key → content_hash for merge base snapshots (journal + workouts)."""
     import todos as todos_mod
+    from sync_workout_store import is_custom_sync_exercise, sync_view_session_maps
 
     out: dict[str, str] = {}
     entries = base.get("entries") if isinstance(base.get("entries"), dict) else {}
@@ -165,4 +166,13 @@ def hashes_for_base_state(base: dict[str, Any]) -> dict[str, str]:
             continue
         key = record_key_todo(todo_id)
         out[key] = hash_todo_item(item)
+    sessions, sets, exercises = sync_view_session_maps(base)
+    for sid, row in sessions.items():
+        out[record_key_session(sid)] = hash_workout_session(row)
+    for sid, row in sets.items():
+        out[record_key_set(sid)] = hash_workout_set(row)
+    for eid, row in exercises.items():
+        if not is_custom_sync_exercise(row):
+            continue
+        out[record_key_exercise(eid)] = hash_exercise(row)
     return out

@@ -1,4 +1,4 @@
-"""Three-way sync merge for day entries and todos (SPEC-SYNC-001 / #384). No Tk imports."""
+"""Three-way sync merge for journal + workout records (SPEC-SYNC-001 / #384–#385). No Tk imports."""
 
 from __future__ import annotations
 
@@ -51,6 +51,9 @@ class MergeResult:
     reason: str | None = None
     entries: dict[str, Any] = field(default_factory=dict)
     todos: dict[str, Any] = field(default_factory=dict)
+    workout_sessions: dict[str, Any] = field(default_factory=dict)
+    workout_sets: dict[str, Any] = field(default_factory=dict)
+    exercises: dict[str, Any] = field(default_factory=dict)
     sync_conflicts: dict[str, Any] = field(default_factory=dict)
     sync_state: dict[str, Any] = field(default_factory=dict)
     sync_conflicts_new: int = 0
@@ -112,12 +115,16 @@ def _bundle_byte_size(bundle: dict[str, Any]) -> int:
     )
 
 
-def _count_records(entries: dict[str, Any], todos: dict[str, Any]) -> int:
+def _count_records(entries: dict[str, Any], todos: dict[str, Any], workout_view: dict[str, Any] | None = None) -> int:
     total = 0
     for date, cats in (entries or {}).items():
         if isinstance(cats, dict):
             total += len(cats)
     total += len(todos_mod.list_items(todos if isinstance(todos, dict) else {}))
+    if workout_view is not None:
+        from sync_workout_store import count_sync_workout_records
+
+        total += count_sync_workout_records(workout_view)
     return total
 
 
@@ -159,6 +166,21 @@ def _check_duplicate_ids(bundle: dict[str, Any]) -> None:
         if tid in todo_ids:
             raise SyncMergeRefused("duplicate_record_id", "Sync bundle lists the same record twice.")
         todo_ids.add(tid)
+    for key, rows in (
+        ("workout_sessions", "session"),
+        ("workout_sets", "set"),
+        ("exercises", "exercise"),
+    ):
+        seen: set[str] = set()
+        for row in bundle.get(key) or []:
+            if not isinstance(row, dict):
+                raise SyncMergeRefused("malformed_bundle", "Sync bundle workout record is invalid.")
+            rid = str(row.get("id") or "")
+            if not rid:
+                continue
+            if rid in seen:
+                raise SyncMergeRefused("duplicate_record_id", "Sync bundle lists the same record twice.")
+            seen.add(rid)
 
 
 def _bundle_is_empty(bundle: dict[str, Any]) -> bool:
@@ -188,7 +210,48 @@ def incoming_record_hashes(bundle: dict[str, Any]) -> dict[str, str]:
     for todo_id, item in _incoming_todo_map(bundle).items():
         key = sync_hash.todo_record_key(todo_id)
         hashes[key] = sync_hash.hash_todo_item(item)
+    for sid, row in _incoming_workout_session_map(bundle).items():
+        hashes[sync_hash.session_record_key(sid)] = sync_hash.hash_workout_session(row)
+    for sid, row in _incoming_workout_set_map(bundle).items():
+        hashes[sync_hash.set_record_key(sid)] = sync_hash.hash_workout_set(row)
+    for eid, row in _incoming_custom_exercise_map(bundle).items():
+        hashes[sync_hash.exercise_record_key(eid)] = sync_hash.hash_exercise(row)
     return hashes
+
+
+def _incoming_workout_session_map(bundle: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for row in bundle.get("workout_sessions") or []:
+        if not isinstance(row, dict):
+            continue
+        sid = str(row.get("id") or "")
+        if sid:
+            out[sid] = dict(row)
+    return out
+
+
+def _incoming_workout_set_map(bundle: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for row in bundle.get("workout_sets") or []:
+        if not isinstance(row, dict):
+            continue
+        sid = str(row.get("id") or "")
+        if sid:
+            out[sid] = dict(row)
+    return out
+
+
+def _incoming_custom_exercise_map(bundle: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    from sync_workout_store import is_custom_sync_exercise
+
+    out: dict[str, dict[str, Any]] = {}
+    for row in bundle.get("exercises") or []:
+        if not isinstance(row, dict):
+            continue
+        eid = str(row.get("id") or "")
+        if eid and is_custom_sync_exercise(row):
+            out[eid] = dict(row)
+    return out
 
 
 def _incoming_todo_map(bundle: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -421,6 +484,108 @@ def _merge_todo_record(
     return copy.deepcopy(local_item), conflict_item
 
 
+def _make_scalar_conflict_item(
+    *,
+    record_key: str,
+    kind: str,
+    local_canon: dict[str, Any],
+    incoming_canon: dict[str, Any],
+    local_hash: str,
+    incoming_hash: str,
+    local_label: str,
+    incoming_label: str,
+) -> dict[str, Any]:
+    return {
+        "conflict_id": _conflict_id(local_hash, incoming_hash),
+        "record_key": record_key,
+        "kind": kind,
+        "status": "needs_review",
+        "chosen_rating": None,
+        "versions": [
+            {"source": local_label, "content_hash": local_hash, "payload": local_canon},
+            {"source": incoming_label, "content_hash": incoming_hash, "payload": incoming_canon},
+        ],
+    }
+
+
+def _merge_scalar_record(
+    record_key: str,
+    kind: str,
+    local_item: dict[str, Any] | None,
+    incoming_item: dict[str, Any] | None,
+    *,
+    base_hash: str | None,
+    hash_local: Any,
+    hash_incoming: Any,
+    canon_local: Any,
+    canon_incoming: Any,
+    local_label: str,
+    incoming_label: str,
+    last_incoming_hash: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    local_hash = hash_local(local_item) if local_item else None
+    incoming_hash = hash_incoming(incoming_item) if incoming_item else None
+
+    if local_item is None and incoming_item is not None:
+        return copy.deepcopy(incoming_item), None
+    if incoming_item is None and local_item is not None:
+        return copy.deepcopy(local_item), None
+    if local_item is None and incoming_item is None:
+        return None, None
+
+    if base_hash and local_hash == base_hash and incoming_hash == base_hash:
+        return copy.deepcopy(local_item), None
+    if (
+        base_hash
+        and local_hash == base_hash
+        and last_incoming_hash
+        and last_incoming_hash == incoming_hash
+    ):
+        return copy.deepcopy(local_item), None
+    if base_hash and local_hash == base_hash:
+        return copy.deepcopy(incoming_item), None
+    if base_hash and incoming_hash == base_hash:
+        return copy.deepcopy(local_item), None
+    if not base_hash and local_hash == incoming_hash:
+        return copy.deepcopy(local_item), None
+
+    if local_hash != incoming_hash:
+        conflict_item = _make_scalar_conflict_item(
+            record_key=record_key,
+            kind=kind,
+            local_canon=canon_local(local_item),
+            incoming_canon=canon_incoming(incoming_item),
+            local_hash=local_hash or "",
+            incoming_hash=incoming_hash or "",
+            local_label=local_label,
+            incoming_label=incoming_label,
+        )
+        return copy.deepcopy(local_item), conflict_item
+    return copy.deepcopy(local_item), None
+
+
+def _validate_merged_set_exercise_refs(
+    merged_sets: dict[str, dict[str, Any]],
+    merged_exercises: dict[str, dict[str, Any]],
+    *,
+    seed_exercise_ids: set[str] | None = None,
+) -> None:
+    seeds = seed_exercise_ids or set()
+    custom_ids = set(merged_exercises)
+    for row in merged_sets.values():
+        eid = str(row.get("exercise_id") or "")
+        if not eid:
+            raise SyncMergeRefused(
+                "malformed_bundle",
+                "Sync bundle has a workout set without an exercise reference.",
+            )
+        if eid not in custom_ids and eid not in seeds:
+            raise SyncMergeRefused(
+                "missing_exercise_reference",
+                "Sync bundle references an exercise that is not available on this device.",
+            )
+
+
 def merge_sync_bundle(
     local: dict[str, Any],
     base_record_hashes: dict[str, str],
@@ -432,6 +597,7 @@ def merge_sync_bundle(
     local_label: str = LOCAL_SOURCE_LABEL,
     incoming_label: str = INCOMING_SOURCE_LABEL,
     last_incoming_record_hashes: dict[str, str] | None = None,
+    seed_exercise_ids: set[str] | None = None,
 ) -> MergeResult:
     try:
         validate_incoming_bundle(incoming_bundle)
@@ -443,10 +609,19 @@ def merge_sync_bundle(
         )
 
     peer_id = str(incoming_bundle.get("exporter_device_id") or "").strip()
+    from sync_workout_store import sync_view_session_maps
+
     local_entries = _deep_copy_entries(local.get("entries"))
     local_todos = _deep_copy_todos(local.get("todos"))
+    local_sessions, local_sets, local_exercises = sync_view_session_maps(local)
+    local_sessions = {k: copy.deepcopy(v) for k, v in local_sessions.items()}
+    local_sets = {k: copy.deepcopy(v) for k, v in local_sets.items()}
+    local_exercises = {k: copy.deepcopy(v) for k, v in local_exercises.items()}
     incoming_days = _incoming_day_map(incoming_bundle)
     incoming_todos = _incoming_todo_map(incoming_bundle)
+    incoming_sessions = _incoming_workout_session_map(incoming_bundle)
+    incoming_sets = _incoming_workout_set_map(incoming_bundle)
+    incoming_exercises = _incoming_custom_exercise_map(incoming_bundle)
     base_hashes = {k: v.lower() for k, v in (base_record_hashes or {}).items()}
     snapshots = dict(base_record_snapshots or {})
     if base_hashes and not snapshots:
@@ -465,6 +640,9 @@ def merge_sync_bundle(
             result="merged",
             entries=local_entries,
             todos=local_todos,
+            workout_sessions=local_sessions,
+            workout_sets=local_sets,
+            exercises=local_exercises,
             sync_conflicts=copy.deepcopy(existing_sync_conflicts or sync_state.empty_sync_conflicts()),
             sync_state=copy.deepcopy(existing_sync_state or sync_state.empty_sync_state()),
             sync_conflicts_new=0,
@@ -564,6 +742,114 @@ def merge_sync_bundle(
             new_conflicts.append(conflict)
 
     merged_todos = {"items": list(merged_todos_items.values())}
+
+    merged_sessions = {k: copy.deepcopy(v) for k, v in local_sessions.items()}
+    merged_sets = {k: copy.deepcopy(v) for k, v in local_sets.items()}
+    merged_exercises = {k: copy.deepcopy(v) for k, v in local_exercises.items()}
+
+    def _merge_id_map(
+        kind: str,
+        record_prefix: str,
+        local_map: dict[str, dict[str, Any]],
+        incoming_map: dict[str, dict[str, Any]],
+        target_map: dict[str, dict[str, Any]],
+        hash_fn: Any,
+        canon_fn: Any,
+    ) -> None:
+        all_ids: set[str] = set(local_map) | set(incoming_map) | {
+            k.split(":", 1)[1]
+            for k in base_hashes
+            if k.startswith(f"{record_prefix}:")
+        }
+        for record_id in sorted(all_ids):
+            record_key = f"{record_prefix}:{record_id}"
+            base_hash = base_hashes.get(record_key)
+            local_item = local_map.get(record_id)
+            incoming_item = incoming_map.get(record_id)
+            in_base = base_hash is not None
+            local_matches_base = (
+                base_hash is not None
+                and local_item
+                and hash_fn(local_item) == base_hash
+            )
+            incoming_matches_base = (
+                base_hash is not None
+                and incoming_item
+                and hash_fn(incoming_item) == base_hash
+            )
+            if in_base and incoming_item is None and local_item is not None:
+                if local_matches_base:
+                    target_map.pop(record_id, None)
+                else:
+                    target_map[record_id] = copy.deepcopy(local_item)
+                continue
+            if in_base and local_item is None and incoming_item is not None:
+                if incoming_matches_base:
+                    continue
+                target_map[record_id] = copy.deepcopy(incoming_item)
+                continue
+            merged_item, conflict = _merge_scalar_record(
+                record_key,
+                kind,
+                local_item,
+                incoming_item,
+                base_hash=base_hash,
+                hash_local=hash_fn,
+                hash_incoming=hash_fn,
+                canon_local=canon_fn,
+                canon_incoming=canon_fn,
+                local_label=local_label,
+                incoming_label=incoming_label,
+                last_incoming_hash=last_incoming_hashes.get(record_key),
+            )
+            if merged_item is None:
+                target_map.pop(record_id, None)
+            else:
+                target_map[record_id] = merged_item
+            if conflict:
+                new_conflicts.append(conflict)
+
+    _merge_id_map(
+        "workout_session",
+        "session",
+        local_sessions,
+        incoming_sessions,
+        merged_sessions,
+        sync_hash.hash_workout_session,
+        sync_hash.canonical_workout_session,
+    )
+    _merge_id_map(
+        "workout_set",
+        "set",
+        local_sets,
+        incoming_sets,
+        merged_sets,
+        sync_hash.hash_workout_set,
+        sync_hash.canonical_workout_set,
+    )
+    _merge_id_map(
+        "exercise",
+        "exercise",
+        local_exercises,
+        incoming_exercises,
+        merged_exercises,
+        sync_hash.hash_exercise,
+        sync_hash.canonical_exercise,
+    )
+
+    try:
+        _validate_merged_set_exercise_refs(
+            merged_sets,
+            merged_exercises,
+            seed_exercise_ids=seed_exercise_ids,
+        )
+    except SyncMergeRefused as exc:
+        return MergeResult(
+            result="refused",
+            reason=exc.reason,
+            user_message=exc.user_message,
+        )
+
     prior = sync_state.normalize_sync_conflicts(existing_sync_conflicts)
     prior_ids = {str(it.get("conflict_id")) for it in prior.get("items", []) if isinstance(it, dict)}
     added = [c for c in new_conflicts if str(c.get("conflict_id")) not in prior_ids]
@@ -573,9 +859,18 @@ def merge_sync_bundle(
     merged_hashes = {
         **sync_state.build_day_entry_hash_map(merged_entries),
         **sync_state.build_todo_hash_map(merged_todos),
+        **sync_state.build_workout_session_hash_map(merged_sessions),
+        **sync_state.build_workout_set_hash_map(merged_sets),
+        **sync_state.build_custom_exercise_hash_map(merged_exercises),
     }
-    merged_snapshots = sync_state.build_record_snapshots_from_journal(
-        {"entries": merged_entries, "todos": merged_todos}
+    merged_snapshots = sync_state.build_record_snapshots_from_merge_state(
+        {
+            "entries": merged_entries,
+            "todos": merged_todos,
+            "workout_sessions": merged_sessions,
+            "workout_sets": merged_sets,
+            "exercises": merged_exercises,
+        }
     )
     state_in = existing_sync_state or sync_state.empty_sync_state()
     next_state = sync_state.with_peer_hashes(
@@ -590,6 +885,9 @@ def merge_sync_bundle(
     noop = (
         merged_entries == local_entries
         and todos_mod.normalize_todos(merged_todos) == todos_mod.normalize_todos(local_todos)
+        and merged_sessions == local_sessions
+        and merged_sets == local_sets
+        and merged_exercises == local_exercises
         and not added
     )
 
@@ -597,6 +895,9 @@ def merge_sync_bundle(
         result="merged",
         entries=merged_entries,
         todos=merged_todos,
+        workout_sessions=merged_sessions,
+        workout_sets=merged_sets,
+        exercises=merged_exercises,
         sync_conflicts=merged_conflicts,
         sync_state=next_state,
         sync_conflicts_new=len(added),
@@ -604,15 +905,18 @@ def merge_sync_bundle(
     )
 
 
-def merge_from_fixture_case(case: dict[str, Any]) -> MergeResult:
+def merge_from_fixture_case(case: dict[str, Any], *, seed_exercise_ids: set[str] | None = None) -> MergeResult:
     base = case.get("base") or {}
-    snapshots = sync_state.build_record_snapshots_from_journal(base)
+    snapshots = sync_state.build_record_snapshots_from_merge_state(base)
     local = case.get("local") or {}
+    seeds = set(seed_exercise_ids or ())
+    seeds.update(str(x) for x in (case.get("seed_exercise_ids") or []))
     return merge_sync_bundle(
         local,
         case.get("base_record_hashes") or {},
         snapshots,
         case.get("incoming_bundle") or {},
+        seed_exercise_ids=seeds,
     )
 
 
@@ -636,14 +940,32 @@ def apply_bundle_merge_to_tracker(
     incoming_bundle: dict[str, Any],
     *,
     confirm_record_drop: bool = False,
+    repo: Any | None = None,
 ) -> MergeResult:
     assert_merge_ready_for_apply(tracker)
+    from fitness_ui import ensure_fitness_seeded, get_profile_repo
+    from sync_workout_store import read_workout_sync_view
+
+    if hasattr(tracker, "cancel_pending_save"):
+        tracker.cancel_pending_save()
+    if hasattr(tracker, "wait_for_save_idle"):
+        tracker.wait_for_save_idle()
+
+    fitness_repo = repo or get_profile_repo(getattr(tracker, "settings", {}).get("fitness"))
+    ensure_fitness_seeded(fitness_repo, getattr(tracker, "settings", {}).get("fitness"))
+    seed_ids = {ex.id for ex in fitness_repo.list_exercises()}
+    workout_view = read_workout_sync_view(fitness_repo)
+
     peer_id = str(incoming_bundle.get("exporter_device_id") or "").strip()
     base_hashes = sync_state.peer_hashes(getattr(tracker, "sync_state", {}), peer_id)
     base_snapshots = sync_state.peer_snapshots(getattr(tracker, "sync_state", {}), peer_id)
 
-    before_count = _count_records(getattr(tracker, "entries", {}), getattr(tracker, "todos", {}))
-    local = {"entries": getattr(tracker, "entries", {}), "todos": getattr(tracker, "todos", {})}
+    local = {
+        "entries": getattr(tracker, "entries", {}),
+        "todos": getattr(tracker, "todos", {}),
+        **workout_view,
+    }
+    before_count = _count_records(local["entries"], local["todos"], workout_view)
     outcome = merge_sync_bundle(
         local,
         base_hashes,
@@ -651,11 +973,17 @@ def apply_bundle_merge_to_tracker(
         incoming_bundle,
         existing_sync_state=getattr(tracker, "sync_state", {}),
         existing_sync_conflicts=getattr(tracker, "sync_conflicts", {}),
+        seed_exercise_ids=seed_ids,
     )
     if outcome.result == "refused":
         return outcome
 
-    after_count = _count_records(outcome.entries, outcome.todos)
+    after_view = {
+        "workout_sessions": outcome.workout_sessions,
+        "workout_sets": outcome.workout_sets,
+        "exercises": outcome.exercises,
+    }
+    after_count = _count_records(outcome.entries, outcome.todos, after_view)
     if after_count < before_count and not confirm_record_drop:
         return MergeResult(
             result="refused",
@@ -663,50 +991,12 @@ def apply_bundle_merge_to_tracker(
             user_message="Sync would remove records. Confirm before continuing.",
         )
 
-    prior_entries = copy.deepcopy(getattr(tracker, "entries", {}))
-    prior_todos = copy.deepcopy(getattr(tracker, "todos", {}))
-    prior_state = copy.deepcopy(getattr(tracker, "sync_state", {}))
-    prior_conflicts = copy.deepcopy(getattr(tracker, "sync_conflicts", {}))
+    from sync_atomic_apply import atomic_apply_sync_merge
 
-    tracker.entries = outcome.entries
-    tracker.todos = outcome.todos
-    tracker.sync_state = outcome.sync_state
-    tracker.sync_conflicts = outcome.sync_conflicts
-    tracker.cancel_pending_save()
-    import paths
-    from sync_journal_intro import SyncJournalIntroductionError, guard_sync_keys_introduction_write
-    from vault import PlaintextJournalDowngradeRefusedError
-
-    if hasattr(tracker, "wait_for_save_idle"):
-        tracker.wait_for_save_idle()
-
-    save_outcome = {"ok": True, "error": None}
-
-    def _on_save_complete(ok: bool, error: BaseException | None) -> None:
-        save_outcome["ok"] = ok
-        save_outcome["error"] = error
-
-    try:
-        tracker.save_data(
-            flush=True,
-            allow_plaintext_downgrade=False,
-            on_complete=_on_save_complete,
-        )
-    except (SyncJournalIntroductionError, PlaintextJournalDowngradeRefusedError, OSError) as exc:
-        save_outcome["ok"] = False
-        save_outcome["error"] = exc
-
-    if hasattr(tracker, "wait_for_save_idle"):
-        tracker.wait_for_save_idle()
-
-    if not save_outcome["ok"]:
-        tracker.entries = prior_entries
-        tracker.todos = prior_todos
-        tracker.sync_state = prior_state
-        tracker.sync_conflicts = prior_conflicts
-        exc = save_outcome["error"]
-        msg = getattr(exc, "user_message", None) if exc is not None else None
-        if not msg:
-            msg = "Sync could not be saved. Your journal was not changed."
-        return MergeResult(result="refused", reason="save_failed", user_message=msg)
-    return outcome
+    return atomic_apply_sync_merge(
+        tracker,
+        outcome,
+        incoming_bundle,
+        repo=fitness_repo,
+        confirm_record_drop=confirm_record_drop,
+    )
