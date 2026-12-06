@@ -586,6 +586,28 @@ def _validate_merged_set_exercise_refs(
             )
 
 
+def _validate_merged_workout_consistency(
+    merged_sessions: dict[str, dict[str, Any]],
+    merged_sets: dict[str, dict[str, Any]],
+    merged_exercises: dict[str, dict[str, Any]],
+    *,
+    seed_exercise_ids: set[str] | None = None,
+) -> None:
+    _validate_merged_set_exercise_refs(
+        merged_sets,
+        merged_exercises,
+        seed_exercise_ids=seed_exercise_ids,
+    )
+    session_ids = set(merged_sessions)
+    for row in merged_sets.values():
+        sid = str(row.get("session_id") or "")
+        if not sid or sid not in session_ids:
+            raise SyncMergeRefused(
+                "malformed_bundle",
+                "Sync merge produced a workout set without its parent session.",
+            )
+
+
 def merge_sync_bundle(
     local: dict[str, Any],
     base_record_hashes: dict[str, str],
@@ -838,7 +860,8 @@ def merge_sync_bundle(
     )
 
     try:
-        _validate_merged_set_exercise_refs(
+        _validate_merged_workout_consistency(
+            merged_sessions,
             merged_sets,
             merged_exercises,
             seed_exercise_ids=seed_exercise_ids,
@@ -951,9 +974,13 @@ def apply_bundle_merge_to_tracker(
     if hasattr(tracker, "wait_for_save_idle"):
         tracker.wait_for_save_idle()
 
+    from sync_workout_store import is_custom_sync_exercise
+
     fitness_repo = repo or get_profile_repo(getattr(tracker, "settings", {}).get("fitness"))
     ensure_fitness_seeded(fitness_repo, getattr(tracker, "settings", {}).get("fitness"))
-    seed_ids = {ex.id for ex in fitness_repo.list_exercises()}
+    seed_ids = {
+        ex.id for ex in fitness_repo.list_exercises() if not is_custom_sync_exercise(ex)
+    }
     workout_view = read_workout_sync_view(fitness_repo)
 
     peer_id = str(incoming_bundle.get("exporter_device_id") or "").strip()

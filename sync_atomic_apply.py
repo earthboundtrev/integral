@@ -76,21 +76,29 @@ def _stage_journal_payload(
     encrypted: bool,
     passphrase: str | None,
 ) -> None:
-    from vault import PlaintextJournalDowngradeRefusedError, save_data_file
+    import json
+
+    from vault import (
+        PlaintextJournalDowngradeRefusedError,
+        _assert_plaintext_save_allowed,
+        _existing_salt,
+        encrypt_payload,
+    )
 
     payload = tracker._payload()
     paths.guard_journal_write_path(journal_path)
-    try:
-        save_data_file(
-            staged_journal,
-            payload,
-            encrypted=encrypted,
-            passphrase=passphrase if encrypted else None,
-        )
-    except PlaintextJournalDowngradeRefusedError:
-        raise
-    except (OSError, ValueError) as exc:
-        raise OSError(str(exc)) from exc
+    _assert_plaintext_save_allowed(journal_path, encrypted=encrypted)
+    if encrypted:
+        if not passphrase:
+            raise PlaintextJournalDowngradeRefusedError("Passphrase required.")
+        salt = _existing_salt(journal_path)
+        to_write = encrypt_payload(payload, passphrase, salt=salt)
+    else:
+        to_write = payload
+    with open(staged_journal, "w", encoding="utf-8") as handle:
+        json.dump(to_write, handle, indent=2, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def atomic_apply_sync_merge(

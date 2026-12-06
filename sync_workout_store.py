@@ -128,10 +128,7 @@ def _apply_merged_workout_in_conn(
     existing_sessions = {
         str(row["id"]) for row in conn.execute("SELECT id FROM workout_sessions").fetchall()
     }
-    referenced_sessions = {str(row.get("session_id") or "") for row in merged_sets.values()}
     for sid in existing_sessions - set(merged_sessions):
-        if sid in referenced_sessions:
-            continue
         conn.execute("DELETE FROM workout_sets WHERE session_id = ?", (sid,))
         conn.execute("DELETE FROM workout_sessions WHERE id = ?", (sid,))
     existing_custom = {
