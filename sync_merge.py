@@ -300,6 +300,7 @@ def _merge_day_entry_record(
     *,
     local_label: str,
     incoming_label: str,
+    last_incoming_hash: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     record_key = sync_hash.day_entry_record_key(date, category)
     local_hash = sync_hash.hash_day_entry(date, category, local_entry)
@@ -311,6 +312,13 @@ def _merge_day_entry_record(
     )
 
     if base_hash and local_hash == base_hash and incoming_hash == base_hash:
+        return copy.deepcopy(local_entry), None
+    if (
+        base_hash
+        and local_hash == base_hash
+        and last_incoming_hash
+        and last_incoming_hash == incoming_hash
+    ):
         return copy.deepcopy(local_entry), None
     if base_hash and local_hash == base_hash:
         return copy.deepcopy(incoming_entry), None
@@ -368,6 +376,7 @@ def _merge_todo_record(
     *,
     local_label: str,
     incoming_label: str,
+    last_incoming_hash: str | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     local_hash = sync_hash.hash_todo_item(local_item) if local_item else None
     incoming_hash = sync_hash.hash_todo_item(incoming_item) if incoming_item else None
@@ -380,6 +389,13 @@ def _merge_todo_record(
         return None, None
 
     if base_hash and local_hash == base_hash and incoming_hash == base_hash:
+        return copy.deepcopy(local_item), None
+    if (
+        base_hash
+        and local_hash == base_hash
+        and last_incoming_hash
+        and last_incoming_hash == incoming_hash
+    ):
         return copy.deepcopy(local_item), None
     if base_hash and local_hash == base_hash:
         return copy.deepcopy(incoming_item), None
@@ -415,6 +431,7 @@ def merge_sync_bundle(
     existing_sync_conflicts: dict[str, Any] | None = None,
     local_label: str = LOCAL_SOURCE_LABEL,
     incoming_label: str = INCOMING_SOURCE_LABEL,
+    last_incoming_record_hashes: dict[str, str] | None = None,
 ) -> MergeResult:
     try:
         validate_incoming_bundle(incoming_bundle)
@@ -437,20 +454,11 @@ def merge_sync_bundle(
         snapshots = {}
 
     incoming_hashes = incoming_record_hashes(incoming_bundle)
-    if existing_sync_state and peer_id:
-        prior_incoming = sync_state.peer_last_incoming_hashes(existing_sync_state, peer_id)
-        if prior_incoming and prior_incoming == incoming_hashes:
-            return MergeResult(
-                result="merged",
-                entries=local_entries,
-                todos=local_todos,
-                sync_conflicts=copy.deepcopy(
-                    existing_sync_conflicts or sync_state.empty_sync_conflicts()
-                ),
-                sync_state=copy.deepcopy(existing_sync_state or sync_state.empty_sync_state()),
-                sync_conflicts_new=0,
-                noop=True,
-            )
+    last_incoming_hashes = {
+        k: v.lower() for k, v in (last_incoming_record_hashes or {}).items()
+    }
+    if not last_incoming_hashes and existing_sync_state and peer_id:
+        last_incoming_hashes = sync_state.peer_last_incoming_hashes(existing_sync_state, peer_id)
 
     if _bundle_is_empty(incoming_bundle):
         return MergeResult(
@@ -505,6 +513,7 @@ def merge_sync_bundle(
             base_canon,
             local_label=local_label,
             incoming_label=incoming_label,
+            last_incoming_hash=last_incoming_hashes.get(record_key),
         )
         merged_entries.setdefault(date, {})[category] = merged_entry
         if conflict:
@@ -545,6 +554,7 @@ def merge_sync_bundle(
             base_hash,
             local_label=local_label,
             incoming_label=incoming_label,
+            last_incoming_hash=last_incoming_hashes.get(record_key),
         )
         if merged_item is None:
             merged_todos_items.pop(todo_id, None)
@@ -667,7 +677,10 @@ def apply_bundle_merge_to_tracker(
     from sync_journal_intro import SyncJournalIntroductionError, guard_sync_keys_introduction_write
     from vault import PlaintextJournalDowngradeRefusedError
 
-    save_outcome = {"ok": False, "error": None}
+    if hasattr(tracker, "wait_for_save_idle"):
+        tracker.wait_for_save_idle()
+
+    save_outcome = {"ok": True, "error": None}
 
     def _on_save_complete(ok: bool, error: BaseException | None) -> None:
         save_outcome["ok"] = ok
@@ -682,6 +695,9 @@ def apply_bundle_merge_to_tracker(
     except (SyncJournalIntroductionError, PlaintextJournalDowngradeRefusedError, OSError) as exc:
         save_outcome["ok"] = False
         save_outcome["error"] = exc
+
+    if hasattr(tracker, "wait_for_save_idle"):
+        tracker.wait_for_save_idle()
 
     if not save_outcome["ok"]:
         tracker.entries = prior_entries

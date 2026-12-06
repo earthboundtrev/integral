@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -194,6 +195,65 @@ def test_pytest_journal_canary_after_merge_suite():
     paths.assert_pytest_data_dir_is_temp(os.environ.get(paths.INTEGRAL_DATA_DIR_ENV, ""))
 
 
+def test_partial_bundle_does_not_revert_merged_notes():
+    case = json.loads((FIXTURE_ROOT / "notes_append_both_sides.json").read_text(encoding="utf-8"))
+    first = sync_merge.merge_from_fixture_case(case)
+    bundle = copy.deepcopy(case["incoming_bundle"])
+    bundle["todos"] = [
+        {
+            "id": "phone-new",
+            "text": "Added later on phone",
+            "done": False,
+            "work_date": "2026-06-03",
+            "category": "Creative/Mental Work",
+            "completed_at": "",
+        }
+    ]
+    second = sync_merge.merge_sync_bundle(
+        {"entries": first.entries, "todos": first.todos},
+        sync_state.peer_hashes(first.sync_state, bundle["exporter_device_id"]),
+        sync_state.peer_snapshots(first.sync_state, bundle["exporter_device_id"]),
+        bundle,
+        existing_sync_state=first.sync_state,
+        existing_sync_conflicts=first.sync_conflicts,
+    )
+    notes = second.entries["2026-06-03"]["Creative/Mental Work"]["notes"]
+    assert "line from computer" in notes
+    assert "line from phone" in notes
+
+
+def test_refuse_truncated_bundle():
+    with pytest.raises(sync_merge.SyncMergeRefused):
+        sync_merge.validate_incoming_bundle({"bundle_kind": "integral_sync_v1"})
+
+
+def test_two_integral_data_dir_folders_isolated(tmp_path, monkeypatch):
+    from tests.integral_pytest_data import point_integral_data_dir
+
+    paths.reset_ephemeral_pytest_journal_write_roots()
+    dir_a = tmp_path / "data-a"
+    dir_b = tmp_path / "data-b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    point_integral_data_dir(monkeypatch, dir_a)
+    paths.register_pytest_journal_write_root(str(tmp_path / "root-a"))
+    path_a = paths.data_file()
+    os.makedirs(os.path.dirname(path_a), exist_ok=True)
+    with open(path_a, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"marker": "a"}))
+    bytes_a = open(path_a, "rb").read()
+
+    point_integral_data_dir(monkeypatch, dir_b)
+    paths.register_pytest_journal_write_root(str(tmp_path / "root-b"))
+    path_b = paths.data_file()
+    os.makedirs(os.path.dirname(path_b), exist_ok=True)
+    with open(path_b, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"marker": "b"}))
+
+    point_integral_data_dir(monkeypatch, dir_a)
+    assert open(path_a, "rb").read() == bytes_a
+
+
 def test_replayed_phone_bundle_noop_after_merge():
     case = json.loads((FIXTURE_ROOT / "notes_append_both_sides.json").read_text(encoding="utf-8"))
     first = sync_merge.merge_from_fixture_case(case)
@@ -207,5 +267,6 @@ def test_replayed_phone_bundle_noop_after_merge():
         existing_sync_state=first.sync_state,
         existing_sync_conflicts=first.sync_conflicts,
     )
-    assert second.noop is True
     assert second.entries == first.entries
+    notes = second.entries["2026-06-03"]["Creative/Mental Work"]["notes"]
+    assert "line from computer" in notes
