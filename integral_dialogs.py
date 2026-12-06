@@ -26,7 +26,13 @@ from milestones import current_quarter_label, merge_milestones, milestone_summar
 from notifications import normalize_notification_settings, show_windows_notification
 from paths import APP_NAME
 from theme import FONTS, style_listbox, style_text_widget
-from vault import CRYPTO_AVAILABLE, encrypt_payload, encrypted_journal_envelope_path, is_encrypted_file
+from vault import (
+    CRYPTO_AVAILABLE,
+    encrypt_payload,
+    encrypted_journal_envelope_path,
+    is_encrypted_file,
+    vault_encryption_disclosure,
+)
 import autostart_windows
 import protocol_windows
 import quick_capture
@@ -278,8 +284,9 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
     encrypted = bool(tracker.settings.get("encryption_enabled"))
     ttk.Label(inner, text="Encryption at rest", font=("Helvetica", 13, "bold")).pack(anchor="w", padx=15, pady=(15, 4))
-    status = "ON — journal file is encrypted" if encrypted else "OFF — journal stored as plain JSON"
-    ttk.Label(inner, text=status, wraplength=500).pack(anchor="w", padx=15)
+    ttk.Label(inner, text=vault_encryption_disclosure(vault_on=encrypted), wraplength=500).pack(
+        anchor="w", padx=15
+    )
 
     if not CRYPTO_AVAILABLE:
         ttk.Label(

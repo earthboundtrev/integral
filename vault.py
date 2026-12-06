@@ -76,6 +76,48 @@ def plaintext_journal_downgrade_allowed() -> bool:
     return getattr(_plaintext_downgrade_allow_depth, "value", 0) > 0
 
 
+def vault_encryption_disclosure(*, vault_on: bool) -> str:
+    """User-facing summary of what the vault encrypts (#391)."""
+    if vault_on:
+        return (
+            "ON — your journal file is encrypted. "
+            "Workout and body data in the workout store, and a plain zip backup, are not."
+        )
+    return (
+        "OFF — nothing is encrypted at rest on this computer, "
+        "including your journal and workout and body data."
+    )
+
+
+BACKUP_PLAINTEXT_EXPORT_WARNING = (
+    "This backup won't be encrypted. Anyone with the file can read your journal, "
+    "workout and body data, and other data in the zip."
+)
+
+
+def backup_dialog_intro(*, vault_on: bool) -> str:
+    """Opening copy for Backup & Restore (#391)."""
+    if vault_on:
+        scope = (
+            "With the vault on, only your journal file is encrypted on this computer. "
+            "Workout and body data in the workout store are not. "
+            "A plain zip backup is not encrypted; choose Encrypt with passphrase for an "
+            "encrypted backup file."
+        )
+    else:
+        scope = (
+            "Nothing is encrypted at rest on this computer, including your journal and "
+            "workout and body data. A plain zip backup is not encrypted. Encrypted backups "
+            "use a separate .integral-backup.enc container."
+        )
+    return (
+        f"{scope}\n\n"
+        "Full backup zip from Export includes life data, creative manuscripts, and fitness.db "
+        "when present.\n\n"
+        "Restore replaces current data. Your current data is saved automatically before apply."
+    )
+
+
 def _plaintext_save_would_harm_encrypted_artifacts(path: str) -> bool:
     """True when a plaintext save would replace encrypted on-disk journal artifacts."""
     if is_encrypted_file(path):
