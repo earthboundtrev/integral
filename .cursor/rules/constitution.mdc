@@ -20,6 +20,7 @@ alwaysApply: true
 | 007 | **No code without approved spec** — spec is source of truth |
 | 008 | Local multi-profile accounts (isolated data per profile) |
 | 009 | Standalone EXE — user data in `~/.personal_dev_tracker/`, not beside EXE |
+| 010 | Opt-in device-to-device sync + Android companion — see `docs/adr/010-private-device-sync.md`; no cloud |
 
 ## If Code Conflicts With Spec or ADR
 

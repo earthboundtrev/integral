@@ -1,0 +1,49 @@
+{
+  "case_id": "duplicate_todo_id_in_bundle",
+  "description": "Bundle lists the same todo id twice → refuse.",
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": []
+    }
+  },
+  "base_record_hashes": {},
+  "local": {
+    "entries": {},
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+    "exported_at": "2026-06-10T12:00:00Z",
+    "day_entries": [],
+    "todos": [
+      {
+        "id": "dup1",
+        "text": "A",
+        "done": false,
+        "work_date": "2026-06-14",
+        "category": "",
+        "completed_at": ""
+      },
+      {
+        "id": "dup1",
+        "text": "B",
+        "done": false,
+        "work_date": "2026-06-14",
+        "category": "",
+        "completed_at": ""
+      }
+    ],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "refused",
+    "reason": "duplicate_record_id"
+  }
+}

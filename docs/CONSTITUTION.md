@@ -15,6 +15,7 @@ Immutable decisions for AI agents. Full ADRs in `docs/adr/`. Cursor rule: `.curs
 | [007](adr/007-spec-driven-only.md) | No code without approved spec | Accepted |
 | [008](adr/008-local-multi-profile.md) | Local multi-profile accounts on one machine | Accepted |
 | [009](adr/009-standalone-exe-distribution.md) | Standalone EXE, local-first user data | Accepted |
+| [010](adr/010-private-device-sync.md) | Opt-in device-to-device sync + Android companion (no cloud) | Accepted |
 
 ## Adding a Decision
 
