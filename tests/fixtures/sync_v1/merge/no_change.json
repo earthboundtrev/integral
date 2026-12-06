@@ -1,9 +1,33 @@
 {
   "case_id": "no_change",
   "description": "Local matches base; incoming matches base; journal unchanged.",
+  "base": {
+    "entries": {
+      "2026-06-01": {
+        "Body & Presence": {
+          "rating": 7,
+          "checklist": {},
+          "metrics": {},
+          "notes": "steady"
+        }
+      }
+    },
+    "todos": {
+      "items": [
+        {
+          "id": "aa11bb",
+          "text": "Walk",
+          "done": false,
+          "work_date": "2026-06-01",
+          "category": "Body & Presence",
+          "completed_at": ""
+        }
+      ]
+    }
+  },
   "base_record_hashes": {
-    "day:2026-06-01:Body & Presence": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "todo:aa11bb": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    "day:2026-06-01:Body & Presence": "3e726043d2970fad2852a20124e1cbca52ce0f3b7f32cbb8faba7cb0f557dd01",
+    "todo:aa11bb": "830beff94846049fec6ed3e8fdde27318cbc2d475123a42ec803b5f72ac5e6b0"
   },
   "local": {
     "entries": {

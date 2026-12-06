@@ -7,12 +7,15 @@ from pathlib import Path
 
 import pytest
 
+import sync_hash
+
 FIXTURE_ROOT = Path(__file__).resolve().parent / "fixtures" / "sync_v1" / "merge"
 
 REQUIRED_CASE_KEYS = frozenset(
     {
         "case_id",
         "description",
+        "base",
         "base_record_hashes",
         "local",
         "incoming_bundle",
@@ -55,6 +58,11 @@ def test_merge_fixture_schema(path: Path):
         assert expected.get("reason")
     else:
         assert "sync_conflicts_new" in expected
+
+    computed = sync_hash.hashes_for_base_state(data["base"])
+    assert data["base_record_hashes"] == computed, (
+        f"{path.name}: base_record_hashes do not match canonical hashes of base snapshot"
+    )
 
 
 def test_merge_fixture_catalog_covers_core_cases():

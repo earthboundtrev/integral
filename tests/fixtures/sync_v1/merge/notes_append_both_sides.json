@@ -1,8 +1,23 @@
 {
   "case_id": "notes_append_both_sides",
   "description": "Both sides append different new lines vs base; auto-join, no review item.",
+  "base": {
+    "entries": {
+      "2026-06-03": {
+        "Creative/Mental Work": {
+          "rating": 8,
+          "checklist": {},
+          "metrics": {},
+          "notes": "base line"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
   "base_record_hashes": {
-    "day:2026-06-03:Creative/Mental Work": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    "day:2026-06-03:Creative/Mental Work": "0ab9f2664e4ebe2b644107950fe9656b20118e7986edcca932b75af8cbaa154c"
   },
   "local": {
     "entries": {

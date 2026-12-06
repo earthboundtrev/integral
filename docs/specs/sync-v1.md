@@ -36,6 +36,7 @@ Windows desktop and the Android companion merge **the same logical records** ide
 - `docs/specs/sync-container-v1.md`
 - `docs/DATA_MODEL.md` (link only)
 - `docs/specs/README.md`
+- `sync_hash.py` (canonical hashing helper shared by fixtures and #383)
 - `tests/fixtures/sync_v1/**`
 - `tests/test_sync_v1_vectors_380.py`
 - `tests/test_sync_container_vectors_382.py`
@@ -128,6 +129,7 @@ Registered top-level keys (implemented in #383):
   "peers": {
     "<peer_device_uuid>": {
       "record_hashes": { "<record_key>": "<content_hash>", … },
+      "record_snapshots": { "<record_key>": { …canonical object… }, … },
       "last_sync_at": "display-only ISO-8601"
     }
   }
@@ -154,13 +156,14 @@ Registered top-level keys (implemented in #383):
 }
 ```
 
+- `record_snapshots` stores the **canonical merge objects** from the last successful sync with that peer (same shape as hashing inputs). `record_hashes` **MUST** equal `content_hash(snapshot)` for each key. Snapshots supply the **ancestor text** for line-based notes merge; hashes alone are not enough.
 - `conflict_id` **MUST** be identical on both devices for the same disagreement.
 - While unresolved, the **main slot** (e.g. `entries[date][category]`) keeps the **local** version so dashboard/streaks keep working until review (#390).
 - Phone never hosts the review UI in v1; it may show a plain “Something needs a look on your computer.”
 
 ### Merge rules (v1)
 
-1. **Empty bundle** → **no-op**; refuse if schema invalid.
+1. **Empty bundle** → **no-op** when every record array is empty **and** the bundle carries no record payloads. A bundle with **some** records but **omitting** others still participates in absence-from-base delete rules (todos/workouts) and day-entry non-delete rules.
 2. **Unknown or newer `bundle_format_version`** → refuse; no writes.
 3. **Malformed / oversized JSON** → refuse.
 4. **Add:** record on one side only (vs base) → take new record.
@@ -241,3 +244,4 @@ Line-based three-way merge of `notes` against base:
 | Date | Change |
 |------|--------|
 | 2026-12-06 | Initial approved spec for #380 |
+| 2026-12-06 | Add `record_snapshots`; clarify empty bundle vs omission; `sync_hash.py` |

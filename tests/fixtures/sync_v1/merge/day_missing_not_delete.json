@@ -1,8 +1,23 @@
 {
   "case_id": "day_missing_not_delete",
   "description": "Day entry absent on incoming side must not delete local day entry.",
+  "base": {
+    "entries": {
+      "2026-06-07": {
+        "Search Practice": {
+          "rating": 9,
+          "checklist": {},
+          "metrics": {},
+          "notes": "still here"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
   "base_record_hashes": {
-    "day:2026-06-07:Search Practice": "1111111111111111111111111111111111111111111111111111111111111111"
+    "day:2026-06-07:Search Practice": "7da09f23efa5240b22e47439db8a9737a31687b2f0786207b56f1681a54137da"
   },
   "local": {
     "entries": {
@@ -25,7 +40,16 @@
     "exporter_device_id": "77777777-7777-7777-7777-777777777777",
     "exported_at": "2026-06-07T12:00:00Z",
     "day_entries": [],
-    "todos": [],
+    "todos": [
+      {
+        "id": "phoneonly1",
+        "text": "Phone-only task",
+        "done": false,
+        "work_date": "2026-06-07",
+        "category": "Body & Presence",
+        "completed_at": ""
+      }
+    ],
     "workout_sessions": [],
     "workout_sets": [],
     "exercises": []

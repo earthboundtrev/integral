@@ -1,8 +1,23 @@
 {
   "case_id": "empty_bundle",
   "description": "No records in bundle; must no-op.",
+  "base": {
+    "entries": {
+      "2026-06-05": {
+        "Body & Presence": {
+          "rating": 4,
+          "checklist": {},
+          "metrics": {},
+          "notes": "keep"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
   "base_record_hashes": {
-    "day:2026-06-05:Body & Presence": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "day:2026-06-05:Body & Presence": "884d7777b34a233ccaae9128348947e22409f38ccabf55871aabdfe338a2409c"
   },
   "local": {
     "entries": {

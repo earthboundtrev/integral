@@ -1,6 +1,12 @@
 {
   "case_id": "unknown_bundle_version",
   "description": "Newer bundle_format_version must refuse without writes.",
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": []
+    }
+  },
   "base_record_hashes": {},
   "local": {
     "entries": {},

@@ -1,8 +1,23 @@
 {
   "case_id": "todo_delete_vs_edited",
   "description": "Todo removed on incoming but edited locally vs base; keep edited copy.",
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": [
+        {
+          "id": "cc22dd",
+          "text": "task",
+          "done": false,
+          "work_date": "2026-06-09",
+          "category": "Money/Freedom",
+          "completed_at": ""
+        }
+      ]
+    }
+  },
   "base_record_hashes": {
-    "todo:cc22dd": "2222222222222222222222222222222222222222222222222222222222222222"
+    "todo:cc22dd": "402205ad716fdb033f625f1b2fe3814ddc2258b68743cf3796b4c69acbecd416"
   },
   "local": {
     "entries": {},
@@ -28,7 +43,16 @@
     "todos": [],
     "workout_sessions": [],
     "workout_sets": [],
-    "exercises": []
+    "exercises": [
+      {
+        "id": "ex0001",
+        "name": "Phone filler",
+        "source_book": "custom",
+        "family": "push",
+        "mastery_criteria": {},
+        "metadata": {}
+      }
+    ]
   },
   "expected": {
     "result": "merged",

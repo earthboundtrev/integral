@@ -1,8 +1,23 @@
 {
   "case_id": "one_sided_edit",
   "description": "Incoming changes notes; local still at base; incoming wins.",
+  "base": {
+    "entries": {
+      "2026-06-02": {
+        "Emotional Wellbeing": {
+          "rating": 6,
+          "checklist": {},
+          "metrics": {},
+          "notes": "before"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
   "base_record_hashes": {
-    "day:2026-06-02:Emotional Wellbeing": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    "day:2026-06-02:Emotional Wellbeing": "88b969a49ae13284169c4dea96fcc741406a2f6c1f2c99a46a57fae24f9544a8"
   },
   "local": {
     "entries": {

@@ -1,8 +1,23 @@
 {
   "case_id": "notes_same_line_conflict",
   "description": "Same base line edited differently on both sides; keep-both with sources.",
+  "base": {
+    "entries": {
+      "2026-06-04": {
+        "Family/Logistics": {
+          "rating": 5,
+          "checklist": {},
+          "metrics": {},
+          "notes": "called family"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
   "base_record_hashes": {
-    "day:2026-06-04:Family/Logistics": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    "day:2026-06-04:Family/Logistics": "1d6319e1a259fd1d1bf316201327c48c19c8ee68ec3b5b659574624184788d93"
   },
   "local": {
     "entries": {
@@ -54,7 +69,10 @@
     "sync_conflicts_new": 1,
     "conflict": {
       "record_key": "day:2026-06-04:Family/Logistics",
-      "sources": ["from computer", "from phone"]
+      "sources": [
+        "from computer",
+        "from phone"
+      ]
     }
   }
 }
