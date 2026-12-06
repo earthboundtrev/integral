@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import gc
 import json
 import os
 import shutil
@@ -217,6 +218,17 @@ def _encrypt_fitness_blob(blob: bytes, passphrase: str, *, salt: bytes | None) -
     return encrypt_payload(payload, passphrase, salt=salt)
 
 
+def _release_conn_after_snapshot(conn: sqlite3.Connection, path: str) -> None:
+    if _memory_by_path.get(path) is conn:
+        drop_memory_connection(path)
+    else:
+        try:
+            conn.close()
+        except sqlite3.Error:
+            pass
+    gc.collect()
+
+
 def save_fitness_store_file(
     path: str,
     conn: sqlite3.Connection,
@@ -232,7 +244,7 @@ def save_fitness_store_file(
                 raise PassphraseRequiredError("Passphrase required to save encrypted workout store.")
             salt = _existing_salt(path)
             blob = _serialize_connection(conn)
-            drop_memory_connection(path)
+            _release_conn_after_snapshot(conn, path)
             to_write = _encrypt_fitness_blob(blob, passphrase, salt=salt)
         else:
             _export_connection_to_plain_file(conn, path)
@@ -275,15 +287,16 @@ def _export_connection_to_plain_file(conn: sqlite3.Connection, dest_path: str) -
     bak_path = f"{dest_path}.bak"
     rotated = False
     try:
-        if os.path.exists(dest_path):
-            file_conn = sqlite3.connect(dest_path)
-            file_conn.close()
+        if os.path.exists(dest_path) and is_plain_sqlite_file(dest_path):
+            probe = sqlite3.connect(dest_path)
+            probe.close()
         out = sqlite3.connect(temp_path)
         try:
             conn.backup(out)
             out.commit()
         finally:
             out.close()
+        _release_conn_after_snapshot(conn, dest_path)
         if os.path.exists(dest_path):
             if os.path.exists(bak_path):
                 os.remove(bak_path)
@@ -291,8 +304,6 @@ def _export_connection_to_plain_file(conn: sqlite3.Connection, dest_path: str) -
             rotated = True
         os.replace(temp_path, dest_path)
         _remove_mismatched_fitness_backup(dest_path, encrypted=False)
-        if cached is conn:
-            drop_memory_connection(dest_path)
     except Exception:
         if os.path.exists(temp_path):
             try:
