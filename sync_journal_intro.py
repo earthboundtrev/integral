@@ -6,7 +6,6 @@ import json
 import os
 from typing import Any, TYPE_CHECKING
 
-import backup
 import safety_backup
 from vault import PassphraseRequiredError, load_data_file
 

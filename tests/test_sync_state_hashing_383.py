@@ -135,6 +135,41 @@ def test_sync_keys_round_trip_encrypted_vault():
     assert again["sync_state"]["peers"]["peer-a"]["record_hashes"]["todo:ff00ee"] == "b" * 64
 
 
+def test_intro_refuses_when_journal_still_loading():
+    path = paths.data_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    vault.save_data_file(path, _payload_without_sync_keys(), encrypted=False, passphrase=None)
+    tracker = SimpleNamespace(
+        settings={"encryption_enabled": False},
+        vault_passphrase=None,
+        _journal_load_complete=False,
+    )
+    with pytest.raises(sync_journal_intro.SyncJournalIntroductionError, match="still loading"):
+        sync_journal_intro.guard_sync_keys_introduction_write(
+            tracker,
+            path,
+            {**_payload_without_sync_keys(), "sync_state": sync_state.empty_sync_state()},
+        )
+
+
+def test_exercise_hash_stable_and_name_change():
+    ex_a = {
+        "id": "ex-383-custom",
+        "name": "Custom Row",
+        "source_book": "custom",
+        "family": "pull",
+        "mastery_criteria": {"reps": 10},
+        "metadata": {"step": 1},
+    }
+    ex_b = {**ex_a, "name": "Renamed Row"}
+    h1 = sync_hash.hash_exercise(ex_a)
+    h2 = sync_hash.hash_exercise(ex_a)
+    h3 = sync_hash.hash_exercise(ex_b)
+    assert h1 == h2
+    assert h1 != h3
+    assert sync_hash.exercise_record_key("ex-383-custom") == "exercise:ex-383-custom"
+
+
 def test_intro_refuses_when_vault_locked():
     path = paths.data_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)

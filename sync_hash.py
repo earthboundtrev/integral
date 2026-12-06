@@ -1,8 +1,4 @@
-<<<<<<< HEAD
 """Canonical content hashing for device-to-device sync (SPEC-SYNC-001). No Tk imports."""
-=======
-"""Canonical record hashing for device-to-device sync (SPEC-SYNC-001, #383)."""
->>>>>>> e8e9e74 (feat(sync): sync_state hashing and journal keys (#383))
 
 from __future__ import annotations
 
@@ -11,7 +7,6 @@ import json
 from typing import Any
 
 
-<<<<<<< HEAD
 def _canonical_bytes(obj: dict[str, Any]) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
         "utf-8"
@@ -30,20 +25,48 @@ def record_key_todo(todo_id: str) -> str:
     return f"todo:{todo_id}"
 
 
-def canonical_day_entry(date: str, category: str, entry: dict[str, Any]) -> dict[str, Any]:
-    checklist = entry.get("checklist") if isinstance(entry.get("checklist"), dict) else {}
-    metrics = entry.get("metrics") if isinstance(entry.get("metrics"), dict) else {}
-    rating = entry.get("rating")
+def record_key_session(session_id: str) -> str:
+    return f"session:{session_id}"
+
+
+def record_key_set(set_id: str) -> str:
+    return f"set:{set_id}"
+
+
+def record_key_exercise(exercise_id: str) -> str:
+    return f"exercise:{exercise_id}"
+
+
+day_entry_record_key = record_key_day_entry
+todo_record_key = record_key_todo
+session_record_key = record_key_session
+set_record_key = record_key_set
+exercise_record_key = record_key_exercise
+
+
+def canonical_day_entry(date: str, category: str, entry: dict[str, Any] | None) -> dict[str, Any]:
+    raw = entry if isinstance(entry, dict) else {}
+    checklist = raw.get("checklist") if isinstance(raw.get("checklist"), dict) else {}
+    metrics = raw.get("metrics") if isinstance(raw.get("metrics"), dict) else {}
+    rating = raw.get("rating")
     if rating is None:
+        rating = 0
+    try:
+        rating = int(rating)
+    except (TypeError, ValueError):
         rating = 0
     return {
         "category": category,
         "checklist": {k: checklist[k] for k in sorted(checklist)},
         "date": date,
         "metrics": {k: metrics[k] for k in sorted(metrics)},
-        "notes": str(entry.get("notes") or ""),
-        "rating": int(rating),
+        "notes": str(raw.get("notes") or ""),
+        "rating": rating,
     }
+
+
+def hash_day_entry(date: str, category: str, entry: dict[str, Any] | None) -> str:
+    return content_hash(canonical_day_entry(date, category, entry))
 
 
 def canonical_todo(item: dict[str, Any]) -> dict[str, Any]:
@@ -57,102 +80,17 @@ def canonical_todo(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def hashes_for_base_state(base: dict[str, Any]) -> dict[str, str]:
-    """Build record_key → content_hash for entries/todos present in a base snapshot."""
-    out: dict[str, str] = {}
-    entries = base.get("entries") if isinstance(base.get("entries"), dict) else {}
-    for date, cats in entries.items():
-        if not isinstance(cats, dict):
-            continue
-        for category, entry in cats.items():
-            if not isinstance(entry, dict):
-                continue
-            key = record_key_day_entry(str(date), str(category))
-            out[key] = content_hash(canonical_day_entry(str(date), str(category), entry))
-    todos = base.get("todos") if isinstance(base.get("todos"), dict) else {}
-    for item in todos.get("items") or []:
-        if not isinstance(item, dict) or not item.get("id"):
-            continue
-        key = record_key_todo(str(item["id"]))
-        out[key] = content_hash(canonical_todo(item))
-    return out
-=======
-def canonical_json_bytes(obj: Any) -> bytes:
-    return json.dumps(
-        obj,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-
-
-def content_hash(canonical_obj: dict[str, Any]) -> str:
-    return hashlib.sha256(canonical_json_bytes(canonical_obj)).hexdigest()
-
-
-def day_entry_record_key(date: str, category: str) -> str:
-    return f"day:{date}:{category}"
-
-
-def todo_record_key(todo_id: str) -> str:
-    return f"todo:{todo_id}"
-
-
-def session_record_key(session_id: str) -> str:
-    return f"session:{session_id}"
-
-
-def set_record_key(set_id: str) -> str:
-    return f"set:{set_id}"
-
-
-def exercise_record_key(exercise_id: str) -> str:
-    return f"exercise:{exercise_id}"
-
-
-def _normalized_day_entry_fields(entry: dict[str, Any] | None) -> dict[str, Any]:
-    raw = entry if isinstance(entry, dict) else {}
-    rating = raw.get("rating", 0)
-    try:
-        rating = int(rating)
-    except (TypeError, ValueError):
-        rating = 0
-    checklist = raw.get("checklist")
-    metrics = raw.get("metrics")
-    notes = raw.get("notes")
-    return {
-        "rating": rating,
-        "checklist": dict(checklist) if isinstance(checklist, dict) else {},
-        "metrics": dict(metrics) if isinstance(metrics, dict) else {},
-        "notes": str(notes) if notes is not None else "",
-    }
-
-
-def canonical_day_entry(date: str, category: str, entry: dict[str, Any] | None) -> dict[str, Any]:
-    fields = _normalized_day_entry_fields(entry)
-    return {
-        "category": category,
-        "date": date,
-        **fields,
-    }
-
-
-def hash_day_entry(date: str, category: str, entry: dict[str, Any] | None) -> str:
-    return content_hash(canonical_day_entry(date, category, entry))
-
-
 def canonical_todo_item(item: dict[str, Any]) -> dict[str, Any]:
     import todos as todos_mod
 
     normalized = todos_mod.normalize_todos({"items": [item]}).get("items") or []
     if not normalized:
         raise ValueError("Todo item could not be normalized.")
-    return dict(normalized[0])
+    return canonical_todo(dict(normalized[0]))
 
 
 def hash_todo_item(item: dict[str, Any]) -> str:
-    canonical = canonical_todo_item(item)
-    return content_hash(canonical)
+    return content_hash(canonical_todo_item(item))
 
 
 def canonical_workout_session(session: dict[str, Any]) -> dict[str, Any]:
@@ -187,4 +125,41 @@ def canonical_workout_set(workout_set: dict[str, Any]) -> dict[str, Any]:
 
 def hash_workout_set(workout_set: dict[str, Any]) -> str:
     return content_hash(canonical_workout_set(workout_set))
->>>>>>> e8e9e74 (feat(sync): sync_state hashing and journal keys (#383))
+
+
+def canonical_exercise(exercise: dict[str, Any]) -> dict[str, Any]:
+    mastery = exercise.get("mastery_criteria")
+    metadata = exercise.get("metadata")
+    return {
+        "id": str(exercise.get("id") or ""),
+        "name": str(exercise.get("name") or ""),
+        "source_book": str(exercise.get("source_book") or ""),
+        "family": str(exercise.get("family") or ""),
+        "mastery_criteria": dict(mastery) if isinstance(mastery, dict) else {},
+        "metadata": dict(metadata) if isinstance(metadata, dict) else {},
+    }
+
+
+def hash_exercise(exercise: dict[str, Any]) -> str:
+    return content_hash(canonical_exercise(exercise))
+
+
+def hashes_for_base_state(base: dict[str, Any]) -> dict[str, str]:
+    """Build record_key → content_hash for entries/todos present in a base snapshot."""
+    out: dict[str, str] = {}
+    entries = base.get("entries") if isinstance(base.get("entries"), dict) else {}
+    for date, cats in entries.items():
+        if not isinstance(cats, dict):
+            continue
+        for category, entry in cats.items():
+            if not isinstance(entry, dict):
+                continue
+            key = record_key_day_entry(str(date), str(category))
+            out[key] = content_hash(canonical_day_entry(str(date), str(category), entry))
+    todos = base.get("todos") if isinstance(base.get("todos"), dict) else {}
+    for item in todos.get("items") or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        key = record_key_todo(str(item["id"]))
+        out[key] = content_hash(canonical_todo(item))
+    return out
