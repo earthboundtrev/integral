@@ -170,6 +170,15 @@ def test_exercise_hash_stable_and_name_change():
     assert sync_hash.exercise_record_key("ex-383-custom") == "exercise:ex-383-custom"
 
 
+def test_disk_check_treats_passphrase_mismatch_as_skip_intro():
+    passphrase = "disk-pass-a"
+    path = paths.data_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    vault.save_data_file(path, _payload_without_sync_keys(), encrypted=True, passphrase=passphrase)
+    assert sync_journal_intro.journal_on_disk_has_sync_keys(path, passphrase=passphrase) is False
+    assert sync_journal_intro.journal_on_disk_has_sync_keys(path, passphrase="disk-pass-b") is True
+
+
 def test_intro_refuses_when_vault_locked():
     path = paths.data_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)

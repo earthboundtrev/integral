@@ -7,7 +7,7 @@ import os
 from typing import Any, TYPE_CHECKING
 
 import safety_backup
-from vault import PassphraseRequiredError, load_data_file
+from vault import PassphraseRequiredError, WrongPassphraseError, load_data_file
 
 if TYPE_CHECKING:
     from personal_dev_tracker import PersonalDevelopmentTracker
@@ -26,6 +26,9 @@ def journal_on_disk_has_sync_keys(path: str, *, passphrase: str | None) -> bool:
         return False
     try:
         data = load_data_file(path, passphrase)
+    except WrongPassphraseError:
+        # Passphrase rotation or stale unlock: skip first-key intro; full save rewrites journal.
+        return True
     except (OSError, json.JSONDecodeError, PassphraseRequiredError, ValueError):
         return False
     if not isinstance(data, dict):
