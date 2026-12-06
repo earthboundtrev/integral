@@ -169,8 +169,12 @@ def test_assert_merge_ready_refuses_when_journal_loading():
 
 
 def test_record_drop_refused_without_confirmation():
+    import copy
+
     case = json.loads((FIXTURE_ROOT / "todo_delete_vs_unedited.json").read_text(encoding="utf-8"))
-    peer_id = case["incoming_bundle"]["exporter_device_id"]
+    incoming_bundle = copy.deepcopy(case["incoming_bundle"])
+    incoming_bundle["exercises"] = []
+    peer_id = incoming_bundle["exporter_device_id"]
     sync_st = sync_state.with_peer_hashes(
         sync_state.empty_sync_state(),
         peer_id,
@@ -200,7 +204,7 @@ def test_record_drop_refused_without_confirmation():
     ) as atomic_apply:
         applied = sync_merge.apply_bundle_merge_to_tracker(
             tracker,
-            case["incoming_bundle"],
+            incoming_bundle,
             repo=mock_repo,
         )
         atomic_apply.assert_not_called()
