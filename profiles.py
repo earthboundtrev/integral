@@ -92,7 +92,10 @@ def _open_fitness_sqlite(db_path: str, *, readonly: bool) -> sqlite3.Connection:
     if is_encrypted_fitness_envelope(db_path):
         if not readonly:
             raise sqlite3.OperationalError("Encrypted workout store is read-only without the vault.")
-        return open_sqlite_readonly(db_path, passphrase=fitness_vault_passphrase())
+        try:
+            return open_sqlite_readonly(db_path, passphrase=fitness_vault_passphrase())
+        except Exception as exc:
+            raise sqlite3.OperationalError(str(exc)) from exc
     if readonly:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=timeout_s)
     else:

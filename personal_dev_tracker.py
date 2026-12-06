@@ -848,7 +848,7 @@ class PersonalDevelopmentTracker:
             return
         try:
             FitnessRepository(db_path=get_fitness_db_path()).initialize()
-        except (FitnessStorePassphraseError, FitnessStoreLockError) as exc:
+        except (FitnessStorePassphraseError, FitnessStoreLockError, ValueError) as exc:
             messagebox.showerror("Workout store", str(exc))
 
     def load_data(self) -> None:
@@ -1247,7 +1247,31 @@ class PersonalDevelopmentTracker:
 
         app_data_dir = paths.user_data_dir()
 
-        def write() -> None:
+        def persist_fitness_store() -> None:
+            from progression.db import get_fitness_db_path
+            from progression.fitness_store_io import (
+                allow_plaintext_fitness_downgrade,
+                ensure_vault_fitness_on_disk_encrypted,
+                persist_active_profile_fitness_store,
+            )
+
+            fitness_ctx = (
+                allow_plaintext_fitness_downgrade()
+                if allow_downgrade
+                else contextlib.nullcontext()
+            )
+            with fitness_ctx:
+                fitness_passphrase = self.vault_passphrase or passphrase
+                fitness_path = get_fitness_db_path()
+                if encrypted and fitness_passphrase:
+                    ensure_vault_fitness_on_disk_encrypted(fitness_path)
+                persist_active_profile_fitness_store(
+                    fitness_path,
+                    encrypted=encrypted,
+                    passphrase=fitness_passphrase,
+                )
+
+        def write_journal() -> None:
             from sync_journal_intro import guard_sync_keys_introduction_write
 
             ctx = (
@@ -1263,28 +1287,6 @@ class PersonalDevelopmentTracker:
                     app_data_dir=app_data_dir,
                 )
                 save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
-                from progression.db import get_fitness_db_path
-                from progression.fitness_store_io import (
-                    allow_plaintext_fitness_downgrade,
-                    ensure_vault_fitness_on_disk_encrypted,
-                    persist_active_profile_fitness_store,
-                )
-
-                fitness_ctx = (
-                    allow_plaintext_fitness_downgrade()
-                    if allow_downgrade
-                    else contextlib.nullcontext()
-                )
-                with fitness_ctx:
-                    fitness_passphrase = self.vault_passphrase or passphrase
-                    fitness_path = get_fitness_db_path()
-                    if encrypted and fitness_passphrase:
-                        ensure_vault_fitness_on_disk_encrypted(fitness_path)
-                    persist_active_profile_fitness_store(
-                        fitness_path,
-                        encrypted=encrypted,
-                        passphrase=fitness_passphrase,
-                    )
 
         def on_done(ok: bool, error: BaseException | None) -> None:
             try:
@@ -1308,7 +1310,7 @@ class PersonalDevelopmentTracker:
             save_ok = False
             save_err: BaseException | None = None
             try:
-                write()
+                write_journal()
                 save_ok = True
             except Exception as exc:  # noqa: BLE001
                 save_err = exc
@@ -1327,9 +1329,14 @@ class PersonalDevelopmentTracker:
         idle = getattr(self, "_save_idle_event", None)
         if idle is not None:
             idle.clear()
+        try:
+            persist_fitness_store()
+        except Exception as exc:  # noqa: BLE001
+            on_done(False, exc)
+            return (False, exc) if sync else None
         if sync:
             try:
-                write()
+                write_journal()
             except Exception as exc:  # noqa: BLE001
                 on_done(False, exc)
                 return False, exc

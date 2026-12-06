@@ -367,6 +367,12 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             if save_err is not None:
                 tracker.settings["encryption_enabled"] = prev_enabled
                 tracker.vault_passphrase = prev_passphrase
+                from progression.fitness_store_io import configure_fitness_vault
+
+                configure_fitness_vault(
+                    encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
+                    passphrase=tracker.vault_passphrase,
+                )
                 messagebox.showerror("Failed", str(save_err))
                 return
             window.destroy()
@@ -374,6 +380,12 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         except Exception as exc:  # noqa: BLE001
             tracker.settings["encryption_enabled"] = prev_enabled
             tracker.vault_passphrase = prev_passphrase
+            from progression.fitness_store_io import configure_fitness_vault
+
+            configure_fitness_vault(
+                encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
+                passphrase=tracker.vault_passphrase,
+            )
             messagebox.showerror("Failed", str(exc))
 
     def disable_encryption() -> None:
@@ -439,11 +451,23 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             save_err = _save_security_settings()
             if save_err is not None:
                 tracker.vault_passphrase = prev_passphrase
+                from progression.fitness_store_io import configure_fitness_vault
+
+                configure_fitness_vault(
+                    encryption_enabled=True,
+                    passphrase=tracker.vault_passphrase,
+                )
                 messagebox.showerror("Failed", str(save_err))
                 return
             messagebox.showinfo("Updated", "Passphrase changed.")
         except Exception as exc:  # noqa: BLE001
             tracker.vault_passphrase = prev_passphrase
+            from progression.fitness_store_io import configure_fitness_vault
+
+            configure_fitness_vault(
+                encryption_enabled=True,
+                passphrase=tracker.vault_passphrase,
+            )
             messagebox.showerror("Failed", str(exc))
 
     enc_buttons = ttk.Frame(inner)
