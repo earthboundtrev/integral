@@ -68,6 +68,29 @@ def _workouts_unchanged(repo: Any, outcome: MergeResult) -> bool:
     )
 
 
+def _journal_payload_with_outcome(
+    tracker: PersonalDevelopmentTracker,
+    outcome: MergeResult,
+) -> dict[str, Any]:
+    """Build save payload for merged outcome without leaving the live tracker mutated."""
+    prior = _snapshot_tracker(tracker)
+    tracker.entries = outcome.entries
+    tracker.todos = outcome.todos
+    tracker.sync_state = outcome.sync_state
+    tracker.sync_conflicts = outcome.sync_conflicts
+    try:
+        return tracker._payload()
+    finally:
+        _restore_tracker(tracker, prior)
+
+
+def _apply_outcome_to_tracker(tracker: PersonalDevelopmentTracker, outcome: MergeResult) -> None:
+    tracker.entries = outcome.entries
+    tracker.todos = outcome.todos
+    tracker.sync_state = outcome.sync_state
+    tracker.sync_conflicts = outcome.sync_conflicts
+
+
 def _stage_journal_payload(
     tracker: PersonalDevelopmentTracker,
     staged_journal: str,
@@ -75,6 +98,7 @@ def _stage_journal_payload(
     journal_path: str,
     encrypted: bool,
     passphrase: str | None,
+    payload: dict[str, Any] | None = None,
 ) -> None:
     import json
 
@@ -85,7 +109,8 @@ def _stage_journal_payload(
         encrypt_payload,
     )
 
-    payload = tracker._payload()
+    if payload is None:
+        payload = tracker._payload()
     paths.guard_journal_write_path(journal_path)
     _assert_plaintext_save_allowed(journal_path, encrypted=encrypted)
     if encrypted:
@@ -156,21 +181,15 @@ def atomic_apply_sync_merge(
             user_message=safety_backup.safety_details_message(exc.user_detail),
         )
 
-    tracker.entries = outcome.entries
-    tracker.todos = outcome.todos
-    tracker.sync_state = outcome.sync_state
-    tracker.sync_conflicts = outcome.sync_conflicts
-
-    payload = tracker._payload()
+    merged_payload = _journal_payload_with_outcome(tracker, outcome)
     try:
         guard_sync_keys_introduction_write(
             tracker,
             journal_path,
-            payload,
+            merged_payload,
             app_data_dir=getattr(tracker, "app_data_dir", None),
         )
     except SyncJournalIntroductionError as exc:
-        _restore_tracker(tracker, prior)
         return MergeResult(
             result="refused",
             reason="sync_intro_refused",
@@ -194,10 +213,10 @@ def atomic_apply_sync_merge(
             journal_path=journal_path,
             encrypted=encrypted,
             passphrase=passphrase if encrypted else None,
+            payload=merged_payload,
         )
     except (PlaintextJournalDowngradeRefusedError, OSError, ValueError) as exc:
         ledger.rollback()
-        _restore_tracker(tracker, prior)
         msg = getattr(exc, "user_message", None) or "Sync could not be saved. Your data was not changed."
         return MergeResult(result="refused", reason="save_failed", user_message=msg)
 
@@ -240,20 +259,21 @@ def atomic_apply_sync_merge(
             ledger.commit()
         except Exception:
             if ledger.is_finished():
+                _apply_outcome_to_tracker(tracker, outcome)
                 return outcome
-            if ledger.rollback():
-                _restore_tracker(tracker, prior)
+            ledger.rollback()
             return MergeResult(
                 result="refused",
                 reason="install_failed",
                 user_message="Sync could not finish. Your data was not changed.",
             )
+        _apply_outcome_to_tracker(tracker, outcome)
         return outcome
     except OSError as exc:
         from progression.sessions import is_fitness_db_lock_error
 
-        if not ledger.is_finished() and ledger.rollback():
-            _restore_tracker(tracker, prior)
+        if not ledger.is_finished():
+            ledger.rollback()
         if is_fitness_db_lock_error(exc):
             return MergeResult(
                 result="refused",
@@ -268,8 +288,8 @@ def atomic_apply_sync_merge(
             user_message="Sync could not finish. Your data was not changed.",
         )
     except Exception:
-        if not ledger.is_finished() and ledger.rollback():
-            _restore_tracker(tracker, prior)
+        if not ledger.is_finished():
+            ledger.rollback()
         return MergeResult(
             result="refused",
             reason="install_failed",

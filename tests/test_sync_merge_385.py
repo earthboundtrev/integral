@@ -90,8 +90,8 @@ def test_mid_install_hook_leaves_live_files_unchanged(tmp_path, monkeypatch):
         todos={"items": []},
         settings={"encryption_enabled": False, "fitness": {}},
         vault_passphrase=None,
-        sync_state=outcome.sync_state,
-        sync_conflicts=outcome.sync_conflicts,
+        sync_state={},
+        sync_conflicts={},
         milestones=[],
         journal={},
         creative_projects={},
@@ -107,6 +107,18 @@ def test_mid_install_hook_leaves_live_files_unchanged(tmp_path, monkeypatch):
         _extra_top_level={},
     )
 
+    def _payload(**_kwargs):
+        return {
+            "entries": outcome.entries,
+            "todos": outcome.todos,
+            "sync_state": outcome.sync_state,
+            "sync_conflicts": outcome.sync_conflicts,
+            "settings": tracker.settings,
+            "milestones": tracker.milestones,
+        }
+
+    tracker._payload = _payload
+
     def _pre_sync_folder(**_kwargs):
         folder = tmp_path / "Safety backups" / "pre-sync-test"
         folder.mkdir(parents=True)
@@ -115,15 +127,19 @@ def test_mid_install_hook_leaves_live_files_unchanged(tmp_path, monkeypatch):
     sync_atomic_apply._SYNC_INSTALL_HOOK = "before-install"
     monkeypatch.setattr(safety_backup, "write_pre_sync_safety_backup", _pre_sync_folder)
     try:
-        with pytest.raises(OSError, match="sync-install-hook"):
-            sync_atomic_apply.atomic_apply_sync_merge(
-                tracker,
-                outcome,
-                case["incoming_bundle"],
-                repo=repo,
-            )
+        result = sync_atomic_apply.atomic_apply_sync_merge(
+            tracker,
+            outcome,
+            case["incoming_bundle"],
+            repo=repo,
+        )
     finally:
         sync_atomic_apply._SYNC_INSTALL_HOOK = None
+
+    assert result.result == "refused"
+    assert result.reason == "install_failed"
+    assert tracker.entries == {}
+    assert tracker.sync_state == {}
 
     assert hashlib.sha256(open(db_path, "rb").read()).hexdigest() == before_db
     assert hashlib.sha256(open(journal_path, "rb").read()).hexdigest() == before_journal

@@ -589,14 +589,22 @@ def _validate_merged_set_exercise_refs(
 def _prune_orphan_workout_sets(
     merged_sessions: dict[str, dict[str, Any]],
     merged_sets: dict[str, dict[str, Any]],
+    base_record_hashes: dict[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Drop sets whose session was removed by absence-from-base (no parent tombstones)."""
+    """Drop only base-matching sets left without a parent session after session delete."""
     session_ids = set(merged_sessions)
-    return {
-        set_id: row
-        for set_id, row in merged_sets.items()
-        if str(row.get("session_id") or "") in session_ids
-    }
+    hashes = base_record_hashes or {}
+    kept: dict[str, dict[str, Any]] = {}
+    for set_id, row in merged_sets.items():
+        sid = str(row.get("session_id") or "")
+        if sid in session_ids:
+            kept[set_id] = row
+            continue
+        base_hash = hashes.get(f"set:{set_id}")
+        if base_hash and sync_hash.hash_workout_set(row) == base_hash:
+            continue
+        kept[set_id] = row
+    return kept
 
 
 def _validate_merged_workout_consistency(
@@ -611,6 +619,14 @@ def _validate_merged_workout_consistency(
         merged_exercises,
         seed_exercise_ids=seed_exercise_ids,
     )
+    session_ids = set(merged_sessions)
+    for row in merged_sets.values():
+        sid = str(row.get("session_id") or "")
+        if not sid or sid not in session_ids:
+            raise SyncMergeRefused(
+                "malformed_bundle",
+                "Sync merge produced a workout set without its parent session.",
+            )
 
 
 def merge_sync_bundle(
@@ -864,7 +880,11 @@ def merge_sync_bundle(
         sync_hash.canonical_exercise,
     )
 
-    merged_sets = _prune_orphan_workout_sets(merged_sessions, merged_sets)
+    merged_sets = _prune_orphan_workout_sets(
+        merged_sessions,
+        merged_sets,
+        base_record_hashes,
+    )
 
     try:
         _validate_merged_workout_consistency(
