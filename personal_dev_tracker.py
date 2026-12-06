@@ -227,6 +227,11 @@ class PersonalDevelopmentTracker:
         self.todos: dict = todos.empty_todos()
         self.practices: dict = practices.empty_practices()
         self.user_levels: dict = {}
+        import sync_state as sync_state_mod
+
+        self.sync_state: dict = sync_state_mod.empty_sync_state()
+        self.sync_conflicts: dict = sync_state_mod.empty_sync_conflicts()
+        self._journal_load_complete = False
         self._extra_top_level: dict = {}
         self._nav_buttons: dict[str, ttk.Widget] = {}
         self._nav_pack_order: list[str] = []
@@ -964,6 +969,7 @@ class PersonalDevelopmentTracker:
                 self.save_data(flush=True, allow_plaintext_downgrade=True)
             elif dirty:
                 self.save_data(flush=True)
+            self._journal_load_complete = True
         else:
             self.categories = self.get_default_categories()
             self.entries = {}
@@ -987,7 +993,12 @@ class PersonalDevelopmentTracker:
             self.practices = practices.empty_practices()
             self.program_state = compute_program_state(self.programs, self.sessions, self.settings)
             self.user_levels = {}
+            import sync_state as sync_state_mod
+
+            self.sync_state = sync_state_mod.empty_sync_state()
+            self.sync_conflicts = sync_state_mod.empty_sync_conflicts()
             self._extra_top_level = {}
+            self._journal_load_complete = True
             self.save_data(flush=True)
 
     def _payload(self, *, recompute_fitness: bool = False) -> dict:
@@ -1195,12 +1206,15 @@ class PersonalDevelopmentTracker:
         self.data_path = path
 
         def write() -> None:
+            from sync_journal_intro import guard_sync_keys_introduction_write
+
             ctx = (
                 allow_plaintext_journal_downgrade()
                 if allow_downgrade
                 else contextlib.nullcontext()
             )
             with ctx:
+                guard_sync_keys_introduction_write(self, path, payload)
                 save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
 
         def on_done(ok: bool, error: BaseException | None) -> None:

@@ -1,0 +1,126 @@
+"""Journal sync_state / sync_conflicts shapes and peer hash maps (#383)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import sync_hash
+
+SYNC_STATE_FORMAT_VERSION = 1
+
+
+def empty_sync_state() -> dict[str, Any]:
+    return {"format_version": SYNC_STATE_FORMAT_VERSION, "peers": {}}
+
+
+def empty_sync_conflicts() -> dict[str, Any]:
+    return {"items": []}
+
+
+def normalize_sync_state(stored: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(stored, dict):
+        return empty_sync_state()
+    peers_in = stored.get("peers")
+    if not isinstance(peers_in, dict):
+        return empty_sync_state()
+    peers_out: dict[str, Any] = {}
+    for peer_id, peer_blob in peers_in.items():
+        if not isinstance(peer_blob, dict):
+            continue
+        peer_key = str(peer_id).strip()
+        if not peer_key:
+            continue
+        hashes_in = peer_blob.get("record_hashes")
+        record_hashes: dict[str, str] = {}
+        if isinstance(hashes_in, dict):
+            for rkey, digest in hashes_in.items():
+                key = str(rkey).strip()
+                val = str(digest).strip().lower()
+                if key and len(val) == 64:
+                    record_hashes[key] = val
+        last_sync_at = peer_blob.get("last_sync_at")
+        peer_out: dict[str, Any] = {"record_hashes": record_hashes}
+        if isinstance(last_sync_at, str) and last_sync_at.strip():
+            peer_out["last_sync_at"] = last_sync_at.strip()
+        peers_out[peer_key] = peer_out
+    fmt = stored.get("format_version", SYNC_STATE_FORMAT_VERSION)
+    try:
+        fmt_int = int(fmt)
+    except (TypeError, ValueError):
+        fmt_int = SYNC_STATE_FORMAT_VERSION
+    return {"format_version": fmt_int, "peers": peers_out}
+
+
+def normalize_sync_conflicts(stored: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(stored, dict):
+        return empty_sync_conflicts()
+    raw_items = stored.get("items")
+    if not isinstance(raw_items, list):
+        return empty_sync_conflicts()
+    items: list[dict[str, Any]] = []
+    for raw in raw_items:
+        if isinstance(raw, dict):
+            items.append(dict(raw))
+    return {"items": items}
+
+
+def build_day_entry_hash_map(entries: dict[str, Any] | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not isinstance(entries, dict):
+        return out
+    for date, cats in entries.items():
+        if not isinstance(cats, dict):
+            continue
+        for category, entry in cats.items():
+            key = sync_hash.day_entry_record_key(str(date), str(category))
+            out[key] = sync_hash.hash_day_entry(str(date), str(category), entry)
+    return out
+
+
+def build_todo_hash_map(todos: dict[str, Any] | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    import todos as todos_mod
+
+    for item in todos_mod.list_items(todos if isinstance(todos, dict) else {}):
+        todo_id = str(item.get("id") or "")
+        if not todo_id:
+            continue
+        key = sync_hash.todo_record_key(todo_id)
+        out[key] = sync_hash.hash_todo_item(item)
+    return out
+
+
+def peer_hashes(sync_state: dict[str, Any], peer_id: str) -> dict[str, str]:
+    state = normalize_sync_state(sync_state)
+    peer = state.get("peers", {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return {}
+    hashes = peer.get("record_hashes")
+    return dict(hashes) if isinstance(hashes, dict) else {}
+
+
+def with_peer_hashes(
+    sync_state: dict[str, Any],
+    peer_id: str,
+    record_hashes: dict[str, str],
+    *,
+    last_sync_at: str | None = None,
+) -> dict[str, Any]:
+    state = normalize_sync_state(sync_state)
+    peers = dict(state.get("peers") or {})
+    peer_body: dict[str, Any] = {"record_hashes": dict(record_hashes)}
+    if last_sync_at:
+        peer_body["last_sync_at"] = last_sync_at
+    peers[str(peer_id)] = peer_body
+    return {"format_version": SYNC_STATE_FORMAT_VERSION, "peers": peers}
+
+
+def record_in_base_not_in_view(base_hashes: dict[str, str], view_hashes: dict[str, str]) -> set[str]:
+    """Keys present in base snapshot but absent from current view (absence-from-base candidates)."""
+    base_keys = set(base_hashes)
+    view_keys = set(view_hashes)
+    return base_keys - view_keys
+
+
+def is_day_entry_record_key(record_key: str) -> bool:
+    return record_key.startswith("day:")
