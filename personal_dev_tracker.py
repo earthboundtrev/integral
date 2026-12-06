@@ -1252,10 +1252,7 @@ class PersonalDevelopmentTracker:
                     idle.set()
 
         def run_async() -> None:
-            with _BACKGROUND_SAVE_LOCK:
-                global _BACKGROUND_SAVE_COUNT
-                _BACKGROUND_SAVE_COUNT += 1
-                _BACKGROUND_SAVES_IDLE.clear()
+            global _BACKGROUND_SAVE_COUNT
             save_ok = False
             save_err: BaseException | None = None
             try:
@@ -1286,6 +1283,10 @@ class PersonalDevelopmentTracker:
                 return False, exc
             on_done(True, None)
             return True, None
+        global _BACKGROUND_SAVE_COUNT
+        with _BACKGROUND_SAVE_LOCK:
+            _BACKGROUND_SAVE_COUNT += 1
+            _BACKGROUND_SAVES_IDLE.clear()
         threading.Thread(target=run_async, daemon=True).start()
         return None
 

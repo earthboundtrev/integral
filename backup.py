@@ -474,16 +474,19 @@ def _write_fitness_db_to_zip(
 ) -> None:
     """Point-in-time fitness export — avoids torn reads while SQLite is writing."""
     import sqlite3
-    import tempfile
 
     _assert_fitness_db_exportable(fitness_path)
     tmp_path = f"{fitness_path}.export-snap-{os.getpid()}-{os.urandom(4).hex()}"
+    source = sqlite3.connect(fitness_path, timeout=10.0)
     try:
-        with sqlite3.connect(fitness_path, timeout=10.0) as source:
-            with sqlite3.connect(tmp_path) as snap:
-                source.backup(snap)
+        snap = sqlite3.connect(tmp_path)
+        try:
+            source.backup(snap)
+        finally:
+            snap.close()
         zf.write(tmp_path, arc_fitness)
     finally:
+        source.close()
         try:
             if os.path.isfile(tmp_path):
                 os.remove(tmp_path)
