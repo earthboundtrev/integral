@@ -471,11 +471,16 @@ def _write_fitness_db_to_zip(
     zf: zipfile.ZipFile,
     fitness_path: str,
     arc_fitness: str,
+    *,
+    snapshot: bool = False,
 ) -> None:
-    """Point-in-time fitness export — avoids torn reads while SQLite is writing."""
+    """Write fitness.db into a backup zip (optional SQLite backup snapshot)."""
+    _assert_fitness_db_exportable(fitness_path)
+    if not snapshot:
+        zf.write(fitness_path, arc_fitness)
+        return
     import sqlite3
 
-    _assert_fitness_db_exportable(fitness_path)
     tmp_path = f"{fitness_path}.export-snap-{os.getpid()}-{os.urandom(4).hex()}"
     source = sqlite3.connect(fitness_path, timeout=10.0)
     try:
@@ -499,6 +504,7 @@ def _write_profile_files(
     profile_id: str,
     *,
     app_data_dir: str | None = None,
+    fitness_snapshot: bool = False,
 ) -> list[str]:
     included: list[str] = []
     live_journal = _export_journal_path(profile_id, app_data_dir=app_data_dir)
@@ -516,7 +522,12 @@ def _write_profile_files(
     fitness_path = _live_fitness_db_path(profile_id, app_data_dir=app_data_dir)
     if os.path.isfile(fitness_path):
         arc_fitness = f"profiles/{profile_id}/fitness.db"
-        _write_fitness_db_to_zip(zf, fitness_path, arc_fitness)
+        _write_fitness_db_to_zip(
+            zf,
+            fitness_path,
+            arc_fitness,
+            snapshot=fitness_snapshot,
+        )
         included.append(arc_fitness)
     return included
 
@@ -544,6 +555,7 @@ def _populate_backup_zip(
     profile_id: str | None,
     creative_root: str | None,
     app_data_dir: str | None = None,
+    fitness_snapshot: bool = False,
 ) -> dict:
     config = _read_backup_config(app_data_dir=app_data_dir)
     profile_ids = [profile_id] if profile_id else [p["id"] for p in config["profiles"]]
@@ -560,7 +572,12 @@ def _populate_backup_zip(
     zf.writestr("config.json", json.dumps(config, indent=2, ensure_ascii=False))
     for pid in profile_ids:
         manifest["files"].extend(
-            _write_profile_files(zf, pid, app_data_dir=app_data_dir)
+            _write_profile_files(
+                zf,
+                pid,
+                app_data_dir=app_data_dir,
+                fitness_snapshot=fitness_snapshot,
+            )
         )
     creative_files = _write_creative_files(zf, creative_root=creative_root)
     manifest["files"].extend(creative_files)
@@ -1176,12 +1193,19 @@ def export_backup(
     creative_root: str | None = None,
     passphrase: str | None = None,
     app_data_dir: str | None = None,
+    fitness_snapshot: bool | None = None,
 ) -> dict:
     """Write a zip backup. One profile if profile_id set, else all profiles.
 
     When ``passphrase`` is set, the zip is built in memory and written as an
     encrypted container (not readable as a zip file). No plaintext zip is left on disk.
+
+    ``fitness_snapshot`` defaults to true when ``app_data_dir`` is set (async intro
+  safety copies pin the data root and may run beside live SQLite writers).
     """
+    use_fitness_snapshot = (
+        fitness_snapshot if fitness_snapshot is not None else app_data_dir is not None
+    )
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         manifest = _populate_backup_zip(
@@ -1189,6 +1213,7 @@ def export_backup(
             profile_id=profile_id,
             creative_root=creative_root,
             app_data_dir=app_data_dir,
+            fitness_snapshot=use_fitness_snapshot,
         )
     zip_bytes = buffer.getvalue()
 
