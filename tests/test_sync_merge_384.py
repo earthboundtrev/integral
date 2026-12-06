@@ -195,12 +195,24 @@ def test_record_drop_refused_without_confirmation():
         list_workout_sessions=lambda limit=0: [],
         list_workout_sets=lambda _sid: [],
     )
+    drop_outcome = sync_merge.MergeResult(
+        result="merged",
+        entries={},
+        todos={"items": []},
+        workout_sessions={},
+        workout_sets={},
+        exercises={},
+        sync_conflicts=sync_state.empty_sync_conflicts(),
+        sync_state=sync_st,
+        noop=False,
+    )
     with patch("sync_workout_store.catalog_seed_exercise_ids", return_value=set()), patch(
-        "sync_atomic_apply.atomic_apply_sync_merge"
-    ) as atomic_apply:
+        "sync_merge.merge_sync_bundle",
+        return_value=drop_outcome,
+    ), patch("sync_atomic_apply.atomic_apply_sync_merge") as atomic_apply:
         applied = sync_merge.apply_bundle_merge_to_tracker(
             tracker,
-            incoming_bundle,
+            case["incoming_bundle"],
             repo=mock_repo,
         )
         atomic_apply.assert_not_called()
