@@ -838,6 +838,22 @@ def merge_sync_bundle(
     merged_sets = {k: copy.deepcopy(v) for k, v in local_sets.items()}
     merged_exercises = {k: copy.deepcopy(v) for k, v in local_exercises.items()}
 
+    session_ids_for_restore: set[str] = set(local_sessions) | set(incoming_sessions) | {
+        k.split(":", 1)[1] for k in base_hashes if k.startswith("session:")
+    }
+    incoming_restored_session_ids: set[str] = set()
+    for session_id in session_ids_for_restore:
+        record_key = f"session:{session_id}"
+        base_hash = base_hashes.get(record_key)
+        if base_hash is None:
+            continue
+        local_item = local_sessions.get(session_id)
+        incoming_item = incoming_sessions.get(session_id)
+        if local_item is not None or incoming_item is None:
+            continue
+        if incoming_item and sync_hash.hash_workout_session(incoming_item) != base_hash:
+            incoming_restored_session_ids.add(session_id)
+
     def _merge_id_map(
         kind: str,
         record_prefix: str,
@@ -849,6 +865,7 @@ def merge_sync_bundle(
         *,
         parent_session_map: dict[str, dict[str, Any]] | None = None,
         incoming_parent_map: dict[str, dict[str, Any]] | None = None,
+        incoming_restored_session_ids: set[str] | None = None,
     ) -> None:
         all_ids: set[str] = set(local_map) | set(incoming_map) | {
             k.split(":", 1)[1]
@@ -879,6 +896,12 @@ def merge_sync_bundle(
                             sid
                             and sid in parent_session_map
                             and sid not in incoming_parent_map
+                        ):
+                            continue
+                        if (
+                            sid
+                            and incoming_restored_session_ids
+                            and sid in incoming_restored_session_ids
                         ):
                             continue
                     target_map.pop(record_id, None)
@@ -930,6 +953,7 @@ def merge_sync_bundle(
         sync_hash.canonical_workout_set,
         parent_session_map=merged_sessions,
         incoming_parent_map=incoming_sessions,
+        incoming_restored_session_ids=incoming_restored_session_ids,
     )
     _merge_id_map(
         "exercise",
@@ -1081,6 +1105,15 @@ def apply_bundle_merge_to_tracker(
     seed_ids.update(
         ex.id for ex in fitness_repo.list_exercises() if not is_custom_sync_exercise(ex)
     )
+
+    if hasattr(tracker, "wait_for_save_idle"):
+        if not tracker.wait_for_save_idle():
+            return MergeResult(
+                result="refused",
+                reason="save_in_progress",
+                user_message="A save is still in progress. Try sync again in a moment.",
+            )
+
     workout_view = read_workout_sync_view(fitness_repo)
 
     peer_id = str(incoming_bundle.get("exporter_device_id") or "").strip()
@@ -1120,13 +1153,6 @@ def apply_bundle_merge_to_tracker(
 
     if hasattr(tracker, "cancel_pending_save"):
         tracker.cancel_pending_save()
-    if hasattr(tracker, "wait_for_save_idle"):
-        if not tracker.wait_for_save_idle():
-            return MergeResult(
-                result="refused",
-                reason="save_in_progress",
-                user_message="A save is still in progress. Try sync again in a moment.",
-            )
 
     from sync_atomic_apply import atomic_apply_sync_merge
 
