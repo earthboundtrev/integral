@@ -1,0 +1,71 @@
+{
+  "case_id": "rating_disagreement",
+  "description": "Both sides change rating vs base; keep-both with local in main slot.",
+  "base": {
+    "entries": {
+      "2026-06-11": {
+        "Spiritual Development": {
+          "rating": 5,
+          "checklist": {},
+          "metrics": {},
+          "notes": "ok"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
+  "base_record_hashes": {
+    "day:2026-06-11:Spiritual Development": "79b22b8d4540a676acbcef152e1ff83bd9b3c8b0edc40e5e5d34af859a8726e9"
+  },
+  "local": {
+    "entries": {
+      "2026-06-11": {
+        "Spiritual Development": {
+          "rating": 5,
+          "checklist": {},
+          "metrics": {},
+          "notes": "ok"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    "exported_at": "2026-06-10T12:00:00Z",
+    "day_entries": [
+      {
+        "date": "2026-06-11",
+        "category": "Spiritual Development",
+        "rating": 8,
+        "checklist": {},
+        "metrics": {},
+        "notes": "ok"
+      }
+    ],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {
+      "2026-06-11": {
+        "Spiritual Development": {
+          "rating": 5,
+          "checklist": {},
+          "metrics": {},
+          "notes": "ok"
+        }
+      }
+    },
+    "sync_conflicts_new": 1
+  }
+}

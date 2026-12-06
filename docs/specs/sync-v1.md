@@ -245,3 +245,4 @@ Line-based three-way merge of `notes` against base:
 |------|--------|
 | 2026-12-06 | Initial approved spec for #380 |
 | 2026-12-06 | Add `record_snapshots`; clarify empty bundle vs omission; `sync_hash.py` |
+| 2026-12-06 | Expand merge fixture catalog (workout/symmetric pairs deferred to #384) |

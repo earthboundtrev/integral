@@ -72,9 +72,16 @@ def test_merge_fixture_catalog_covers_core_cases():
         "one_sided_edit",
         "notes_append_both_sides",
         "notes_same_line_conflict",
+        "rating_disagreement",
         "empty_bundle",
         "unknown_bundle_version",
         "day_missing_not_delete",
         "todo_delete_vs_edited",
+        "todo_delete_vs_unedited",
+        "both_new_same_day_category",
+        "duplicate_todo_id_in_bundle",
+        "empty_base_first_sync",
+        "replayed_bundle_noop",
+        "clock_skew_ignored",
     }
     assert required <= ids

@@ -1,0 +1,56 @@
+{
+  "case_id": "todo_delete_vs_unedited",
+  "description": "Todo in base, local still matches base, incoming omits it → delete locally.",
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": [
+        {
+          "id": "del1",
+          "text": "Old",
+          "done": false,
+          "work_date": "2026-06-12",
+          "category": "Body & Presence",
+          "completed_at": ""
+        }
+      ]
+    }
+  },
+  "base_record_hashes": {
+    "todo:del1": "b68ca5d1990a216fe3dae6d9186348b2d0dfba2b9105e4764ffdb55f44637a13"
+  },
+  "local": {
+    "entries": {},
+    "todos": {
+      "items": [
+        {
+          "id": "del1",
+          "text": "Old",
+          "done": false,
+          "work_date": "2026-06-12",
+          "category": "Body & Presence",
+          "completed_at": ""
+        }
+      ]
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+    "exported_at": "2026-06-10T12:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {},
+    "todos": {
+      "items": []
+    },
+    "sync_conflicts_new": 0
+  }
+}
