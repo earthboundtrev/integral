@@ -447,7 +447,22 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         try:
             payload = tracker._payload()
             encrypt_payload(payload, new)  # validate crypto works
+            from progression.db import get_fitness_db_path
+            from progression.fitness_store_io import (
+                configure_fitness_vault,
+                rewrap_fitness_envelope_passphrase,
+            )
+
+            unlock = old or prev_passphrase
+            if unlock:
+                configure_fitness_vault(encryption_enabled=True, passphrase=unlock)
+                rewrap_fitness_envelope_passphrase(
+                    get_fitness_db_path(),
+                    old_passphrase=unlock,
+                    new_passphrase=new,
+                )
             tracker.vault_passphrase = new
+            configure_fitness_vault(encryption_enabled=True, passphrase=new)
             save_err = _save_security_settings()
             if save_err is not None:
                 tracker.vault_passphrase = prev_passphrase

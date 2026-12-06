@@ -464,6 +464,40 @@ def get_vault_memory_connection(db_path: str, *, timeout: float = 5.0) -> sqlite
         return conn
 
 
+def rewrap_fitness_envelope_passphrase(
+    db_path: str,
+    *,
+    old_passphrase: str,
+    new_passphrase: str,
+) -> None:
+    """Re-encrypt on-disk workout store after journal passphrase change (#392)."""
+    if not os.path.isfile(db_path):
+        return
+    configure_fitness_vault(encryption_enabled=True, passphrase=old_passphrase)
+    conn = _memory_by_path.get(db_path)
+    if conn is None:
+        if is_encrypted_fitness_envelope(db_path):
+            blob = _decrypt_fitness_envelope(db_path, old_passphrase)
+            conn = _memory_connection_from_blob(blob)
+            _memory_by_path[db_path] = conn
+        elif is_plain_sqlite_file(db_path):
+            migrate_plain_to_encrypted_if_needed(db_path, passphrase=old_passphrase)
+            if not is_encrypted_fitness_envelope(db_path):
+                return
+            conn = _memory_by_path.get(db_path)
+            if conn is None:
+                blob = _decrypt_fitness_envelope(db_path, old_passphrase)
+                conn = _memory_connection_from_blob(blob)
+                _memory_by_path[db_path] = conn
+        else:
+            return
+    configure_fitness_vault(encryption_enabled=True, passphrase=new_passphrase)
+    save_fitness_store_file(db_path, conn, encrypted=True, passphrase=new_passphrase)
+    if is_encrypted_fitness_envelope(db_path):
+        blob = _decrypt_fitness_envelope(db_path, new_passphrase)
+        _memory_by_path[db_path] = _memory_connection_from_blob(blob)
+
+
 def ensure_vault_fitness_on_disk_encrypted(db_path: str) -> None:
     """Load or migrate the workout store so the live file is an encrypted envelope."""
     if not fitness_vault_active():
