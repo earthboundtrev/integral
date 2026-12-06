@@ -621,6 +621,23 @@ def _validate_merged_workout_consistency(
     )
 
 
+def _retain_exercises_referenced_by_sets(
+    merged_sets: dict[str, dict[str, Any]],
+    merged_exercises: dict[str, dict[str, Any]],
+    *,
+    local_exercises: dict[str, dict[str, Any]],
+    incoming_exercises: dict[str, dict[str, Any]],
+) -> None:
+    for row in merged_sets.values():
+        eid = str(row.get("exercise_id") or "")
+        if not eid or eid in merged_exercises:
+            continue
+        if eid in local_exercises:
+            merged_exercises[eid] = copy.deepcopy(local_exercises[eid])
+        elif eid in incoming_exercises:
+            merged_exercises[eid] = copy.deepcopy(incoming_exercises[eid])
+
+
 def _drop_sets_with_missing_parent_session(
     merged_sessions: dict[str, dict[str, Any]],
     merged_sets: dict[str, dict[str, Any]],
@@ -856,9 +873,13 @@ def merge_sync_bundle(
             )
             if in_base and incoming_item is None and local_item is not None:
                 if local_matches_base:
-                    if parent_session_map is not None:
+                    if parent_session_map is not None and incoming_parent_map is not None:
                         sid = str(local_item.get("session_id") or "")
-                        if sid and sid in parent_session_map:
+                        if (
+                            sid
+                            and sid in parent_session_map
+                            and sid not in incoming_parent_map
+                        ):
                             continue
                     target_map.pop(record_id, None)
                 else:
@@ -908,6 +929,7 @@ def merge_sync_bundle(
         sync_hash.hash_workout_set,
         sync_hash.canonical_workout_set,
         parent_session_map=merged_sessions,
+        incoming_parent_map=incoming_sessions,
     )
     _merge_id_map(
         "exercise",
@@ -932,6 +954,12 @@ def merge_sync_bundle(
         new_conflicts=new_conflicts,
         local_label=local_label,
         incoming_label=incoming_label,
+    )
+    _retain_exercises_referenced_by_sets(
+        merged_sets,
+        merged_exercises,
+        local_exercises=local_exercises,
+        incoming_exercises=incoming_exercises,
     )
 
     try:

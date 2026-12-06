@@ -148,8 +148,6 @@ def atomic_apply_sync_merge(
     if outcome.noop and _state_unchanged(tracker, outcome):
         return outcome
 
-    prior = _snapshot_tracker(tracker)
-
     encrypted = bool(getattr(tracker, "settings", {}).get("encryption_enabled"))
     passphrase = getattr(tracker, "vault_passphrase", None)
     if encrypted and not (passphrase or "").strip():
@@ -231,7 +229,9 @@ def atomic_apply_sync_merge(
             from progression.db import FitnessRepository
 
             staged_repo = FitnessRepository(db_path=staged_fitness)
-            ensure_fitness_seeded(staged_repo, getattr(tracker, "settings", {}).get("fitness"))
+            staged_repo.initialize()
+            if not os.path.isfile(fitness_path):
+                ensure_fitness_seeded(staged_repo, getattr(tracker, "settings", {}).get("fitness"))
             seed_ids = {ex.id for ex in staged_repo.list_exercises()}
             apply_merged_workout_view(staged_repo, merged_workout, progress_seed_exercise_ids=seed_ids)
             del staged_repo
