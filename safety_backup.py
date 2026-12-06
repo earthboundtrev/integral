@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import shutil
 from datetime import datetime
@@ -22,6 +23,7 @@ PRE_SYNC_BACKUP_DIR_PREFIX = "pre-sync-"
 SAFETY_BACKUP_MAX_KEPT = 5
 PRE_SYNC_BACKUP_MAX_KEPT = 5
 PRE_SYNC_INCOMING_BASENAME = "incoming-sync-bundle.json"
+PRE_SYNC_INCOMING_ENC_SUFFIX = ".incoming.enc"
 
 UNLOCK_VAULT_FIRST_MSG = "Unlock the vault first, then restore."
 SAFETY_COPY_FAILED_BANNER = (
@@ -200,11 +202,31 @@ def write_pre_sync_safety_backup(
         if vault_on and not backup.is_encrypted_backup_file(dest_path):
             raise SafetyBackupError("The safety copy didn't pass validation after being written.")
         try:
-            with open(incoming_path, "wb") as handle:
-                handle.write(incoming_sync_bytes)
-                handle.flush()
-                os.fsync(handle.fileno())
+            if vault_on:
+                import base64
+
+                from vault import encrypt_payload
+
+                incoming_path = os.path.join(folder, f"incoming-sync-bundle{PRE_SYNC_INCOMING_ENC_SUFFIX}")
+                wrapped = encrypt_payload(
+                    {
+                        "format": "integral_pre_sync_incoming_v1",
+                        "bundle_b64": base64.b64encode(incoming_sync_bytes).decode("ascii"),
+                    },
+                    passphrase or "",
+                )
+                with open(incoming_path, "w", encoding="utf-8") as handle:
+                    json.dump(wrapped, handle, indent=2, ensure_ascii=False)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            else:
+                with open(incoming_path, "wb") as handle:
+                    handle.write(incoming_sync_bytes)
+                    handle.flush()
+                    os.fsync(handle.fileno())
         except OSError as exc:
+            raise SafetyBackupError(_user_friendly_write_error(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
             raise SafetyBackupError(_user_friendly_write_error(exc)) from exc
         prune_pre_sync_backups()
         return folder

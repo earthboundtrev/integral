@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -9,7 +10,9 @@ from typing import Any, TYPE_CHECKING
 
 import paths
 import safety_backup
+import sync_state as sync_state_mod
 from sync_merge import MergeResult
+from sync_workout_store import read_workout_sync_view
 
 if TYPE_CHECKING:
     from personal_develop_tracker import PersonalDevelopmentTracker
@@ -31,6 +34,65 @@ def _bundle_on_disk_bytes(bundle: dict[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
+def _snapshot_tracker(tracker: PersonalDevelopmentTracker) -> dict[str, Any]:
+    return {
+        "entries": copy.deepcopy(getattr(tracker, "entries", {})),
+        "todos": copy.deepcopy(getattr(tracker, "todos", {})),
+        "sync_state": copy.deepcopy(getattr(tracker, "sync_state", {})),
+        "sync_conflicts": copy.deepcopy(getattr(tracker, "sync_conflicts", {})),
+    }
+
+
+def _restore_tracker(tracker: PersonalDevelopmentTracker, snap: dict[str, Any]) -> None:
+    tracker.entries = snap["entries"]
+    tracker.todos = snap["todos"]
+    tracker.sync_state = snap["sync_state"]
+    tracker.sync_conflicts = snap["sync_conflicts"]
+
+
+def _state_unchanged(tracker: PersonalDevelopmentTracker, outcome: MergeResult) -> bool:
+    return (
+        sync_state_mod.normalize_sync_state(getattr(tracker, "sync_state", {}))
+        == sync_state_mod.normalize_sync_state(outcome.sync_state)
+        and sync_state_mod.normalize_sync_conflicts(getattr(tracker, "sync_conflicts", {}))
+        == sync_state_mod.normalize_sync_conflicts(outcome.sync_conflicts)
+    )
+
+
+def _workouts_unchanged(repo: Any, outcome: MergeResult) -> bool:
+    local_view = read_workout_sync_view(repo)
+    return (
+        local_view["workout_sessions"] == outcome.workout_sessions
+        and local_view["workout_sets"] == outcome.workout_sets
+        and local_view["exercises"] == outcome.exercises
+    )
+
+
+def _stage_journal_payload(
+    tracker: PersonalDevelopmentTracker,
+    staged_journal: str,
+    *,
+    journal_path: str,
+    encrypted: bool,
+    passphrase: str | None,
+) -> None:
+    from vault import PlaintextJournalDowngradeRefusedError, save_data_file
+
+    payload = tracker._payload()
+    paths.guard_journal_write_path(journal_path)
+    try:
+        save_data_file(
+            staged_journal,
+            payload,
+            encrypted=encrypted,
+            passphrase=passphrase if encrypted else None,
+        )
+    except PlaintextJournalDowngradeRefusedError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise OSError(str(exc)) from exc
+
+
 def atomic_apply_sync_merge(
     tracker: PersonalDevelopmentTracker,
     outcome: MergeResult,
@@ -38,17 +100,22 @@ def atomic_apply_sync_merge(
     *,
     repo: Any,
     confirm_record_drop: bool = False,
+    incoming_sync_bytes: bytes | None = None,
 ) -> MergeResult:
     """Pre-sync backup, then all-or-nothing staged fitness.db + journal replace."""
     import backup
     from fitness_ui import ensure_fitness_seeded
+    from sync_journal_intro import SyncJournalIntroductionError, guard_sync_keys_introduction_write
     from sync_workout_store import apply_merged_workout_view
-    from vault import PlaintextJournalDowngradeRefusedError, encrypt_payload, _existing_salt
+    from vault import PlaintextJournalDowngradeRefusedError
 
     if outcome.result != "merged":
         return outcome
-    if outcome.noop:
+
+    if outcome.noop and _state_unchanged(tracker, outcome):
         return outcome
+
+    prior = _snapshot_tracker(tracker)
 
     encrypted = bool(getattr(tracker, "settings", {}).get("encryption_enabled"))
     passphrase = getattr(tracker, "vault_passphrase", None)
@@ -62,7 +129,9 @@ def atomic_apply_sync_merge(
     journal_path = tracker.data_path
     fitness_path = repo.db_path
     creative_root = os.path.join(os.path.dirname(journal_path), "creative")
-    incoming_bytes = _bundle_on_disk_bytes(incoming_bundle)
+    incoming_bytes = incoming_sync_bytes if incoming_sync_bytes is not None else _bundle_on_disk_bytes(
+        incoming_bundle
+    )
     try:
         safety_backup.write_pre_sync_safety_backup(
             tracker=tracker,
@@ -84,10 +153,7 @@ def atomic_apply_sync_merge(
     tracker.sync_state = outcome.sync_state
     tracker.sync_conflicts = outcome.sync_conflicts
 
-    from data_payload_registry import build_known_top_level_payload
-    from sync_journal_intro import SyncJournalIntroductionError, guard_sync_keys_introduction_write
-
-    payload = build_known_top_level_payload(tracker)
+    payload = tracker._payload()
     try:
         guard_sync_keys_introduction_write(
             tracker,
@@ -96,12 +162,14 @@ def atomic_apply_sync_merge(
             app_data_dir=getattr(tracker, "app_data_dir", None),
         )
     except SyncJournalIntroductionError as exc:
+        _restore_tracker(tracker, prior)
         return MergeResult(
             result="refused",
             reason="sync_intro_refused",
             user_message=exc.user_message,
         )
 
+    workouts_unchanged = _workouts_unchanged(repo, outcome)
     ledger = backup._create_replace_aside_ledger()
     staged_journal = os.path.join(ledger.root, "staged-journal.json")
     staged_fitness = os.path.join(ledger.root, "staged-fitness.db")
@@ -112,45 +180,43 @@ def atomic_apply_sync_merge(
     }
 
     try:
-        paths.guard_journal_write_path(journal_path)
-        if encrypted:
-            if not passphrase:
-                raise PlaintextJournalDowngradeRefusedError("Passphrase required.")
-            salt = _existing_salt(journal_path)
-            to_write = encrypt_payload(payload, passphrase, salt=salt)
-        else:
-            to_write = payload
-        with open(staged_journal, "w", encoding="utf-8") as handle:
-            json.dump(to_write, handle, indent=2, ensure_ascii=False)
-            handle.flush()
-            os.fsync(handle.fileno())
+        _stage_journal_payload(
+            tracker,
+            staged_journal,
+            journal_path=journal_path,
+            encrypted=encrypted,
+            passphrase=passphrase if encrypted else None,
+        )
     except (PlaintextJournalDowngradeRefusedError, OSError, ValueError) as exc:
         ledger.rollback()
+        _restore_tracker(tracker, prior)
         msg = getattr(exc, "user_message", None) or "Sync could not be saved. Your data was not changed."
         return MergeResult(result="refused", reason="save_failed", user_message=msg)
 
     try:
-        if os.path.isfile(fitness_path):
-            shutil.copy2(fitness_path, staged_fitness)
-        else:
+        if not workouts_unchanged:
+            if os.path.isfile(fitness_path):
+                shutil.copy2(fitness_path, staged_fitness)
+            else:
+                from progression.db import FitnessRepository
+
+                FitnessRepository(db_path=staged_fitness).initialize()
             from progression.db import FitnessRepository
 
-            FitnessRepository(db_path=staged_fitness).initialize()
-        from progression.db import FitnessRepository
-
-        staged_repo = FitnessRepository(db_path=staged_fitness)
-        ensure_fitness_seeded(staged_repo, getattr(tracker, "settings", {}).get("fitness"))
-        seed_ids = {ex.id for ex in staged_repo.list_exercises()}
-        apply_merged_workout_view(staged_repo, merged_workout, progress_seed_exercise_ids=seed_ids)
-        del staged_repo
+            staged_repo = FitnessRepository(db_path=staged_fitness)
+            ensure_fitness_seeded(staged_repo, getattr(tracker, "settings", {}).get("fitness"))
+            seed_ids = {ex.id for ex in staged_repo.list_exercises()}
+            apply_merged_workout_view(staged_repo, merged_workout, progress_seed_exercise_ids=seed_ids)
+            del staged_repo
 
         _sync_install_hook("before-install")
-        backup._atomic_install_staged_file(  # noqa: SLF001
-            staged_fitness,
-            fitness_path,
-            ledger,
-            "live-replaced/fitness.db",
-        )
+        if not workouts_unchanged:
+            backup._atomic_install_staged_file(  # noqa: SLF001
+                staged_fitness,
+                fitness_path,
+                ledger,
+                "live-replaced/fitness.db",
+            )
         backup._atomic_install_staged_file(  # noqa: SLF001
             staged_journal,
             journal_path,
@@ -164,6 +230,7 @@ def atomic_apply_sync_merge(
         from progression.sessions import is_fitness_db_lock_error
 
         ledger.rollback()
+        _restore_tracker(tracker, prior)
         if is_fitness_db_lock_error(exc):
             return MergeResult(
                 result="refused",
@@ -172,12 +239,6 @@ def atomic_apply_sync_merge(
                     "Close Integral or other apps using your workout data and try sync again."
                 ),
             )
-        if str(exc).startswith("sync-install-hook:"):
-            return MergeResult(
-                result="refused",
-                reason="install_failed",
-                user_message="Sync could not finish. Your data was not changed.",
-            )
         return MergeResult(
             result="refused",
             reason="install_failed",
@@ -185,6 +246,7 @@ def atomic_apply_sync_merge(
         )
     except Exception:
         ledger.rollback()
+        _restore_tracker(tracker, prior)
         return MergeResult(
             result="refused",
             reason="install_failed",

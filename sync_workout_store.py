@@ -128,9 +128,50 @@ def _apply_merged_workout_in_conn(
     existing_sessions = {
         str(row["id"]) for row in conn.execute("SELECT id FROM workout_sessions").fetchall()
     }
+    referenced_sessions = {str(row.get("session_id") or "") for row in merged_sets.values()}
     for sid in existing_sessions - set(merged_sessions):
+        if sid in referenced_sessions:
+            continue
         conn.execute("DELETE FROM workout_sets WHERE session_id = ?", (sid,))
         conn.execute("DELETE FROM workout_sessions WHERE id = ?", (sid,))
+    existing_custom = {
+        str(row["id"])
+        for row in conn.execute(
+            """
+            SELECT id FROM exercises
+            WHERE deleted_at IS NULL AND lower(source_book) = 'custom'
+            """
+        ).fetchall()
+    }
+    for eid in existing_custom - set(merged_exercises):
+        conn.execute(
+            "UPDATE exercises SET deleted_at = datetime('now') WHERE id = ?",
+            (eid,),
+        )
+    for row in merged_exercises.values():
+        conn.execute(
+            """
+            INSERT INTO exercises (
+                id, name, source_book, family, mastery_criteria, metadata, deleted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                source_book = excluded.source_book,
+                family = excluded.family,
+                mastery_criteria = excluded.mastery_criteria,
+                metadata = excluded.metadata,
+                deleted_at = NULL
+            """,
+            (
+                row.get("id"),
+                row.get("name") or "",
+                row.get("source_book") or CUSTOM_SOURCE_BOOK,
+                row.get("family") or "",
+                json.dumps(row.get("mastery_criteria") or {}, sort_keys=True),
+                json.dumps(row.get("metadata") or {}, sort_keys=True),
+            ),
+        )
+        affected_exercises.add(str(row.get("id")))
     for row in merged_sessions.values():
         conn.execute(
             """
@@ -192,44 +233,6 @@ def _apply_merged_workout_in_conn(
         eid = str(row.get("exercise_id") or "")
         if eid:
             affected_exercises.add(eid)
-    existing_custom = {
-        str(row["id"])
-        for row in conn.execute(
-            """
-            SELECT id FROM exercises
-            WHERE deleted_at IS NULL AND lower(source_book) = 'custom'
-            """
-        ).fetchall()
-    }
-    for eid in existing_custom - set(merged_exercises):
-        conn.execute(
-            "UPDATE exercises SET deleted_at = datetime('now') WHERE id = ?",
-            (eid,),
-        )
-    for row in merged_exercises.values():
-        conn.execute(
-            """
-            INSERT INTO exercises (
-                id, name, source_book, family, mastery_criteria, metadata, deleted_at
-            ) VALUES (?, ?, ?, ?, ?, ?, NULL)
-            ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name,
-                source_book = excluded.source_book,
-                family = excluded.family,
-                mastery_criteria = excluded.mastery_criteria,
-                metadata = excluded.metadata,
-                deleted_at = NULL
-            """,
-            (
-                row.get("id"),
-                row.get("name") or "",
-                row.get("source_book") or CUSTOM_SOURCE_BOOK,
-                row.get("family") or "",
-                json.dumps(row.get("mastery_criteria") or {}, sort_keys=True),
-                json.dumps(row.get("metadata") or {}, sort_keys=True),
-            ),
-        )
-        affected_exercises.add(str(row.get("id")))
     for exercise_id in affected_exercises:
         repo._recompute_progress_bests_in_conn(conn, exercise_id)
     return affected_exercises
