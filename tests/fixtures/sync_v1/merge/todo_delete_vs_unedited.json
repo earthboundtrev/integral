@@ -43,7 +43,16 @@
     "todos": [],
     "workout_sessions": [],
     "workout_sets": [],
-    "exercises": []
+    "exercises": [
+      {
+        "id": "filler-ex",
+        "name": "Filler",
+        "source_book": "custom",
+        "family": "push",
+        "mastery_criteria": {},
+        "metadata": {}
+      }
+    ]
   },
   "expected": {
     "result": "merged",
