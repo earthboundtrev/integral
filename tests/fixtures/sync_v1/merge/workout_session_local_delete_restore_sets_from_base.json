@@ -1,0 +1,75 @@
+{
+  "case_id": "workout_session_local_delete_restore_sets_from_base",
+  "description": "Local removed session+sets; incoming edited session only (sets omitted as unchanged) \u2192 restore sets from base snapshots.",
+  "seed_exercise_ids": [
+    "cc1_push_01"
+  ],
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": []
+    },
+    "workout_sessions": [
+      {
+        "id": "sess-base-restore",
+        "date": "2026-07-10",
+        "notes": "Pull",
+        "duration_minutes": 20,
+        "body_weight_kg": 70,
+        "created_at": "2026-07-10T09:00:00Z"
+      }
+    ],
+    "workout_sets": [
+      {
+        "id": "set-base-restore",
+        "session_id": "sess-base-restore",
+        "exercise_id": "cc1_push_01",
+        "sets": 2,
+        "reps": 8,
+        "hold_seconds": null,
+        "weight_kg": null,
+        "form_quality": null,
+        "ordinal": 0,
+        "created_at": "2026-07-10T09:10:00Z"
+      }
+    ],
+    "exercises": []
+  },
+  "base_record_hashes": {
+    "session:sess-base-restore": "d94853bde13be33dd1389243c575827c20ebe67665351f5b460ee46f5c8906af",
+    "set:set-base-restore": "117509325c6da406fe866c78be5be282139ddf1f4c420a187912c174bddf1f73"
+  },
+  "local": {
+    "entries": {},
+    "todos": {
+      "items": []
+    },
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    "exported_at": "2026-07-11T12:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [
+      {
+        "id": "sess-base-restore",
+        "date": "2026-07-10",
+        "notes": "Pull \u2014 phone edit",
+        "duration_minutes": 20,
+        "body_weight_kg": 70,
+        "created_at": "2026-07-10T09:00:00Z"
+      }
+    ],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "sync_conflicts_new": 0
+  }
+}

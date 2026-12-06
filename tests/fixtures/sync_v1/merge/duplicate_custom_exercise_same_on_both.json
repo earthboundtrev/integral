@@ -1,0 +1,65 @@
+{
+  "case_id": "duplicate_custom_exercise_same_on_both",
+  "description": "Same custom exercise id and content on both sides → unchanged.",
+  "seed_exercise_ids": [],
+  "base": {
+    "entries": {},
+    "todos": { "items": [] },
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": [
+      {
+        "id": "custom-shared",
+        "name": "Sledge",
+        "source_book": "custom",
+        "family": "pull",
+        "mastery_criteria": {},
+        "metadata": {}
+      }
+    ]
+  },
+  "base_record_hashes": {
+    "exercise:custom-shared": "df7081b40ca7adeee855751dde743a2a321054275d277961661f183fc986528d"
+  },
+  "local": {
+    "entries": {},
+    "todos": { "items": [] },
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": [
+      {
+        "id": "custom-shared",
+        "name": "Sledge",
+        "source_book": "custom",
+        "family": "pull",
+        "mastery_criteria": {},
+        "metadata": {}
+      }
+    ]
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "12121212-1212-1212-1212-121212121212",
+    "exported_at": "2026-06-19T10:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": [
+      {
+        "id": "custom-shared",
+        "name": "Sledge",
+        "source_book": "custom",
+        "family": "pull",
+        "mastery_criteria": {},
+        "metadata": {}
+      }
+    ]
+  },
+  "expected": {
+    "result": "merged",
+    "noop": true,
+    "sync_conflicts_new": 0
+  }
+}

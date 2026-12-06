@@ -75,3 +75,50 @@ def test_write_failure_leaves_no_partial_file(temp_app, monkeypatch):
             creative_root=os.path.join(temp_app["app_dir"], "creative"),
         )
     assert safety_backup._safety_backup_filenames() == before
+
+
+def test_pre_sync_writes_valid_local_copy_and_incoming_bytes(temp_app):
+    profiles.set_active_profile("default")
+    storage.save(storage.empty_data())
+    tracker = MagicMock()
+    tracker.data_path = os.path.join(profiles.get_profile_dir(), "data.json")
+    creative_root = os.path.join(temp_app["app_dir"], "creative")
+    os.makedirs(creative_root, exist_ok=True)
+    incoming_bytes = b'{"bundle_kind":"integral_sync_v1","bundle_format_version":1}'
+    folder = safety_backup.write_pre_sync_safety_backup(
+        tracker=tracker,
+        vault_on=False,
+        passphrase=None,
+        creative_root=creative_root,
+        incoming_sync_bytes=incoming_bytes,
+        app_data_dir=temp_app["app_dir"],
+    )
+    local_copy = os.path.join(folder, "local-copy.zip")
+    assert os.path.isfile(local_copy)
+    backup.validate_backup(local_copy)
+    incoming_path = os.path.join(folder, safety_backup.PRE_SYNC_INCOMING_BASENAME)
+    with open(incoming_path, "rb") as handle:
+        assert handle.read() == incoming_bytes
+
+
+def test_pre_sync_prune_does_not_touch_before_restore(temp_app):
+    directory = safety_backup.safety_backups_dir()
+    restore_zip = os.path.join(directory, "before-restore-keepme.zip")
+    with open(restore_zip, "wb") as handle:
+        handle.write(b"zip")
+    folders = []
+    for index in range(safety_backup.PRE_SYNC_BACKUP_MAX_KEPT + 2):
+        folder = os.path.join(directory, f"{safety_backup.PRE_SYNC_BACKUP_DIR_PREFIX}test{index}")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "local-copy.zip"), "wb") as handle:
+            handle.write(b"z")
+        os.utime(folder, (index + 1, index + 1))
+        folders.append(folder)
+    safety_backup.prune_pre_sync_backups()
+    assert os.path.isfile(restore_zip)
+    remaining = [
+        name
+        for name in os.listdir(directory)
+        if name.startswith(safety_backup.PRE_SYNC_BACKUP_DIR_PREFIX)
+    ]
+    assert len(remaining) == safety_backup.PRE_SYNC_BACKUP_MAX_KEPT

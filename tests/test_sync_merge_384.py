@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -55,6 +56,12 @@ def test_merge_vector(case: dict):
     assert outcome.sync_conflicts_new == expected.get("sync_conflicts_new", 0)
     if expected.get("noop"):
         assert outcome.noop is True
+    if "workout_sessions" in expected:
+        assert outcome.workout_sessions == expected["workout_sessions"]
+    if "workout_sets" in expected:
+        assert outcome.workout_sets == expected["workout_sets"]
+    if "exercises" in expected:
+        assert outcome.exercises == expected["exercises"]
     conflict_meta = expected.get("conflict")
     if conflict_meta:
         items = outcome.sync_conflicts.get("items") or []
@@ -170,25 +177,47 @@ def test_record_drop_refused_without_confirmation():
         case["base_record_hashes"],
         record_snapshots=sync_state.build_record_snapshots_from_journal(case["base"]),
     )
-    saved = {"called": False}
-
     tracker = SimpleNamespace(
         entries=case["local"].get("entries", {}),
         todos=case["local"].get("todos", {}),
         sync_state=sync_st,
         sync_conflicts=sync_state.empty_sync_conflicts(),
-        settings={"encryption_enabled": False},
+        settings={"encryption_enabled": False, "fitness": {}},
         vault_passphrase=None,
         _journal_load_complete=True,
         _payload=lambda: {},
         cancel_pending_save=lambda: None,
-        save_data=lambda **kwargs: saved.__setitem__("called", True),
         wait_for_save_idle=lambda **kwargs: True,
     )
-    applied = sync_merge.apply_bundle_merge_to_tracker(tracker, case["incoming_bundle"])
+    mock_repo = SimpleNamespace(
+        initialize=lambda: None,
+        list_exercises=lambda: [],
+        list_workout_sessions=lambda limit=0: [],
+        list_workout_sets=lambda _sid: [],
+    )
+    drop_outcome = sync_merge.MergeResult(
+        result="merged",
+        entries={},
+        todos={"items": []},
+        workout_sessions={},
+        workout_sets={},
+        exercises={},
+        sync_conflicts=sync_state.empty_sync_conflicts(),
+        sync_state=sync_st,
+        noop=False,
+    )
+    with patch("sync_workout_store.catalog_seed_exercise_ids", return_value=set()), patch(
+        "sync_merge.merge_sync_bundle",
+        return_value=drop_outcome,
+    ), patch("sync_atomic_apply.atomic_apply_sync_merge") as atomic_apply:
+        applied = sync_merge.apply_bundle_merge_to_tracker(
+            tracker,
+            case["incoming_bundle"],
+            repo=mock_repo,
+        )
+        atomic_apply.assert_not_called()
     assert applied.result == "refused"
     assert applied.reason == "record_count_drop"
-    assert saved["called"] is False
 
 
 def test_pytest_journal_canary_after_merge_suite():

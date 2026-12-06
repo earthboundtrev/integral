@@ -69,6 +69,19 @@ def hash_day_entry(date: str, category: str, entry: dict[str, Any] | None) -> st
     return content_hash(canonical_day_entry(date, category, entry))
 
 
+def _normalize_sync_number(value: Any) -> Any:
+    """Coerce SQLite floats so ints hash the same as JSON whole numbers."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if value.is_integer():
+            return int(value)
+        return value
+    return value
+
+
 def canonical_todo(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "category": str(item.get("category") or ""),
@@ -98,8 +111,8 @@ def canonical_workout_session(session: dict[str, Any]) -> dict[str, Any]:
         "id": str(session.get("id") or ""),
         "date": str(session.get("date") or ""),
         "notes": str(session.get("notes") or ""),
-        "duration_minutes": session.get("duration_minutes"),
-        "body_weight_kg": session.get("body_weight_kg"),
+        "duration_minutes": _normalize_sync_number(session.get("duration_minutes")),
+        "body_weight_kg": _normalize_sync_number(session.get("body_weight_kg")),
         "created_at": session.get("created_at"),
     }
 
@@ -113,12 +126,12 @@ def canonical_workout_set(workout_set: dict[str, Any]) -> dict[str, Any]:
         "id": str(workout_set.get("id") or ""),
         "session_id": str(workout_set.get("session_id") or ""),
         "exercise_id": str(workout_set.get("exercise_id") or ""),
-        "sets": workout_set.get("sets"),
-        "reps": workout_set.get("reps"),
-        "hold_seconds": workout_set.get("hold_seconds"),
-        "weight_kg": workout_set.get("weight_kg"),
-        "form_quality": workout_set.get("form_quality"),
-        "ordinal": workout_set.get("ordinal"),
+        "sets": _normalize_sync_number(workout_set.get("sets")),
+        "reps": _normalize_sync_number(workout_set.get("reps")),
+        "hold_seconds": _normalize_sync_number(workout_set.get("hold_seconds")),
+        "weight_kg": _normalize_sync_number(workout_set.get("weight_kg")),
+        "form_quality": _normalize_sync_number(workout_set.get("form_quality")),
+        "ordinal": _normalize_sync_number(workout_set.get("ordinal")),
         "created_at": workout_set.get("created_at"),
     }
 
@@ -145,8 +158,9 @@ def hash_exercise(exercise: dict[str, Any]) -> str:
 
 
 def hashes_for_base_state(base: dict[str, Any]) -> dict[str, str]:
-    """Build record_key → content_hash for entries/todos present in a base snapshot."""
+    """Build record_key → content_hash for merge base snapshots (journal + workouts)."""
     import todos as todos_mod
+    from sync_workout_store import is_custom_sync_exercise, sync_view_session_maps
 
     out: dict[str, str] = {}
     entries = base.get("entries") if isinstance(base.get("entries"), dict) else {}
@@ -165,4 +179,13 @@ def hashes_for_base_state(base: dict[str, Any]) -> dict[str, str]:
             continue
         key = record_key_todo(todo_id)
         out[key] = hash_todo_item(item)
+    sessions, sets, exercises = sync_view_session_maps(base)
+    for sid, row in sessions.items():
+        out[record_key_session(sid)] = hash_workout_session(row)
+    for sid, row in sets.items():
+        out[record_key_set(sid)] = hash_workout_set(row)
+    for eid, row in exercises.items():
+        if not is_custom_sync_exercise(row):
+            continue
+        out[record_key_exercise(eid)] = hash_exercise(row)
     return out

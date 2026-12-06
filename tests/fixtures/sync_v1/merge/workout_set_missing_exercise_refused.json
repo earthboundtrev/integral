@@ -1,0 +1,57 @@
+{
+  "case_id": "workout_set_missing_exercise_refused",
+  "description": "Set references exercise id not in bundle and not a seed id on device.",
+  "seed_exercise_ids": ["cc1_push_01"],
+  "base": {
+    "entries": {},
+    "todos": { "items": [] },
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "base_record_hashes": {},
+  "local": {
+    "entries": {},
+    "todos": { "items": [] },
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    "exported_at": "2026-06-18T08:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [
+      {
+        "id": "sess-orphan",
+        "date": "2026-06-18",
+        "notes": "",
+        "duration_minutes": null,
+        "body_weight_kg": null,
+        "created_at": "2026-06-18T08:00:00Z"
+      }
+    ],
+    "workout_sets": [
+      {
+        "id": "set-orphan",
+        "session_id": "sess-orphan",
+        "exercise_id": "missing-custom-999",
+        "sets": 1,
+        "reps": 5,
+        "hold_seconds": null,
+        "weight_kg": null,
+        "form_quality": null,
+        "ordinal": 0,
+        "created_at": "2026-06-18T08:01:00Z"
+      }
+    ],
+    "exercises": []
+  },
+  "expected": {
+    "result": "refused",
+    "reason": "missing_exercise_reference"
+  }
+}

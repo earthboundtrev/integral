@@ -1,0 +1,88 @@
+{
+  "case_id": "workout_session_local_delete_incoming_edit_keeps_sets",
+  "description": "Local deleted session (and omitted sets); incoming edited session only \u2192 restore session and keep base-matching sets.",
+  "seed_exercise_ids": [
+    "cc1_push_01"
+  ],
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": []
+    },
+    "workout_sessions": [
+      {
+        "id": "sess-asym",
+        "date": "2026-07-01",
+        "notes": "Push",
+        "duration_minutes": 25,
+        "body_weight_kg": 75,
+        "created_at": "2026-07-01T10:00:00Z"
+      }
+    ],
+    "workout_sets": [
+      {
+        "id": "set-asym",
+        "session_id": "sess-asym",
+        "exercise_id": "cc1_push_01",
+        "sets": 3,
+        "reps": 5,
+        "hold_seconds": null,
+        "weight_kg": null,
+        "form_quality": null,
+        "ordinal": 0,
+        "created_at": "2026-07-01T10:05:00Z"
+      }
+    ],
+    "exercises": []
+  },
+  "base_record_hashes": {
+    "session:sess-asym": "b5a643e4d22effcba6f23c8d12e21fb14e878216c36702e1310f2f9484421251",
+    "set:set-asym": "9e1d18d283854eb6ebd4066e0b8d57454ef8e8b67b7c92756113c21f22d3ed46"
+  },
+  "local": {
+    "entries": {},
+    "todos": {
+      "items": []
+    },
+    "workout_sessions": [],
+    "workout_sets": [
+      {
+        "id": "set-asym",
+        "session_id": "sess-asym",
+        "exercise_id": "cc1_push_01",
+        "sets": 3,
+        "reps": 5,
+        "hold_seconds": null,
+        "weight_kg": null,
+        "form_quality": null,
+        "ordinal": 0,
+        "created_at": "2026-07-01T10:05:00Z"
+      }
+    ],
+    "exercises": []
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+    "exported_at": "2026-07-02T12:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [
+      {
+        "id": "sess-asym",
+        "date": "2026-07-01",
+        "notes": "Push \u2014 edited on phone",
+        "duration_minutes": 25,
+        "body_weight_kg": 75,
+        "created_at": "2026-07-01T10:00:00Z"
+      }
+    ],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "sync_conflicts_new": 0
+  }
+}
