@@ -1072,11 +1072,6 @@ def apply_bundle_merge_to_tracker(
     from fitness_ui import get_profile_repo
     from sync_workout_store import catalog_seed_exercise_ids, read_workout_sync_view
 
-    if hasattr(tracker, "cancel_pending_save"):
-        tracker.cancel_pending_save()
-    if hasattr(tracker, "wait_for_save_idle"):
-        tracker.wait_for_save_idle()
-
     from sync_workout_store import is_custom_sync_exercise
 
     fitness_repo = repo or get_profile_repo(getattr(tracker, "settings", {}).get("fitness"))
@@ -1121,6 +1116,11 @@ def apply_bundle_merge_to_tracker(
             reason="record_count_drop",
             user_message="Sync would remove records. Confirm before continuing.",
         )
+
+    if hasattr(tracker, "cancel_pending_save"):
+        tracker.cancel_pending_save()
+    if hasattr(tracker, "wait_for_save_idle"):
+        tracker.wait_for_save_idle()
 
     from sync_atomic_apply import atomic_apply_sync_merge
 
