@@ -91,6 +91,32 @@ def _apply_outcome_to_tracker(tracker: PersonalDevelopmentTracker, outcome: Merg
     tracker.sync_conflicts = outcome.sync_conflicts
 
 
+def _refresh_tracker_after_workout_apply(
+    tracker: PersonalDevelopmentTracker,
+    outcome: MergeResult,
+) -> None:
+    invalidate_counts = getattr(tracker, "_invalidate_session_counts", None)
+    if callable(invalidate_counts):
+        invalidate_counts()
+    invalidate_caches = getattr(tracker, "_invalidate_caches", None)
+    if callable(invalidate_caches):
+        invalidate_caches()
+    if hasattr(tracker, "_fitness_state_dirty"):
+        tracker._fitness_state_dirty = True
+    try:
+        from progression.sessions import bridge_fitness_to_daily_entries
+
+        dates = {
+            str(session.get("date") or "")
+            for session in outcome.workout_sessions.values()
+            if session.get("date")
+        }
+        for date in sorted(dates):
+            bridge_fitness_to_daily_entries(tracker.entries, date)
+    except Exception:
+        pass
+
+
 def _stage_journal_payload(
     tracker: PersonalDevelopmentTracker,
     staged_journal: str,
@@ -259,6 +285,7 @@ def atomic_apply_sync_merge(
         except Exception:
             if ledger.is_finished():
                 _apply_outcome_to_tracker(tracker, outcome)
+                _refresh_tracker_after_workout_apply(tracker, outcome)
                 return outcome
             ledger.rollback()
             return MergeResult(
@@ -267,6 +294,7 @@ def atomic_apply_sync_merge(
                 user_message="Sync could not finish. Your data was not changed.",
             )
         _apply_outcome_to_tracker(tracker, outcome)
+        _refresh_tracker_after_workout_apply(tracker, outcome)
         return outcome
     except OSError as exc:
         from progression.sessions import is_fitness_db_lock_error

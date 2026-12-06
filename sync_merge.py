@@ -653,7 +653,7 @@ def _drop_sets_with_missing_parent_session(
     for set_id in sorted(list(merged_sets)):
         row = merged_sets[set_id]
         sid = str(row.get("session_id") or "")
-        if not sid or sid in session_ids:
+        if sid and sid in session_ids:
             continue
         record_key = sync_hash.set_record_key(set_id)
         local_item = local_sets.get(set_id) or row
@@ -1121,7 +1121,12 @@ def apply_bundle_merge_to_tracker(
     if hasattr(tracker, "cancel_pending_save"):
         tracker.cancel_pending_save()
     if hasattr(tracker, "wait_for_save_idle"):
-        tracker.wait_for_save_idle()
+        if not tracker.wait_for_save_idle():
+            return MergeResult(
+                result="refused",
+                reason="save_in_progress",
+                user_message="A save is still in progress. Try sync again in a moment.",
+            )
 
     from sync_atomic_apply import atomic_apply_sync_merge
 
