@@ -831,6 +831,7 @@ def merge_sync_bundle(
         canon_fn: Any,
         *,
         parent_session_map: dict[str, dict[str, Any]] | None = None,
+        incoming_parent_map: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         all_ids: set[str] = set(local_map) | set(incoming_map) | {
             k.split(":", 1)[1]
