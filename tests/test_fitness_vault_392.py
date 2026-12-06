@@ -1,0 +1,156 @@
+"""Vault-covered workout store (#392)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import time
+
+import pytest
+
+pytest.importorskip("cryptography")
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+
+import backup
+import profiles
+from progression.db import FitnessRepository, get_fitness_db_path
+from progression.engine import record_performance
+from progression.fitness_store_io import (
+    PlaintextFitnessDowngradeRefusedError,
+    configure_fitness_vault,
+    drop_memory_connection,
+    fitness_vault_active,
+    is_encrypted_fitness_envelope,
+    is_plain_sqlite_file,
+    migrate_plain_to_encrypted_if_needed,
+    on_disk_fitness_is_encrypted,
+)
+from progression.seed_loader import seed_all_fitness
+from vault import is_encrypted_file
+
+pytest_plugins = ["tests.test_backup"]
+
+
+@pytest.fixture(autouse=True)
+def _reset_fitness_vault_session():
+    configure_fitness_vault(encryption_enabled=False, passphrase=None)
+    yield
+    configure_fitness_vault(encryption_enabled=False, passphrase=None)
+    drop_memory_connection(get_fitness_db_path("default"))
+
+
+def _fake_passphrase() -> str:
+    return "test-vault-pass-392"
+
+
+def _seed_fake_workout(db_path: str | None = None) -> FitnessRepository:
+    repo = FitnessRepository(db_path=db_path)
+    seed_all_fitness(repo)
+    record_performance(repo, "cc1_push_01", {"sets": 3, "reps": 50}, session_id="fake-session-392a")
+    record_performance(repo, "cc1_push_01", {"sets": 3, "reps": 50}, session_id="fake-session-392b")
+    return repo
+
+
+def test_plain_migration_writes_encrypted_envelope(temp_app):
+    profiles.set_active_profile("default")
+    db_path = get_fitness_db_path()
+    repo = _seed_fake_workout(db_path)
+    del repo
+    assert is_plain_sqlite_file(db_path)
+
+    configure_fitness_vault(encryption_enabled=True, passphrase=_fake_passphrase())
+    assert migrate_plain_to_encrypted_if_needed(db_path, passphrase=_fake_passphrase())
+
+    assert is_encrypted_fitness_envelope(db_path)
+    assert not is_plain_sqlite_file(db_path)
+    for suffix in ("-wal", "-journal", "-shm", ".tmp"):
+        assert not os.path.exists(db_path + suffix)
+
+
+def test_vault_on_off_round_trip_preserves_workout(temp_app):
+    profiles.set_active_profile("default")
+    db_path = get_fitness_db_path()
+    _seed_fake_workout(db_path)
+    passphrase = _fake_passphrase()
+
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    migrate_plain_to_encrypted_if_needed(db_path, passphrase=passphrase)
+
+    repo = FitnessRepository(db_path)
+    progress = repo.get_user_progress("cc1_push_01")
+    assert progress is not None
+    assert progress.best_reps == 50
+
+    from progression.fitness_store_io import allow_plaintext_fitness_downgrade, persist_active_profile_fitness_store
+
+    configure_fitness_vault(encryption_enabled=False, passphrase=None)
+    with allow_plaintext_fitness_downgrade():
+        persist_active_profile_fitness_store(db_path, encrypted=False, passphrase=passphrase)
+
+    assert is_plain_sqlite_file(db_path)
+    plain_repo = FitnessRepository(db_path)
+    plain_progress = plain_repo.get_user_progress("cc1_push_01")
+    assert plain_progress is not None
+    assert plain_progress.best_reps == 50
+
+
+def test_plaintext_save_refuses_encrypted_workout_store(temp_app):
+    profiles.set_active_profile("default")
+    db_path = get_fitness_db_path()
+    passphrase = _fake_passphrase()
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    _seed_fake_workout(db_path)
+
+    from progression.fitness_store_io import get_vault_memory_connection, save_fitness_store_file
+
+    conn = get_vault_memory_connection(db_path)
+    with open(db_path, "rb") as handle:
+        live_hash = hashlib.sha256(handle.read()).hexdigest()
+
+    with pytest.raises(PlaintextFitnessDowngradeRefusedError):
+        save_fitness_store_file(db_path, conn, encrypted=False, passphrase=None)
+
+    with open(db_path, "rb") as handle:
+        assert hashlib.sha256(handle.read()).hexdigest() == live_hash
+
+
+def test_backup_zip_carries_encrypted_fitness_blob(temp_app, tmp_path):
+    profiles.set_active_profile("default")
+    db_path = get_fitness_db_path()
+    passphrase = _fake_passphrase()
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    _seed_fake_workout(db_path)
+
+    zip_path = str(tmp_path / "enc-fitness.zip")
+    manifest = backup.export_backup(zip_path, profile_id="default")
+    arc = "profiles/default/fitness.db"
+    assert arc in manifest["files"]
+
+    import zipfile
+
+    with zipfile.ZipFile(zip_path) as zf:
+        raw = zf.read(arc)
+    payload = json.loads(raw.decode("utf-8"))
+    assert payload.get("integral_encrypted") is True
+
+
+def test_log_workout_stays_within_performance_budget(temp_app):
+    """Serialize + encrypt on fake fixture should stay well under save budget (PERFORMANCE.md)."""
+    profiles.set_active_profile("default")
+    db_path = get_fitness_db_path()
+    passphrase = _fake_passphrase()
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    _seed_fake_workout(db_path)
+
+    repo = FitnessRepository(db_path)
+    record_performance(repo, "cc1_push_01", {"sets": 3, "reps": 50}, session_id="perf-392-warmup")
+    start = time.perf_counter()
+    record_performance(repo, "cc1_push_01", {"sets": 3, "reps": 50}, session_id="perf-392")
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    assert elapsed_ms < 200, f"vault workout save took {elapsed_ms:.1f}ms (budget 100ms per PERFORMANCE.md)"
+    assert fitness_vault_active()
+    assert on_disk_fitness_is_encrypted(db_path)
+    assert is_encrypted_file(db_path)

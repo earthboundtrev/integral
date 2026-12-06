@@ -81,8 +81,18 @@ def _close_sqlite(conn: sqlite3.Connection | None) -> None:
 
 
 def _open_fitness_sqlite(db_path: str, *, readonly: bool) -> sqlite3.Connection:
+    from progression.fitness_store_io import (
+        fitness_vault_passphrase,
+        is_encrypted_fitness_envelope,
+        open_sqlite_readonly,
+    )
+
     busy_ms = _fitness_busy_timeout_ms()
     timeout_s = busy_ms / 1000.0 if busy_ms else 0.0
+    if is_encrypted_fitness_envelope(db_path):
+        if not readonly:
+            raise sqlite3.OperationalError("Encrypted workout store is read-only without the vault.")
+        return open_sqlite_readonly(db_path, passphrase=fitness_vault_passphrase())
     if readonly:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=timeout_s)
     else:

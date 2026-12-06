@@ -372,16 +372,9 @@ def _artifact_has_pending_rollback(container_dir: str, basename: str) -> bool:
 
 
 def _live_fitness_db_complete(fitness_path: str) -> bool | None:
-    if not os.path.isfile(fitness_path):
-        return None
-    try:
-        with open(fitness_path, "rb") as handle:
-            header = handle.read(len(_SQLITE_HEADER))
-        if header == _SQLITE_HEADER:
-            return True
-        return None
-    except OSError:
-        return None
+    from progression.fitness_store_io import fitness_store_complete, fitness_vault_passphrase
+
+    return fitness_store_complete(fitness_path, passphrase=fitness_vault_passphrase())
 
 
 def _restore_fitness_snap_is_usable(snap_path: str) -> bool:

@@ -370,7 +370,7 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 messagebox.showerror("Failed", str(save_err))
                 return
             window.destroy()
-            messagebox.showinfo("Enabled", "Journal encryption is now enabled.")
+            messagebox.showinfo("Enabled", "Vault encryption is now enabled for your journal and workout store.")
         except Exception as exc:  # noqa: BLE001
             tracker.settings["encryption_enabled"] = prev_enabled
             tracker.vault_passphrase = prev_passphrase
@@ -386,15 +386,15 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             tracker.vault_passphrase = passphrase
         try:
             tracker.settings["encryption_enabled"] = False
-            tracker.vault_passphrase = None
             save_err = _save_security_settings(allow_plaintext_downgrade=True)
             if save_err is not None:
                 tracker.settings["encryption_enabled"] = prev_enabled
                 tracker.vault_passphrase = prev_passphrase
                 messagebox.showerror("Failed", str(save_err))
                 return
+            tracker.vault_passphrase = None
             window.destroy()
-            messagebox.showinfo("Disabled", "Journal saved as plain JSON.")
+            messagebox.showinfo("Disabled", "Vault is off. Journal and workout store saved without encryption.")
         except Exception as exc:  # noqa: BLE001
             tracker.settings["encryption_enabled"] = prev_enabled
             tracker.vault_passphrase = prev_passphrase

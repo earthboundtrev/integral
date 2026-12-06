@@ -103,6 +103,12 @@ from data_payload_registry import (
     hydrate_registered_from_migrated,
     merge_extra_top_level_into_payload,
 )
+from progression.fitness_store_io import (
+    FitnessStoreLockError,
+    FitnessStorePassphraseError,
+    PlaintextFitnessDowngradeRefusedError,
+    configure_fitness_vault,
+)
 from vault import (
     PlaintextJournalDowngradeRefusedError,
     VaultPassphraseError,
@@ -831,6 +837,20 @@ class PersonalDevelopmentTracker:
             self.save_data(categories=merged)
         return merged, changed
 
+    def _prepare_fitness_store_after_journal_load(self) -> None:
+        """Open or migrate the profile workout store when the vault covers it (#392)."""
+        from progression.db import FitnessRepository, get_fitness_db_path
+        from progression.fitness_store_io import fitness_vault_active
+
+        if not fitness_vault_active():
+            return
+        if not self.vault_passphrase:
+            return
+        try:
+            FitnessRepository(db_path=get_fitness_db_path()).initialize()
+        except (FitnessStorePassphraseError, FitnessStoreLockError) as exc:
+            messagebox.showerror("Workout store", str(exc))
+
     def load_data(self) -> None:
         ensure_data_file()
         journal_path = paths.data_file()
@@ -975,6 +995,11 @@ class PersonalDevelopmentTracker:
                 )
                 dirty = True
             drop_mismatched_journal_backups_after_journal_open()
+            configure_fitness_vault(
+                encryption_enabled=bool(self.settings.get("encryption_enabled")),
+                passphrase=self.vault_passphrase,
+            )
+            self._prepare_fitness_store_after_journal_load()
             self._journal_load_complete = True
             if both_corrupt_start_empty:
                 self.save_data(flush=True, allow_plaintext_downgrade=True)
@@ -1147,7 +1172,7 @@ class PersonalDevelopmentTracker:
         self._invoke_save_callbacks(callbacks, ok, error)
 
     def _show_save_error_banner(self, error: BaseException | None) -> None:
-        if isinstance(error, PlaintextJournalDowngradeRefusedError):
+        if isinstance(error, (PlaintextJournalDowngradeRefusedError, PlaintextFitnessDowngradeRefusedError)):
             logging.error("Save failed: journal write was refused")
             detail = str(error)
             file_label = None
@@ -1212,6 +1237,7 @@ class PersonalDevelopmentTracker:
         if allow_downgrade:
             encrypted = False
             passphrase = None
+        configure_fitness_vault(encryption_enabled=encrypted, passphrase=passphrase)
         path = paths.data_file()
         self.data_path = path
 
@@ -1233,6 +1259,24 @@ class PersonalDevelopmentTracker:
                     app_data_dir=app_data_dir,
                 )
                 save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
+                from progression.db import get_fitness_db_path
+                from progression.fitness_store_io import (
+                    allow_plaintext_fitness_downgrade,
+                    persist_active_profile_fitness_store,
+                )
+
+                fitness_ctx = (
+                    allow_plaintext_fitness_downgrade()
+                    if allow_downgrade
+                    else contextlib.nullcontext()
+                )
+                with fitness_ctx:
+                    fitness_passphrase = self.vault_passphrase or passphrase
+                    persist_active_profile_fitness_store(
+                        get_fitness_db_path(),
+                        encrypted=encrypted,
+                        passphrase=fitness_passphrase,
+                    )
 
         def on_done(ok: bool, error: BaseException | None) -> None:
             try:

@@ -253,7 +253,19 @@ def atomic_apply_sync_merge(
     try:
         if not workouts_unchanged:
             if os.path.isfile(fitness_path):
-                shutil.copy2(fitness_path, staged_fitness)
+                from progression.fitness_store_io import (
+                    export_plain_sqlite_copy,
+                    is_encrypted_fitness_envelope,
+                )
+
+                if is_encrypted_fitness_envelope(fitness_path):
+                    export_plain_sqlite_copy(
+                        fitness_path,
+                        staged_fitness,
+                        passphrase=passphrase if encrypted else None,
+                    )
+                else:
+                    shutil.copy2(fitness_path, staged_fitness)
             else:
                 from progression.db import FitnessRepository
 
@@ -279,6 +291,14 @@ def atomic_apply_sync_merge(
                 "live-replaced/fitness.db",
             )
             profiles._remove_writable_fitness_sidecars(fitness_path)  # noqa: SLF001
+            if encrypted and passphrase:
+                from progression import fitness_store_io
+
+                fitness_store_io.drop_memory_connection(fitness_path)
+                fitness_store_io.replace_plain_file_with_encrypted_envelope(
+                    fitness_path,
+                    passphrase=passphrase,
+                )
         backup._atomic_install_staged_file(  # noqa: SLF001
             staged_journal,
             journal_path,

@@ -8,12 +8,11 @@ from vault import BACKUP_PLAINTEXT_EXPORT_WARNING, backup_dialog_intro, vault_en
 
 
 class EncryptionDisclosureCopy391Tests(unittest.TestCase):
-    def test_vault_on_disclosure_names_journal_and_gaps(self) -> None:
+    def test_vault_on_disclosure_names_journal_and_workout_store(self) -> None:
         text = vault_encryption_disclosure(vault_on=True)
         self.assertIn("journal", text.lower())
         self.assertIn("encrypted", text.lower())
-        self.assertIn("workout", text.lower())
-        self.assertIn("body", text.lower())
+        self.assertIn("workout store", text.lower())
         self.assertIn("plain zip", text.lower())
 
     def test_vault_off_disclosure_does_not_claim_encryption(self) -> None:
@@ -26,8 +25,8 @@ class EncryptionDisclosureCopy391Tests(unittest.TestCase):
 
     def test_backup_dialog_intro_vault_on(self) -> None:
         text = backup_dialog_intro(vault_on=True)
-        self.assertIn("journal file is encrypted", text)
-        self.assertIn("workout", text.lower())
+        self.assertIn("journal and workout store", text.lower())
+        self.assertIn("encrypted", text.lower())
         self.assertIn("plain zip", text.lower())
 
     def test_backup_dialog_intro_vault_off(self) -> None:

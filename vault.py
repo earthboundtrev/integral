@@ -80,8 +80,8 @@ def vault_encryption_disclosure(*, vault_on: bool) -> str:
     """User-facing summary of what the vault encrypts (#391)."""
     if vault_on:
         return (
-            "ON — your journal file is encrypted. "
-            "Workout and body data in the workout store, and a plain zip backup, are not."
+            "ON — your journal and workout store are encrypted on this computer. "
+            "A plain zip backup is not encrypted; use Encrypt with passphrase for backups."
         )
     return (
         "OFF — nothing is encrypted at rest on this computer, "
@@ -99,8 +99,7 @@ def backup_dialog_intro(*, vault_on: bool) -> str:
     """Opening copy for Backup & Restore (#391)."""
     if vault_on:
         scope = (
-            "With the vault on, only your journal file is encrypted on this computer. "
-            "Workout and body data in the workout store are not. "
+            "With the vault on, your journal and workout store are encrypted on this computer. "
             "A plain zip backup is not encrypted; choose Encrypt with passphrase for an "
             "encrypted backup file."
         )
