@@ -320,11 +320,28 @@ def _merge_day_entry_record(
         return copy.deepcopy(local_entry), None
 
     base_notes = (base_canon or {}).get("notes", "") if base_canon else ""
+    base_note_lines = _split_notes(str(base_notes))
+    local_note_lines = _split_notes(str(local_entry.get("notes") or ""))
+    incoming_note_lines = _split_notes(str(incoming_entry.get("notes") or ""))
+    append_only = (
+        len(base_note_lines) > 0
+        and len(local_note_lines) >= len(base_note_lines)
+        and len(incoming_note_lines) >= len(base_note_lines)
+        and local_note_lines[: len(base_note_lines)] == base_note_lines
+        and incoming_note_lines[: len(base_note_lines)] == base_note_lines
+    )
     merged_notes, notes_conflict = merge_notes_three_way(
         str(base_notes),
         str(local_entry.get("notes") or ""),
         str(incoming_entry.get("notes") or ""),
     )
+    if (
+        base_hash
+        and not append_only
+        and local_note_lines != base_note_lines
+        and incoming_note_lines != base_note_lines
+    ):
+        notes_conflict = True
     structure_conflict = _rating_or_structure_disagreement(local_entry, incoming_entry)
     if notes_conflict or structure_conflict or (not base_hash and local_hash != incoming_hash):
         conflict_item = _make_day_conflict_item(
@@ -650,17 +667,30 @@ def apply_bundle_merge_to_tracker(
     from sync_journal_intro import SyncJournalIntroductionError, guard_sync_keys_introduction_write
     from vault import PlaintextJournalDowngradeRefusedError
 
-    path = paths.data_file()
+    save_outcome = {"ok": False, "error": None}
+
+    def _on_save_complete(ok: bool, error: BaseException | None) -> None:
+        save_outcome["ok"] = ok
+        save_outcome["error"] = error
+
     try:
-        payload = tracker._payload()
-        guard_sync_keys_introduction_write(tracker, path, payload)
-        tracker.save_data(flush=True, allow_plaintext_downgrade=False)
-        tracker.wait_for_save_idle()
+        tracker.save_data(
+            flush=True,
+            allow_plaintext_downgrade=False,
+            on_complete=_on_save_complete,
+        )
     except (SyncJournalIntroductionError, PlaintextJournalDowngradeRefusedError, OSError) as exc:
+        save_outcome["ok"] = False
+        save_outcome["error"] = exc
+
+    if not save_outcome["ok"]:
         tracker.entries = prior_entries
         tracker.todos = prior_todos
         tracker.sync_state = prior_state
         tracker.sync_conflicts = prior_conflicts
-        msg = getattr(exc, "user_message", None) or str(exc)
+        exc = save_outcome["error"]
+        msg = getattr(exc, "user_message", None) if exc is not None else None
+        if not msg:
+            msg = "Sync could not be saved. Your journal was not changed."
         return MergeResult(result="refused", reason="save_failed", user_message=msg)
     return outcome
