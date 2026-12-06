@@ -6,6 +6,7 @@ import json
 from typing import Any, TYPE_CHECKING
 
 from progression.models import Exercise, WorkoutSession, WorkoutSet
+from sync_hash import _normalize_sync_number
 
 if TYPE_CHECKING:
     from progression.db import FitnessRepository
@@ -39,8 +40,8 @@ def session_to_sync_dict(session: WorkoutSession) -> dict[str, Any]:
         "id": session.id,
         "date": session.date,
         "notes": session.notes or "",
-        "duration_minutes": session.duration_minutes,
-        "body_weight_kg": session.body_weight_kg,
+        "duration_minutes": _normalize_sync_number(session.duration_minutes),
+        "body_weight_kg": _normalize_sync_number(session.body_weight_kg),
         "created_at": session.created_at,
     }
 
@@ -50,12 +51,12 @@ def set_to_sync_dict(workout_set: WorkoutSet) -> dict[str, Any]:
         "id": workout_set.id,
         "session_id": workout_set.session_id,
         "exercise_id": workout_set.exercise_id,
-        "sets": workout_set.sets,
-        "reps": workout_set.reps,
-        "hold_seconds": workout_set.hold_seconds,
-        "weight_kg": workout_set.weight_kg,
-        "form_quality": workout_set.form_quality,
-        "ordinal": workout_set.ordinal,
+        "sets": _normalize_sync_number(workout_set.sets),
+        "reps": _normalize_sync_number(workout_set.reps),
+        "hold_seconds": _normalize_sync_number(workout_set.hold_seconds),
+        "weight_kg": _normalize_sync_number(workout_set.weight_kg),
+        "form_quality": _normalize_sync_number(workout_set.form_quality),
+        "ordinal": _normalize_sync_number(workout_set.ordinal),
         "created_at": workout_set.created_at,
     }
 

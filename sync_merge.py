@@ -619,14 +619,45 @@ def _validate_merged_workout_consistency(
         merged_exercises,
         seed_exercise_ids=seed_exercise_ids,
     )
+
+
+def _drop_sets_with_missing_parent_session(
+    merged_sessions: dict[str, dict[str, Any]],
+    merged_sets: dict[str, dict[str, Any]],
+    *,
+    local_sets: dict[str, dict[str, Any]],
+    incoming_sets: dict[str, dict[str, Any]],
+    new_conflicts: list[dict[str, Any]],
+    local_label: str,
+    incoming_label: str,
+) -> None:
+    """Edited sets whose parent session was removed become conflicts, not whole-bundle refuse."""
     session_ids = set(merged_sessions)
-    for row in merged_sets.values():
+    for set_id in sorted(list(merged_sets)):
+        row = merged_sets[set_id]
         sid = str(row.get("session_id") or "")
-        if not sid or sid not in session_ids:
-            raise SyncMergeRefused(
-                "malformed_bundle",
-                "Sync merge produced a workout set without its parent session.",
+        if not sid or sid in session_ids:
+            continue
+        record_key = sync_hash.set_record_key(set_id)
+        local_item = local_sets.get(set_id) or row
+        incoming_item = incoming_sets.get(set_id)
+        local_hash = sync_hash.hash_workout_set(local_item) if local_item else ""
+        incoming_hash = (
+            sync_hash.hash_workout_set(incoming_item) if incoming_item else ""
+        )
+        new_conflicts.append(
+            _make_scalar_conflict_item(
+                record_key=record_key,
+                kind="workout_set",
+                local_canon=sync_hash.canonical_workout_set(local_item),
+                incoming_canon=sync_hash.canonical_workout_set(incoming_item or {}),
+                local_hash=local_hash,
+                incoming_hash=incoming_hash,
+                local_label=local_label,
+                incoming_label=incoming_label,
             )
+        )
+        merged_sets.pop(set_id, None)
 
 
 def merge_sync_bundle(
@@ -798,6 +829,8 @@ def merge_sync_bundle(
         target_map: dict[str, dict[str, Any]],
         hash_fn: Any,
         canon_fn: Any,
+        *,
+        parent_session_map: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         all_ids: set[str] = set(local_map) | set(incoming_map) | {
             k.split(":", 1)[1]
@@ -822,6 +855,10 @@ def merge_sync_bundle(
             )
             if in_base and incoming_item is None and local_item is not None:
                 if local_matches_base:
+                    if parent_session_map is not None:
+                        sid = str(local_item.get("session_id") or "")
+                        if sid and sid in parent_session_map:
+                            continue
                     target_map.pop(record_id, None)
                 else:
                     target_map[record_id] = copy.deepcopy(local_item)
@@ -869,6 +906,7 @@ def merge_sync_bundle(
         merged_sets,
         sync_hash.hash_workout_set,
         sync_hash.canonical_workout_set,
+        parent_session_map=merged_sessions,
     )
     _merge_id_map(
         "exercise",
@@ -883,7 +921,16 @@ def merge_sync_bundle(
     merged_sets = _prune_orphan_workout_sets(
         merged_sessions,
         merged_sets,
-        base_record_hashes,
+        base_hashes,
+    )
+    _drop_sets_with_missing_parent_session(
+        merged_sessions,
+        merged_sets,
+        local_sets=local_sets,
+        incoming_sets=incoming_sets,
+        new_conflicts=new_conflicts,
+        local_label=local_label,
+        incoming_label=incoming_label,
     )
 
     try:
