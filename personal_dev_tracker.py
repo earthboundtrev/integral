@@ -965,11 +965,11 @@ class PersonalDevelopmentTracker:
                 )
                 dirty = True
             drop_mismatched_journal_backups_after_journal_open()
+            self._journal_load_complete = True
             if both_corrupt_start_empty:
                 self.save_data(flush=True, allow_plaintext_downgrade=True)
             elif dirty:
                 self.save_data(flush=True)
-            self._journal_load_complete = True
         else:
             self.categories = self.get_default_categories()
             self.entries = {}
