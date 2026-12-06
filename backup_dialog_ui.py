@@ -31,10 +31,12 @@ from paths import APP_VERSION, creative_projects_dir
 import ui_scroll
 from ui_scroll import refresh_scroll_region
 from vault import (
+    BACKUP_PLAINTEXT_EXPORT_WARNING,
     CRYPTO_AVAILABLE,
     PassphraseRequiredError,
     WrongPassphraseError,
     _save_lock,
+    backup_dialog_intro,
     is_encrypted_file,
     load_data_file,
     save_data_file,
@@ -1227,11 +1229,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
     desc = ttk.Label(
         content,
-        text=(
-            "Full backup zip from Export includes life data, creative/ manuscripts, and fitness.db "
-            "when present. Encrypted backups use a separate .integral-backup.enc container.\n\n"
-            "Restore replaces current data. Your current data is saved automatically before apply."
-        ),
+        text=backup_dialog_intro(vault_on=_vault_active(tracker)),
         wraplength=520,
     )
     desc.pack(anchor="w", padx=15, pady=(12, 8))
@@ -1323,7 +1321,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
     plaintext_bar = ttk.Frame(content)
     plaintext_msg = ttk.Label(
         plaintext_bar,
-        text="This backup won't be encrypted. Anyone with the file can read your journal.",
+        text=BACKUP_PLAINTEXT_EXPORT_WARNING,
         wraplength=480,
     )
     plaintext_msg.pack(anchor="w", pady=(0, 8))
