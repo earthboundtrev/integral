@@ -89,6 +89,11 @@ def _open_fitness_sqlite(db_path: str, *, readonly: bool) -> sqlite3.Connection:
 
     busy_ms = _fitness_busy_timeout_ms()
     timeout_s = busy_ms / 1000.0 if busy_ms else 0.0
+    if os.path.isfile(db_path) and not is_encrypted_fitness_envelope(db_path):
+        from progression.fitness_store_io import is_plain_sqlite_file
+
+        if not is_plain_sqlite_file(db_path):
+            raise sqlite3.OperationalError("Workout store is not a database.")
     if is_encrypted_fitness_envelope(db_path):
         if not readonly:
             raise sqlite3.OperationalError("Encrypted workout store is read-only without the vault.")

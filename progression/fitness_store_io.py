@@ -60,8 +60,13 @@ def configure_fitness_vault(*, encryption_enabled: bool, passphrase: str | None)
     _vault_passphrase = passphrase
 
 
-def fitness_vault_active() -> bool:
+def fitness_vault_encryption_enabled() -> bool:
     return _vault_encryption_enabled
+
+
+def fitness_vault_active() -> bool:
+    """Vault encryption is on and this session has the passphrase."""
+    return _vault_encryption_enabled and bool(_vault_passphrase)
 
 
 def fitness_vault_passphrase() -> str | None:
@@ -227,6 +232,7 @@ def save_fitness_store_file(
                 raise PassphraseRequiredError("Passphrase required to save encrypted workout store.")
             salt = _existing_salt(path)
             blob = _serialize_connection(conn)
+            drop_memory_connection(path)
             to_write = _encrypt_fitness_blob(blob, passphrase, salt=salt)
         else:
             _export_connection_to_plain_file(conn, path)
@@ -264,6 +270,7 @@ def save_fitness_store_file(
 
 
 def _export_connection_to_plain_file(conn: sqlite3.Connection, dest_path: str) -> None:
+    cached = _memory_by_path.get(dest_path)
     temp_path = f"{dest_path}.tmp"
     bak_path = f"{dest_path}.bak"
     rotated = False
@@ -284,6 +291,8 @@ def _export_connection_to_plain_file(conn: sqlite3.Connection, dest_path: str) -
             rotated = True
         os.replace(temp_path, dest_path)
         _remove_mismatched_fitness_backup(dest_path, encrypted=False)
+        if cached is conn:
+            drop_memory_connection(dest_path)
     except Exception:
         if os.path.exists(temp_path):
             try:
@@ -556,7 +565,7 @@ def fitness_store_complete(path: str, *, passphrase: str | None = None) -> bool 
         return None
     if is_encrypted_fitness_envelope(path):
         if not passphrase:
-            return True
+            return None
         try:
             blob = _decrypt_fitness_envelope(path, passphrase)
             conn = _memory_connection_from_blob(blob)

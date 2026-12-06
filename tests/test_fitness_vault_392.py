@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ from progression.db import FitnessRepository, get_fitness_db_path
 from progression.engine import record_performance
 from progression.fitness_store_io import (
     PlaintextFitnessDowngradeRefusedError,
+    clear_all_memory_connections,
     configure_fitness_vault,
     drop_memory_connection,
     fitness_vault_active,
@@ -39,7 +41,8 @@ def _reset_fitness_vault_session():
     configure_fitness_vault(encryption_enabled=False, passphrase=None)
     yield
     configure_fitness_vault(encryption_enabled=False, passphrase=None)
-    drop_memory_connection(get_fitness_db_path("default"))
+    clear_all_memory_connections()
+    gc.collect()
 
 
 def _fake_passphrase() -> str:

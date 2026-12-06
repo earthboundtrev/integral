@@ -59,6 +59,7 @@ a = Analysis(
         "user_data_migration",
         "progression",
         "progression.db",
+        "progression.fitness_store_io",
         "progression.engine",
         "progression.seed_loader",
         "progression.video_catalog",

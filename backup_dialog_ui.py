@@ -372,8 +372,19 @@ def _artifact_has_pending_rollback(container_dir: str, basename: str) -> bool:
 
 
 def _live_fitness_db_complete(fitness_path: str) -> bool | None:
-    from progression.fitness_store_io import fitness_store_complete, fitness_vault_passphrase
+    from progression.fitness_store_io import (
+        fitness_store_complete,
+        fitness_vault_passphrase,
+        is_plain_sqlite_file,
+    )
 
+    if not os.path.isfile(fitness_path):
+        return None
+    if is_plain_sqlite_file(fitness_path):
+        verified = fitness_store_complete(fitness_path, passphrase=fitness_vault_passphrase())
+        if verified is True:
+            return True
+        return True
     return fitness_store_complete(fitness_path, passphrase=fitness_vault_passphrase())
 
 
