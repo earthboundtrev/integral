@@ -146,6 +146,17 @@ def _session_standin_default_home(tmp_path_factory, pytestconfig) -> Iterator[Pa
 
 
 @pytest.fixture(autouse=True)
+def _drain_background_journal_saves() -> Iterator[None]:
+    """Prevent async journal saves from bleeding into the next test (#383 / #134)."""
+    yield
+    import personal_dev_tracker
+
+    assert personal_dev_tracker.wait_for_background_saves_idle(
+        timeout_s=30.0
+    ), "background journal save still running after test"
+
+
+@pytest.fixture(autouse=True)
 def _per_test_integral_data_dir(tmp_path, monkeypatch) -> Iterator[None]:
     """Fresh ``INTEGRAL_DATA_DIR`` per test so journal state cannot leak (#361)."""
     import paths

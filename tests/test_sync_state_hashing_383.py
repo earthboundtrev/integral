@@ -135,6 +135,24 @@ def test_sync_keys_round_trip_encrypted_vault():
     assert again["sync_state"]["peers"]["peer-a"]["record_hashes"]["todo:ff00ee"] == "b" * 64
 
 
+def test_intro_skipped_when_journal_file_not_created_yet():
+    path = paths.data_file()
+    if os.path.isfile(path):
+        os.remove(path)
+    tracker = SimpleNamespace(
+        settings={"encryption_enabled": False},
+        vault_passphrase=None,
+        _journal_load_complete=True,
+    )
+    payload = {**_payload_without_sync_keys(), "sync_state": sync_state.empty_sync_state()}
+    with patch.object(
+        sync_journal_intro.safety_backup,
+        "write_pre_restore_safety_backup",
+    ) as mock_backup:
+        sync_journal_intro.guard_sync_keys_introduction_write(tracker, path, payload)
+        mock_backup.assert_not_called()
+
+
 def test_intro_refuses_when_journal_still_loading():
     path = paths.data_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)

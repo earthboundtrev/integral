@@ -10,6 +10,16 @@ import os
 import sys
 import threading
 import time
+
+_BACKGROUND_SAVE_LOCK = threading.Lock()
+_BACKGROUND_SAVE_COUNT = 0
+_BACKGROUND_SAVES_IDLE = threading.Event()
+_BACKGROUND_SAVES_IDLE.set()
+
+
+def wait_for_background_saves_idle(*, timeout_s: float = 30.0) -> bool:
+    """Wait for in-flight daemon-thread journal saves from any tracker."""
+    return _BACKGROUND_SAVES_IDLE.wait(timeout=timeout_s)
 import tkinter as tk
 from datetime import datetime, timedelta
 from tkinter import messagebox, scrolledtext, simpledialog, ttk
@@ -1205,6 +1215,8 @@ class PersonalDevelopmentTracker:
         path = paths.data_file()
         self.data_path = path
 
+        app_data_dir = paths.user_data_dir()
+
         def write() -> None:
             from sync_journal_intro import guard_sync_keys_introduction_write
 
@@ -1214,7 +1226,12 @@ class PersonalDevelopmentTracker:
                 else contextlib.nullcontext()
             )
             with ctx:
-                guard_sync_keys_introduction_write(self, path, payload)
+                guard_sync_keys_introduction_write(
+                    self,
+                    path,
+                    payload,
+                    app_data_dir=app_data_dir,
+                )
                 save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
 
         def on_done(ok: bool, error: BaseException | None) -> None:
@@ -1235,6 +1252,10 @@ class PersonalDevelopmentTracker:
                     idle.set()
 
         def run_async() -> None:
+            with _BACKGROUND_SAVE_LOCK:
+                global _BACKGROUND_SAVE_COUNT
+                _BACKGROUND_SAVE_COUNT += 1
+                _BACKGROUND_SAVES_IDLE.clear()
             save_ok = False
             save_err: BaseException | None = None
             try:
@@ -1242,6 +1263,12 @@ class PersonalDevelopmentTracker:
                 save_ok = True
             except Exception as exc:  # noqa: BLE001
                 save_err = exc
+            finally:
+                with _BACKGROUND_SAVE_LOCK:
+                    _BACKGROUND_SAVE_COUNT -= 1
+                    if _BACKGROUND_SAVE_COUNT <= 0:
+                        _BACKGROUND_SAVE_COUNT = 0
+                        _BACKGROUND_SAVES_IDLE.set()
             try:
                 self.root.after(0, lambda o=save_ok, e=save_err: on_done(o, e))
             except (tk.TclError, RuntimeError):

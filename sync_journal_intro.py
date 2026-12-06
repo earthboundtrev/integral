@@ -40,9 +40,14 @@ def guard_sync_keys_introduction_write(
     tracker: PersonalDevelopmentTracker,
     path: str,
     payload: dict[str, Any],
+    *,
+    app_data_dir: str | None = None,
 ) -> None:
     """Verified backup + guards before the first on-disk write of sync journal keys."""
     if "sync_state" not in payload and "sync_conflicts" not in payload:
+        return
+    if not os.path.isfile(path):
+        # First journal create — nothing on disk to protect with a pre-restore backup.
         return
     if journal_on_disk_has_sync_keys(path, passphrase=tracker.vault_passphrase):
         return
@@ -65,4 +70,5 @@ def guard_sync_keys_introduction_write(
         vault_on=encrypted,
         passphrase=passphrase if encrypted else None,
         creative_root=creative_root,
+        app_data_dir=app_data_dir,
     )
