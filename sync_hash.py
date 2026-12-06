@@ -146,6 +146,8 @@ def hash_exercise(exercise: dict[str, Any]) -> str:
 
 def hashes_for_base_state(base: dict[str, Any]) -> dict[str, str]:
     """Build record_key → content_hash for entries/todos present in a base snapshot."""
+    import todos as todos_mod
+
     out: dict[str, str] = {}
     entries = base.get("entries") if isinstance(base.get("entries"), dict) else {}
     for date, cats in entries.items():
@@ -157,9 +159,10 @@ def hashes_for_base_state(base: dict[str, Any]) -> dict[str, str]:
             key = record_key_day_entry(str(date), str(category))
             out[key] = content_hash(canonical_day_entry(str(date), str(category), entry))
     todos = base.get("todos") if isinstance(base.get("todos"), dict) else {}
-    for item in todos.get("items") or []:
-        if not isinstance(item, dict) or not item.get("id"):
+    for item in todos_mod.list_items(todos):
+        todo_id = str(item.get("id") or "")
+        if not todo_id:
             continue
-        key = record_key_todo(str(item["id"]))
-        out[key] = content_hash(canonical_todo(item))
+        key = record_key_todo(todo_id)
+        out[key] = hash_todo_item(item)
     return out
