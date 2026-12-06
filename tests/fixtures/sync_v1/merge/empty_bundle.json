@@ -31,7 +31,18 @@
     "exercises": []
   },
   "expected": {
-    "result": "refused",
-    "reason": "empty_bundle_noop"
+    "result": "merged",
+    "entries": {
+      "2026-06-05": {
+        "Body & Presence": {
+          "rating": 4,
+          "checklist": {},
+          "metrics": {},
+          "notes": "keep"
+        }
+      }
+    },
+    "sync_conflicts_new": 0,
+    "noop": true
   }
 }
