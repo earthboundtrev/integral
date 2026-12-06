@@ -219,6 +219,12 @@ def atomic_apply_sync_merge(
             reason="sync_intro_refused",
             user_message=exc.user_message,
         )
+    except safety_backup.SafetyBackupError as exc:
+        return MergeResult(
+            result="refused",
+            reason="pre_sync_backup_failed",
+            user_message=safety_backup.safety_details_message(exc.user_detail),
+        )
 
     workouts_unchanged = _workouts_unchanged(repo, outcome)
     ledger = backup._create_replace_aside_ledger()
