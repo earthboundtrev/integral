@@ -1067,6 +1067,7 @@ def apply_bundle_merge_to_tracker(
     *,
     confirm_record_drop: bool = False,
     repo: Any | None = None,
+    incoming_sync_bytes: bytes | None = None,
 ) -> MergeResult:
     assert_merge_ready_for_apply(tracker)
     from fitness_ui import get_profile_repo
@@ -1130,4 +1131,5 @@ def apply_bundle_merge_to_tracker(
         incoming_bundle,
         repo=fitness_repo,
         confirm_record_drop=confirm_record_drop,
+        incoming_sync_bytes=incoming_sync_bytes,
     )
