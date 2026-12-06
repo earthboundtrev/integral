@@ -137,7 +137,7 @@ def atomic_apply_sync_merge(
 ) -> MergeResult:
     """Pre-sync backup, then all-or-nothing staged fitness.db + journal replace."""
     import backup
-    from fitness_ui import ensure_fitness_seeded
+    from progression.seed_loader import seed_all_fitness
     from sync_journal_intro import SyncJournalIntroductionError, guard_sync_keys_introduction_write
     from sync_workout_store import apply_merged_workout_view
     from vault import PlaintextJournalDowngradeRefusedError
@@ -230,8 +230,7 @@ def atomic_apply_sync_merge(
 
             staged_repo = FitnessRepository(db_path=staged_fitness)
             staged_repo.initialize()
-            if not os.path.isfile(fitness_path):
-                ensure_fitness_seeded(staged_repo, getattr(tracker, "settings", {}).get("fitness"))
+            seed_all_fitness(staged_repo)
             seed_ids = {ex.id for ex in staged_repo.list_exercises()}
             apply_merged_workout_view(staged_repo, merged_workout, progress_seed_exercise_ids=seed_ids)
             del staged_repo
