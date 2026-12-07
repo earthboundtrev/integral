@@ -154,6 +154,21 @@ def test_backup_zip_carries_encrypted_fitness_blob(temp_app, tmp_path):
     assert payload.get("integral_encrypted") is True
 
 
+def test_persist_on_commit_keeps_shared_vault_connection_open(temp_app):
+    from progression.fitness_store_io import get_vault_memory_connection
+
+    profiles.set_active_profile("default")
+    db_path = get_fitness_db_path()
+    passphrase = _fake_passphrase()
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    _seed_fake_workout(db_path)
+    shared = get_vault_memory_connection(db_path)
+    repo = FitnessRepository(db_path)
+    with repo.connect() as conn:
+        conn.execute("SELECT 1").fetchone()
+    shared.execute("SELECT 1").fetchone()
+
+
 def test_log_workout_stays_within_performance_budget(temp_app):
     import sys
 

@@ -3,26 +3,30 @@ package com.earthboundtrev.integral.spike
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.earthboundtrev.integral.spike.local.PhoneLocalState
 import com.earthboundtrev.integral.spike.storage.PhoneVaultStore
 import com.earthboundtrev.integral.spike.sync.PhoneBundleMerge
+import com.earthboundtrev.integral.spike.sync.SyncBundle
 import com.earthboundtrev.integral.spike.sync.SyncBundleExporter
 import com.earthboundtrev.integral.spike.sync.SyncFileReader
 import com.earthboundtrev.integral.spike.telemetry.SpikeMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.time.Instant
 
-class IntegralViewModel(app: Application) : AndroidViewModel(app) {
+class IntegralViewModel(
+    app: Application,
+    private val savedState: SavedStateHandle,
+) : AndroidViewModel(app) {
     private val vault = PhoneVaultStore(app)
     private val metrics = SpikeMetrics(app)
 
@@ -42,17 +46,27 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private var sessionGeneration = 0
     private var saveJob: Job? = null
     private val saveMutex = Mutex()
-    private var safActivityInFlight = 0
+    private var safPickerInFlight = 0
     var isInteractive: () -> Boolean = { true }
 
-    fun beginSafActivity() {
-        safActivityInFlight++
+    fun beginSafPicker() {
+        safPickerInFlight++
     }
 
-    fun endSafActivity() {
-        if (safActivityInFlight > 0) {
-            safActivityInFlight--
+    fun endSafPicker() {
+        if (safPickerInFlight > 0) {
+            safPickerInFlight--
         }
+    }
+
+    fun stageImportPassphrase(passphrase: String) {
+        savedState[KEY_PENDING_IMPORT_PASS] = passphrase
+    }
+
+    fun consumePendingImportPassphrase(): String {
+        val pass = savedState.get<String>(KEY_PENDING_IMPORT_PASS).orEmpty()
+        savedState[KEY_PENDING_IMPORT_PASS] = ""
+        return pass
     }
 
     fun recordColdStart(processStartElapsedRealtime: Long) {
@@ -129,6 +143,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private fun openUnlocked(state: PhoneLocalState, passphrase: String) {
         sessionGeneration++
         saveJob?.cancel()
+        saveJob = null
         val snapshot = state.frozenSnapshot()
         localState = snapshot
         activePassphrase = passphrase
@@ -186,82 +201,80 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun exportSyncTo(uri: Uri) {
-        val state = localState?.frozenSnapshot() ?: run {
-            endSafActivity()
-            return
-        }
+        val state = localState?.frozenSnapshot() ?: return
         val pass = activePassphrase
-        if (pass.isBlank()) {
-            endSafActivity()
-            return
-        }
+        if (pass.isBlank()) return
         viewModelScope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    try {
-                        val bytes = SyncBundleExporter.exportEncryptedSyncFile(state, pass)
-                        getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(bytes)
-                        } ?: return@withContext "Could not write export file."
-                        null
-                    } catch (e: Exception) {
-                        e.message ?: "Export failed."
-                    }
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = SyncBundleExporter.exportEncryptedSyncFile(state, pass)
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                    } ?: return@withContext "Could not write export file."
+                    null
+                } catch (e: Exception) {
+                    e.message ?: "Export failed."
                 }
-                publishSyncMessage(result ?: "Sync file exported. Copy it to your computer or another device.")
-            } finally {
-                endSafActivity()
             }
+            publishSyncMessage(result ?: "Sync file exported. Copy it to your computer or another device.")
         }
     }
 
     fun importSyncFrom(uri: Uri, passphrase: String) {
         viewModelScope.launch {
-            try {
-                val msg = try {
-                    val unlocked = withContext(Dispatchers.IO) {
-                        val bytes = readUriBytes(uri) ?: return@withContext SyncDecrypt.Error(
-                            getApplication<Application>().getString(R.string.invalid_sync_file),
-                        )
-                        val result = SyncFileReader.unlockContainer(bytes, passphrase)
-                        when (result) {
-                            is SyncFileReader.UnlockResult.Error -> SyncDecrypt.Error(result.message)
-                            is SyncFileReader.UnlockResult.Success -> SyncDecrypt.Ok(result.bundle)
-                        }
+            val msg = try {
+                prepareImportBarrier()
+                val unlocked = withContext(Dispatchers.IO) {
+                    val bytes = readUriBytes(uri) ?: return@withContext SyncDecrypt.Error(
+                        getApplication<Application>().getString(R.string.invalid_sync_file),
+                    )
+                    val result = SyncFileReader.unlockContainer(bytes, passphrase)
+                    when (result) {
+                        is SyncFileReader.UnlockResult.Error -> SyncDecrypt.Error(result.message)
+                        is SyncFileReader.UnlockResult.Success -> SyncDecrypt.Ok(result.bundle)
                     }
-                    when (unlocked) {
-                        is SyncDecrypt.Error -> unlocked.message
-                        is SyncDecrypt.Ok -> applyImportOnSession(unlocked.bundle)
-                    }
-                } catch (_: Exception) {
-                    getApplication<Application>().getString(R.string.invalid_sync_file)
                 }
-                publishSyncMessage(msg)
-            } finally {
-                endSafActivity()
+                when (unlocked) {
+                    is SyncDecrypt.Error -> unlocked.message
+                    is SyncDecrypt.Ok -> applyImportOnSession(unlocked.bundle)
+                }
+            } catch (_: Exception) {
+                getApplication<Application>().getString(R.string.invalid_sync_file)
             }
+            publishSyncMessage(msg)
         }
     }
 
-    private suspend fun applyImportOnSession(bundle: com.earthboundtrev.integral.spike.sync.SyncBundle): String {
-        return saveMutex.withLock {
-            val pass = activePassphrase
-            if (pass.isBlank() || localState == null) {
-                return@withLock "Unlock the app first."
-            }
-            val gen = sessionGeneration
-            val working = localState!!.frozenSnapshot()
-            val summary = PhoneBundleMerge.applyIncoming(working, bundle)
-            vault.saveState(working, pass)
-            if (gen != sessionGeneration) {
-                return@withLock buildImportMessage(summary)
-            }
-            localState = working
-            withContext(Dispatchers.Main.immediate) {
-                publishMain(working)
-            }
-            buildImportMessage(summary)
+    private fun prepareImportBarrier() {
+        saveJob?.cancel()
+        saveJob = null
+        sessionGeneration++
+    }
+
+    private suspend fun applyImportOnSession(bundle: SyncBundle): String {
+        val importGen = sessionGeneration
+        val pass = activePassphrase
+        if (pass.isBlank() || localState == null) {
+            return "Unlock the app first."
         }
+        val working = saveMutex.withLock {
+            localState!!.frozenSnapshot()
+        }
+        val summary = PhoneBundleMerge.applyIncoming(working, bundle)
+        withContext(Dispatchers.Default) {
+            saveMutex.withLock {
+                if (importGen != sessionGeneration || activePassphrase != pass) {
+                    return@withContext
+                }
+                vault.saveState(working, pass)
+            }
+        }
+        if (importGen != sessionGeneration) {
+            return buildImportMessage(summary)
+        }
+        localState = working
+        publishMain(working)
+        return buildImportMessage(summary)
     }
 
     private fun buildImportMessage(summary: PhoneBundleMerge.MergeSummary): String {
@@ -288,7 +301,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         "Device pairing (#387) is not on this build. Use Export / Import sync files for now."
 
     fun lockFromBackground() {
-        if (safActivityInFlight > 0) return
+        if (safPickerInFlight > 0) return
         if (_uiState.value is UiState.Main) {
             lock()
         }
@@ -375,7 +388,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
 
     private sealed interface SyncDecrypt {
         data class Error(val message: String) : SyncDecrypt
-        data class Ok(val bundle: com.earthboundtrev.integral.spike.sync.SyncBundle) : SyncDecrypt
+        data class Ok(val bundle: SyncBundle) : SyncDecrypt
     }
 
     enum class MainTab { Capture, Workout, Today, Sync }
@@ -389,5 +402,9 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             val selectedTab: MainTab,
             val syncMessage: String?,
         ) : UiState
+    }
+
+    companion object {
+        private const val KEY_PENDING_IMPORT_PASS = "pending_import_passphrase"
     }
 }

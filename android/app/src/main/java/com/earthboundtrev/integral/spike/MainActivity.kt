@@ -21,28 +21,29 @@ import com.earthboundtrev.integral.spike.ui.SetupPassphraseScreen
 import com.earthboundtrev.integral.spike.ui.VaultUnlockScreen
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: IntegralViewModel by viewModels()
-    private var pendingImportPassphrase: String = ""
+    private val viewModel: IntegralViewModel by viewModels {
+        IntegralViewModelFactory(this, intent.extras, application)
+    }
 
     private val createExport = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
+        viewModel.endSafPicker()
         if (uri != null) {
             viewModel.exportSyncTo(uri)
-        } else {
-            viewModel.endSafActivity()
         }
     }
 
     private val openImport = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri != null && pendingImportPassphrase.isNotBlank()) {
-            viewModel.importSyncFrom(uri, pendingImportPassphrase)
-        } else {
-            viewModel.endSafActivity()
+        viewModel.endSafPicker()
+        if (uri != null) {
+            val pass = viewModel.consumePendingImportPassphrase()
+            if (pass.isNotBlank()) {
+                viewModel.importSyncFrom(uri, pass)
+            }
         }
-        pendingImportPassphrase = ""
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,12 +86,12 @@ class MainActivity : ComponentActivity() {
                                 onRepeatWorkout = viewModel::repeatLastWorkout,
                                 onSaveWorkout = viewModel::saveWorkout,
                                 onExport = {
-                                    viewModel.beginSafActivity()
+                                    viewModel.beginSafPicker()
                                     createExport.launch("integral-sync-${System.currentTimeMillis()}.integral-sync.enc")
                                 },
                                 onImport = { pass ->
-                                    pendingImportPassphrase = pass
-                                    viewModel.beginSafActivity()
+                                    viewModel.stageImportPassphrase(pass)
+                                    viewModel.beginSafPicker()
                                     openImport.launch(arrayOf("*/*"))
                                 },
                                 onPairStub = viewModel::stubPairingMessage,
