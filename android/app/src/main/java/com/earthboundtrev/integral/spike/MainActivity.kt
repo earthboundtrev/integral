@@ -43,7 +43,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         viewModel.recordColdStart(android.os.Process.getStartElapsedRealtime())
-        handleViewIntent(intent)
+        if (savedInstanceState == null) {
+            handleViewIntent(intent)
+        }
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -93,9 +95,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleViewIntent(intent: Intent?) {
-        val uri: Uri = intent?.data ?: return
-        val name = uri.lastPathSegment ?: return
-        if (!name.endsWith(".integral-sync.enc", ignoreCase = true)) return
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri: Uri = intent.data ?: return
         viewModel.onSyncFilePicked(uri)
     }
 
