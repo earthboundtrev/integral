@@ -39,5 +39,6 @@ jobs:
       - name: Assemble debug APK and unit tests
         working-directory: android
         run: |
-          chmod +x gradlew
+          chmod +x gradlew scripts/check_forbidden_deps.sh
           ./gradlew assembleDebug testDebugUnitTest --no-daemon --stacktrace
+          ./scripts/check_forbidden_deps.sh

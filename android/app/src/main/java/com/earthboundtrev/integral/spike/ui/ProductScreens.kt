@@ -171,7 +171,13 @@ fun MainAppScreen(
     onSaveWorkout: () -> String?,
     onExport: () -> Unit,
     onImport: (String) -> Unit,
-    onPairStub: () -> String,
+    onPairInvite: (String) -> Unit,
+    onConfirmPairing: () -> Unit,
+    onCancelPairing: () -> Unit,
+    onUnpair: () -> Unit,
+    onSyncHostPort: (String, String) -> Unit,
+    onWifiSync: () -> Unit,
+    onLaunchQrScan: () -> Unit,
     onLock: () -> Unit,
 ) {
     var workoutError by remember { mutableStateOf<String?>(null) }
@@ -243,11 +249,17 @@ fun MainAppScreen(
                     onSaveRating = onSaveRating,
                 )
                 IntegralViewModel.MainTab.Sync -> SyncTab(
-                    message = main.syncMessage,
-                    syncActionsEnabled = interactionsEnabled,
+                    main = main,
+                    syncActionsEnabled = interactionsEnabled && !main.pairingBusy,
                     onExport = onExport,
                     onImport = onImport,
-                    onPairStub = onPairStub,
+                    onPairInvite = onPairInvite,
+                    onConfirmPairing = onConfirmPairing,
+                    onCancelPairing = onCancelPairing,
+                    onUnpair = onUnpair,
+                    onSyncHostPort = onSyncHostPort,
+                    onWifiSync = onWifiSync,
+                    onLaunchQrScan = onLaunchQrScan,
                     onLock = onLock,
                 )
             }
@@ -582,15 +594,23 @@ private fun RatingPicker(selected: Int, onSelect: (Int) -> Unit) {
 
 @Composable
 private fun SyncTab(
-    message: String?,
+    main: IntegralViewModel.UiState.Main,
     syncActionsEnabled: Boolean,
     onExport: () -> Unit,
     onImport: (String) -> Unit,
-    onPairStub: () -> String,
+    onPairInvite: (String) -> Unit,
+    onConfirmPairing: () -> Unit,
+    onCancelPairing: () -> Unit,
+    onUnpair: () -> Unit,
+    onSyncHostPort: (String, String) -> Unit,
+    onWifiSync: () -> Unit,
+    onLaunchQrScan: () -> Unit,
     onLock: () -> Unit,
 ) {
     var importPass by remember { mutableStateOf("") }
-    var pairNote by remember { mutableStateOf<String?>(null) }
+    var inviteText by remember { mutableStateOf("") }
+    var syncHost by remember(main.syncHost) { mutableStateOf(main.syncHost) }
+    var syncPort by remember(main.syncPort) { mutableStateOf(main.syncPort) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -598,16 +618,83 @@ private fun SyncTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("Sync", style = MaterialTheme.typography.titleLarge)
-        OutlinedButton(
-            onClick = { pairNote = onPairStub() },
-            enabled = syncActionsEnabled,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
-        ) {
-            Text("Pair this phone (coming soon)")
+        main.pairedDesktopLabel?.let {
+            Text("Paired: $it", style = MaterialTheme.typography.bodyMedium)
         }
-        pairNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        if (main.pairingMatchCode != null) {
+            Text("Match code: ${main.pairingMatchCode}", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "Confirm this code on your computer, then tap Done here.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onConfirmPairing, enabled = syncActionsEnabled) { Text("Done") }
+                OutlinedButton(onClick = onCancelPairing, enabled = syncActionsEnabled) { Text("Cancel") }
+            }
+        } else {
+            OutlinedTextField(
+                value = inviteText,
+                onValueChange = { inviteText = it },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = syncActionsEnabled,
+                label = { Text("Pairing code from computer") },
+                minLines = 2,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onLaunchQrScan,
+                    enabled = syncActionsEnabled,
+                    modifier = Modifier.weight(1f),
+                ) { Text("Scan QR") }
+                Button(
+                    onClick = { onPairInvite(inviteText) },
+                    enabled = syncActionsEnabled && inviteText.isNotBlank(),
+                    modifier = Modifier.weight(1f),
+                ) { Text("Connect") }
+            }
+        }
+        if (!main.pairedDesktopLabel.isNullOrBlank()) {
+            OutlinedTextField(
+                value = syncHost,
+                onValueChange = {
+                    syncHost = it
+                    onSyncHostPort(syncHost, syncPort)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = syncActionsEnabled,
+                label = { Text("Computer IP") },
+                singleLine = true,
+            )
+            OutlinedTextField(
+                value = syncPort,
+                onValueChange = {
+                    syncPort = it
+                    onSyncHostPort(syncHost, syncPort)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = syncActionsEnabled,
+                label = { Text("Port (from computer Sync screen)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+            )
+            Button(
+                onClick = onWifiSync,
+                enabled = syncActionsEnabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
+            ) {
+                Text("Sync now (Wi-Fi)")
+            }
+            OutlinedButton(
+                onClick = onUnpair,
+                enabled = syncActionsEnabled,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Unpair this computer") }
+        }
+        if (main.pairingBusy) {
+            CircularProgressIndicator()
+        }
         Button(
             onClick = onExport,
             enabled = syncActionsEnabled,
@@ -636,7 +723,7 @@ private fun SyncTab(
         ) {
             Text("Import sync file")
         }
-        message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        main.syncMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         Text(
             stringResource(R.string.sync_strength_note),
             style = MaterialTheme.typography.bodySmall,

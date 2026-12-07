@@ -1,7 +1,13 @@
 package com.earthboundtrev.integral.spike
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,9 +25,22 @@ import androidx.lifecycle.Lifecycle
 import com.earthboundtrev.integral.spike.ui.MainAppScreen
 import com.earthboundtrev.integral.spike.ui.SetupPassphraseScreen
 import com.earthboundtrev.integral.spike.ui.VaultUnlockScreen
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 class MainActivity : ComponentActivity() {
     private val viewModel: IntegralViewModel by viewModels()
+    private val idleHandler = Handler(Looper.getMainLooper())
+    private val idleLockRunnable = Runnable { viewModel.lockFromBackground() }
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                cancelIdleLock()
+                viewModel.lockFromBackground()
+            }
+        }
+    }
 
     private val createExport = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -31,9 +50,26 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument(),
     ) { uri -> viewModel.onImportPickerResult(uri) }
 
+    private val qrScan = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents
+        if (!contents.isNullOrBlank()) {
+            viewModel.submitPairingInvite(contents)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                Context.RECEIVER_NOT_EXPORTED,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        }
         viewModel.isInteractive = {
             lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         }
@@ -80,7 +116,20 @@ class MainActivity : ComponentActivity() {
                                     viewModel.beginSafPicker()
                                     openImport.launch(arrayOf("*/*"))
                                 },
-                                onPairStub = viewModel::stubPairingMessage,
+                                onPairInvite = viewModel::submitPairingInvite,
+                                onConfirmPairing = viewModel::confirmPairingOnPhone,
+                                onCancelPairing = viewModel::cancelPairingOnPhone,
+                                onUnpair = viewModel::unpairPhone,
+                                onSyncHostPort = viewModel::updateSyncEndpoint,
+                                onWifiSync = viewModel::wifiSyncNow,
+                                onLaunchQrScan = {
+                                    val options = ScanOptions()
+                                    options.setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                                    options.setPrompt("Scan the Integral pairing QR on your computer")
+                                    options.setBeepEnabled(false)
+                                    options.setOrientationLocked(false)
+                                    qrScan.launch(options)
+                                },
                                 onLock = viewModel::lock,
                             )
                         }
@@ -91,6 +140,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(screenOffReceiver)
+        } catch (_: IllegalArgumentException) {
+        }
+        cancelIdleLock()
         if (isFinishing) {
             viewModel.clearPendingImportPassphrase()
         }
@@ -107,8 +161,27 @@ class MainActivity : ComponentActivity() {
         if (isChangingConfigurations) return
         if (isFinishing) {
             viewModel.flushPendingVaultForExit()
+            cancelIdleLock()
         } else {
-            viewModel.lockFromBackground()
+            scheduleIdleLock()
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        cancelIdleLock()
+    }
+
+    private fun scheduleIdleLock() {
+        cancelIdleLock()
+        idleHandler.postDelayed(idleLockRunnable, IDLE_LOCK_MS)
+    }
+
+    private fun cancelIdleLock() {
+        idleHandler.removeCallbacks(idleLockRunnable)
+    }
+
+    companion object {
+        private const val IDLE_LOCK_MS = 60_000L
     }
 }

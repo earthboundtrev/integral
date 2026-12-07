@@ -1,6 +1,6 @@
-# Integral Android companion (#396)
+# Integral Android companion (#396, #416, #395)
 
-Local-first **Integral** phone app: Capture, Workout, Today's log, and Sync. Encrypted on-device vault; export/import `.integral-sync.enc` files compatible with desktop (#386).
+Local-first **Integral** phone app: Capture, Workout, Today's log, and Sync. Encrypted on-device vault; export/import `.integral-sync.enc` files compatible with desktop (#386); optional Wi-Fi sync with QR/long-string pairing (#387 / #416).
 
 ## Requirements
 
@@ -31,22 +31,33 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 1. First launch: choose a **passphrase** (encrypts local data).
 2. After unlock, app opens on **Capture** (four bottom tabs).
-3. **Sync** → Export / Import encrypted sync files (same passphrase as desktop vault export when crossing devices).
-4. **Pair this phone** is stubbed until #387 — use file export/import.
-5. Kill and reopen → passphrase again; slow unlock shows **Unlocking your data…**
+3. **Sync** → pair once with desktop (**Scan QR** or paste the long code from **More → Sync** on Windows), confirm the **match code**, then **Sync now (Wi-Fi)** using the port shown on the computer. **Export / Import** encrypted sync files still works without the network.
+4. Kill and reopen → passphrase again; slow unlock shows **Unlocking your data…**
+
+## Permissions
+
+| Permission | Why |
+|------------|-----|
+| `INTERNET` | User-initiated pairing and Wi-Fi sync only (no background network) |
+| `CAMERA` | Scan desktop pairing QR (optional; paste works without camera) |
 
 ## Tests
 
 ```bash
 ./gradlew testDebugUnitTest
+./scripts/check_forbidden_deps.sh
 ```
 
 Vectors align with `tests/fixtures/sync_v1/` and Python `INTGRBAK` (600k PBKDF2).
 
-## Security
+## Security (#395)
 
-- `FLAG_SECURE`, backups disabled, Keystore-wrapped vault blob
-- No Play Services, telemetry, or network in v1
+- `allowBackup=false`, full backup / device-transfer rules exclude all domains
+- `FLAG_SECURE` on all windows
+- Idle lock: **screen off** locks immediately; **background** locks after **60 seconds**
+- Passphrase never stored; Keystore-wrapped vault blob only
+- Pinned desktop certs and phone TLS keys encrypted under vault passphrase (no plain key files)
+- No Play Services, Firebase, telemetry, or analytics SDKs (CI `scripts/check_forbidden_deps.sh`)
 - Kept-both merge review: desktop only — phone shows copy to open **More → Sync** on computer when needed
 
 ## Spike history
