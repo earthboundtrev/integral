@@ -107,3 +107,35 @@ def test_pane_copy_banner_uses_review_wording():
     conflicts = {"items": [{"status": "needs_review"}]}
     text = pane_copy.needs_review_banner_text(conflicts)
     assert "needs a look" in text
+
+
+def test_resolve_preserves_backdate_reason():
+    tracker = _TrackerStub()
+    tracker.entries["2026-06-04"]["Body & Presence"]["backdate_reason"] = "forgot"
+    item = _day_conflict(computer_notes="keep me", phone_notes="drop me")
+    tracker.sync_conflicts = {"items": [copy.deepcopy(item)]}
+    resolve.resolve_keep_one_side(tracker, item, side="computer")
+    entry = tracker.entries["2026-06-04"]["Body & Presence"]
+    assert entry.get("backdate_reason") == "forgot"
+
+
+def test_finish_resolve_updates_peer_snapshot():
+    tracker = _TrackerStub()
+    item = _day_conflict(computer_notes="a", phone_notes="b")
+    tracker.sync_state = {
+        "format_version": 1,
+        "peers": {
+            "phone-1": {
+                "record_hashes": {"day:2026-06-04:Body & Presence": "old"},
+                "record_snapshots": {
+                    "day:2026-06-04:Body & Presence": item["versions"][0]["payload"],
+                },
+            }
+        },
+    }
+    resolve.resolve_keep_both_day(tracker, item, chosen_rating=8)
+    peer = tracker.sync_state["peers"]["phone-1"]
+    assert peer["record_hashes"]["day:2026-06-04:Body & Presence"] != "old"
+    snap = peer["record_snapshots"]["day:2026-06-04:Body & Presence"]
+    assert "from computer" in snap.get("notes", "")
+    assert peer["record_hashes"]["day:2026-06-04:Body & Presence"]

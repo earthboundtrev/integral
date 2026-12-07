@@ -140,10 +140,13 @@ def mount_sync_review(
         widget.insert("1.0", text)
         widget.configure(state=tk.DISABLED)
 
-    def _show_review_body() -> None:
+    def _show_review_body(*, show_rating: bool = False) -> None:
         confirm_frame.pack_forget()
         columns.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 8))
-        rating_frame.pack(fill=tk.X)
+        if show_rating:
+            rating_frame.pack(fill=tk.X)
+        else:
+            rating_frame.pack_forget()
         actions.pack(fill=tk.X, padx=20, pady=(8, 16))
         state["confirm_mode"] = None
 
@@ -166,7 +169,7 @@ def mount_sync_review(
     def _exit_review() -> None:
         review_root.pack_forget()
         main_body.pack(fill=tk.BOTH, expand=True)
-        _show_review_body()
+        _show_review_body(show_rating=False)
 
     def _after_journal_write() -> None:
         if hasattr(tracker, "_invalidate_caches"):
@@ -232,7 +235,7 @@ def mount_sync_review(
                     variable=rating_var,
                     value=alt,
                 ).pack(side=tk.LEFT, padx=(12, 0))
-        _show_review_body()
+        _show_review_body(show_rating=choice is not None)
 
     def _open_review() -> None:
         items = resolve.needs_review_items(getattr(tracker, "sync_conflicts", None))
@@ -254,7 +257,7 @@ def mount_sync_review(
         if str(item.get("kind") or "") != "day_entry":
             return
         rating = int(rating_var.get())
-        snapshot = resolve.TrackerUndoSnapshot.capture(tracker)
+        snapshot = resolve.TrackerUndoSnapshot.capture(tracker, include_workouts=False)
         try:
             resolve.resolve_keep_both_day(tracker, item, chosen_rating=rating)
         except ValueError:
@@ -275,7 +278,6 @@ def mount_sync_review(
             closable=True,
             auto_hide_ms=0,
         )
-        _show_review_body()
         _load_current_item()
 
     def _undo_keep(snap: resolve.TrackerUndoSnapshot) -> None:
@@ -293,7 +295,9 @@ def mount_sync_review(
         item = state.get("current_item")
         if not isinstance(item, dict):
             return
-        snapshot = resolve.TrackerUndoSnapshot.capture(tracker)
+        kind = str(item.get("kind") or "")
+        include_workouts = kind not in ("day_entry", "todo")
+        snapshot = resolve.TrackerUndoSnapshot.capture(tracker, include_workouts=include_workouts)
         try:
             resolve.resolve_keep_one_side(tracker, item, side=side)
         except ValueError:
@@ -314,10 +318,24 @@ def mount_sync_review(
             closable=True,
             auto_hide_ms=0,
         )
-        _show_review_body()
         _load_current_item()
 
+    def _cancel_keep_one_confirm() -> None:
+        item = state.get("current_item")
+        show_rating = False
+        if isinstance(item, dict) and str(item.get("kind") or "") == "day_entry":
+            show_rating = resolve.rating_choice_for_item(item) is not None
+        _show_review_body(show_rating=show_rating)
+
     def on_keep_both(_event=None) -> str:
+        item = state.get("current_item")
+        if (
+            state.get("confirm_mode")
+            and isinstance(item, dict)
+            and str(item.get("kind") or "") != "day_entry"
+        ):
+            _cancel_keep_one_confirm()
+            return "break"
         _apply_keep_both()
         return "break"
 
@@ -334,12 +352,16 @@ def mount_sync_review(
         tracker.open_log_dialog(category, date_str=date)
 
     def on_confirm_escape(_event=None) -> str:
-        _apply_keep_both()
+        item = state.get("current_item")
+        if isinstance(item, dict) and str(item.get("kind") or "") == "day_entry":
+            _apply_keep_both()
+        else:
+            _cancel_keep_one_confirm()
         return "break"
 
     def on_decide_later(_event=None) -> str:
         if state.get("confirm_mode"):
-            _show_review_body()
+            _cancel_keep_one_confirm()
         else:
             _exit_review()
         return "break"
