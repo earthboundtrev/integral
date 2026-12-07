@@ -179,13 +179,12 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             selectedTab = MainTab.Capture,
             syncMessage = null,
             importInProgress = false,
-            lockingInProgress = false,
         )
     }
 
     fun selectTab(tab: MainTab) {
         val current = _uiState.value
-        if (current is UiState.Main && !current.importInProgress && !current.lockingInProgress) {
+        if (current is UiState.Main && !current.importInProgress) {
             _uiState.value = current.copy(selectedTab = tab)
         }
     }
@@ -349,11 +348,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         if (lockJob?.isActive == true) {
             return true
         }
-        return when (val current = _uiState.value) {
-            is UiState.Locking -> true
-            is UiState.Main -> current.lockingInProgress
-            else -> false
-        }
+        return _uiState.value is UiState.Locking
     }
 
     private fun endUnlockedSessionForBackground() {
@@ -558,7 +553,6 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             val selectedTab: MainTab,
             val syncMessage: String?,
             val importInProgress: Boolean = false,
-            val lockingInProgress: Boolean = false,
         ) : UiState
     }
 }

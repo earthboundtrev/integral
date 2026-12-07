@@ -1,5 +1,7 @@
 package com.earthboundtrev.integral.spike.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -168,7 +170,7 @@ fun MainAppScreen(
     onLock: () -> Unit,
 ) {
     var workoutError by remember { mutableStateOf<String?>(null) }
-    val interactionsEnabled = !main.importInProgress && !main.lockingInProgress
+    val interactionsEnabled = !main.importInProgress
     Scaffold(
         bottomBar = {
             NavigationBar {
@@ -245,9 +247,16 @@ fun MainAppScreen(
                 )
             }
             }
-            if (main.importInProgress || main.lockingInProgress) {
+            if (main.importInProgress) {
+                val blockInput = remember { MutableInteractionSource() }
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            indication = null,
+                            interactionSource = blockInput,
+                            onClick = {},
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -569,6 +578,7 @@ private fun SyncTab(
         Text("Sync", style = MaterialTheme.typography.titleLarge)
         OutlinedButton(
             onClick = { pairNote = onPairStub() },
+            enabled = syncActionsEnabled,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp),
@@ -578,6 +588,7 @@ private fun SyncTab(
         pairNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         Button(
             onClick = onExport,
+            enabled = syncActionsEnabled,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp),
@@ -588,13 +599,14 @@ private fun SyncTab(
             value = importPass,
             onValueChange = { importPass = it },
             modifier = Modifier.fillMaxWidth(),
+            enabled = syncActionsEnabled,
             label = { Text("Passphrase for import file") },
             visualTransformation = PasswordVisualTransformation(),
             singleLine = true,
         )
         Button(
             onClick = { onImport(importPass) },
-            enabled = importPass.isNotBlank(),
+            enabled = syncActionsEnabled && importPass.isNotBlank(),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp),
@@ -608,7 +620,11 @@ private fun SyncTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.weight(1f))
-        OutlinedButton(onClick = onLock, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = onLock,
+            enabled = syncActionsEnabled,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Text("Lock now")
         }
     }
