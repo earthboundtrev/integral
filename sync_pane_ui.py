@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import safety_backup
 import sync_file_io
 import sync_pane_copy as copy
+import sync_pane_pairing_ui as pairing_ui
 import sync_review_ui as review_ui
 import ui_scroll
 from backup_dialog_ui import (
@@ -127,14 +128,16 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     review_btn.configure(command=review_state["open_review"])
     state["review_state"] = review_state
 
-    phone_row = ttk.Frame(main_body)
-    phone_row.pack(fill=tk.X, padx=20, pady=(4, 8))
-    ttk.Label(phone_row, text="Phone", style="Muted.TLabel").pack(anchor="w")
-    ttk.Label(
-        phone_row,
-        text="Not paired yet",
-        style="Muted.TLabel",
-    ).pack(anchor="w", pady=(2, 0))
+    def _noop_paired_changed() -> None:
+        pass
+
+    pairing_state = pairing_ui.mount_phone_pairing(
+        main_body,
+        tracker,
+        pane_state=state,
+        on_paired_changed=_noop_paired_changed,
+    )
+    state["pairing_state"] = pairing_state
 
     actions = ttk.Frame(main_body)
     actions.pack(fill=tk.X, padx=20, pady=(0, 8))
@@ -189,12 +192,14 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     )
     restore_link.configure(command=tracker.show_backup)
 
+    listener_var = tk.StringVar(value=copy.LISTENER_QUIET_LINE)
     ttk.Label(
         main_body,
-        text=copy.LISTENER_QUIET_LINE,
+        textvariable=listener_var,
         style="Muted.TLabel",
         wraplength=560,
     ).pack(anchor="w", padx=20, pady=(8, 16))
+    state["listener_var"] = listener_var
 
     status_row = ttk.Frame(main_body)
     status_row.pack(fill=tk.X, padx=20, pady=(0, 8))
@@ -511,8 +516,36 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def run_sync_now() -> None:
+        if state["import_busy"]["active"] or state["export_busy"]["active"]:
+            return
+        pairing = state.get("pairing_state") or {}
+        stop_listener = pairing.get("stop_listener")
+        if not callable(stop_listener):
+            return
+        try:
+            sync_file_io.assert_sync_vault_ready(tracker)
+        except sync_file_io.SyncFileRefused as exc:
+            _set_result(exc.user_message)
+            return
+        import sync_net
+
+        try:
+            status = sync_net.shared_listener().start_sync(
+                getattr(tracker, "vault_passphrase", None) or ""
+            )
+        except sync_net.SyncNetError as exc:
+            _set_result(exc.user_message)
+            return
+        listener_var.set(
+            f"Listening on {status.bind_host}:{status.port} · "
+            f"{sync_net.shared_listener().seconds_remaining()}s remaining"
+        )
+        sync_now_btn.configure(state=tk.DISABLED)
+
     import_btn.configure(command=run_import)
     export_btn.configure(command=run_export)
+    sync_now_btn.configure(command=run_sync_now)
 
     def refresh_scroll() -> None:
         try:
