@@ -1,5 +1,7 @@
 package com.earthboundtrev.integral.spike
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -41,6 +43,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         viewModel.recordColdStart(android.os.Process.getStartElapsedRealtime())
+        handleViewIntent(intent)
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -81,6 +84,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleViewIntent(intent)
+    }
+
+    private fun handleViewIntent(intent: Intent?) {
+        val uri: Uri = intent?.data ?: return
+        val name = uri.lastPathSegment ?: return
+        if (!name.endsWith(".integral-sync.enc", ignoreCase = true)) return
+        viewModel.onSyncFilePicked(uri)
     }
 
     override fun onStop() {
