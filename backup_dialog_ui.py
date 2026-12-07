@@ -20,6 +20,7 @@ import backup
 import integral_io
 import profile_journal_sync
 import safety_backup
+import sync_file_io
 from busy_indicator import BusyIndicator, DEFAULT_DELAY_MS
 from inline_validation import (
     focus_first_invalid,
@@ -1257,6 +1258,20 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
             )
         )
 
+    sync_row = ttk.Frame(content)
+    sync_row.pack(fill=tk.X, padx=15, pady=(4, 4))
+    ttk.Label(
+        sync_row,
+        text=(
+            "Sync file (encrypted): move day entries, todos, and workout records between your "
+            "devices — not a full backup. Requires the vault to be on and unlocked."
+        ),
+        wraplength=520,
+        foreground=tracker.theme.get("muted", "#6B7280"),
+    ).pack(anchor="w", pady=(0, 6))
+    sync_buttons = ttk.Frame(sync_row)
+    sync_buttons.pack(anchor="w")
+
     options = ttk.Frame(content)
     options.pack(fill=tk.X, padx=15, pady=(8, 4))
 
@@ -1514,6 +1529,10 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
     export_btn.pack(side=tk.LEFT, padx=(0, 4))
     restore_btn = ttk.Button(action_row, text="&Restore from Backup…")
     restore_btn.pack(side=tk.LEFT, padx=4)
+    sync_export_btn = ttk.Button(sync_buttons, text="Export sync file…")
+    sync_export_btn.pack(side=tk.LEFT, padx=(0, 6))
+    sync_import_btn = ttk.Button(sync_buttons, text="Import sync file…")
+    sync_import_btn.pack(side=tk.LEFT)
     close_btn = ttk.Button(close_row, text="&Close")
     close_btn.pack(anchor=tk.E)
 
@@ -1530,6 +1549,9 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
             restore_btn.configure(
                 state=tk.NORMAL if restore and not blocked else tk.DISABLED
             )
+            sync_state = tk.NORMAL if export and restore and not blocked else tk.DISABLED
+            sync_export_btn.configure(state=sync_state)
+            sync_import_btn.configure(state=sync_state)
             close_allowed = (
                 export
                 and restore
@@ -1668,6 +1690,218 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
             clear_passphrase_widgets()
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _sync_user_error(exc: BaseException) -> str:
+        if isinstance(exc, sync_file_io.SyncFileRefused):
+            return exc.user_message
+        return _safe_user_error(exc, context="backup")
+
+    def run_sync_export() -> None:
+        if export_busy["active"] or restore_busy["active"] or restore_operation_in_progress():
+            return
+        if not CRYPTO_AVAILABLE:
+            tracker.ensure_status_banner().show_error(
+                "Install cryptography to export sync files: pip install cryptography"
+            )
+            return
+        try:
+            sync_file_io.assert_sync_vault_ready(tracker)
+        except sync_file_io.SyncFileRefused as exc:
+            tracker.ensure_status_banner().show_error(exc.user_message)
+            return
+        passphrase = getattr(tracker, "vault_passphrase", None) or ""
+        path = filedialog.asksaveasfilename(
+            parent=window,
+            title="Save encrypted sync file",
+            defaultextension=sync_file_io.SYNC_FILE_DEFAULT_SUFFIX,
+            filetypes=[
+                (
+                    "Integral sync file",
+                    f"*{sync_file_io.SYNC_FILE_DEFAULT_SUFFIX}",
+                ),
+                ("All files", "*.*"),
+            ],
+            initialfile=f"integral-sync-{datetime.now().strftime('%Y%m%d')}{sync_file_io.SYNC_FILE_DEFAULT_SUFFIX}",
+        )
+        if not path:
+            return
+        if not path.endswith(sync_file_io.SYNC_FILE_DEFAULT_SUFFIX):
+            path = path + sync_file_io.SYNC_FILE_DEFAULT_SUFFIX
+        if not _confirm_overwrite_encrypted(path):
+            return
+        if not prepare_restore_apply(tracker):
+            tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
+            return
+        try:
+            tracker.save_data(flush=True)
+        except OSError:
+            tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
+            return
+        export_busy["active"] = True
+        set_buttons_enabled(False, False)
+        indicator.start()
+
+        def worker() -> None:
+            try:
+                sync_file_io.export_sync_file(path, tracker, passphrase=passphrase)
+                tracker.root.after(0, lambda: on_sync_export_done(None, path))
+            except BaseException as exc:  # noqa: BLE001
+                tracker.root.after(0, lambda e=exc: on_sync_export_done(e, path))
+
+        def on_sync_export_done(exc: BaseException | None, dest_path: str) -> None:
+            export_busy["active"] = False
+            indicator.stop()
+            set_buttons_enabled(True, True)
+            if exc is not None:
+                tracker.ensure_status_banner().show_error(_sync_user_error(exc))
+                return
+            tracker.ensure_status_banner().show_success(
+                f"Sync file saved. {sync_file_io.SYNC_STRENGTH_NOTE}",
+                extra_actions=[("Open folder", lambda: _open_containing_folder(dest_path))],
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_sync_import_busy() -> None:
+        restore_busy["active"] = False
+        indicator.stop()
+        end_restore_operation(replay_queued_saves=True)
+        set_buttons_enabled(True, True)
+
+    def _present_sync_import_success(outcome: object, import_path: str) -> None:
+        from sync_merge import MergeResult
+
+        if not isinstance(outcome, MergeResult):
+            tracker.ensure_status_banner().show_error(GENERIC_RESTORE_ERROR)
+            return
+        try:
+            tracker.load_data()
+        except Exception:
+            tracker.ensure_status_banner().show_error(GENERIC_RESTORE_ERROR)
+            return
+        if getattr(tracker, "create_dashboard", None):
+            try:
+                tracker.create_dashboard()
+            except Exception:
+                pass
+        msg = "Sync import applied."
+        if outcome.noop:
+            msg = "Sync import finished — your data already matched this file."
+        if outcome.sync_conflicts_new:
+            msg += f" {outcome.sync_conflicts_new} item(s) need review on your computer."
+        tracker.ensure_status_banner().show_success(msg)
+        if messagebox.askyesno(
+            "Delete sync file?",
+            "Import succeeded. Delete the sync file from disk? "
+            "(Only if you no longer need to copy it elsewhere.)",
+            parent=window,
+            default=messagebox.NO,
+        ):
+            try:
+                os.remove(import_path)
+            except OSError:
+                tracker.ensure_status_banner().show_error(
+                    "Sync applied, but the file could not be deleted."
+                )
+
+    def _run_sync_import_worker(import_path: str, *, confirm_record_drop: bool) -> None:
+        passphrase = getattr(tracker, "vault_passphrase", None) or ""
+
+        def worker() -> None:
+            try:
+                outcome = sync_file_io.import_sync_file(
+                    tracker,
+                    import_path,
+                    passphrase=passphrase,
+                    confirm_record_drop=confirm_record_drop,
+                )
+                tracker.root.after(
+                    0,
+                    lambda o=outcome: on_sync_import_done(None, o, import_path, confirm_record_drop),
+                )
+            except BaseException as exc:  # noqa: BLE001
+                tracker.root.after(
+                    0,
+                    lambda e=exc: on_sync_import_done(e, None, import_path, confirm_record_drop),
+                )
+
+        def on_sync_import_done(
+            exc: BaseException | None,
+            outcome: object | None,
+            path: str,
+            confirmed_drop: bool,
+        ) -> None:
+            _finish_sync_import_busy()
+            if exc is not None:
+                tracker.ensure_status_banner().show_error(_sync_user_error(exc))
+                return
+            from sync_merge import MergeResult
+
+            if not isinstance(outcome, MergeResult):
+                tracker.ensure_status_banner().show_error(GENERIC_RESTORE_ERROR)
+                return
+            if outcome.result == "refused":
+                if outcome.reason == "record_count_drop" and not confirmed_drop:
+                    if messagebox.askyesno(
+                        "Sync would remove records",
+                        f"{outcome.user_message or 'Continue anyway?'}",
+                        parent=window,
+                        default=messagebox.NO,
+                    ):
+                        if not prepare_restore_apply(tracker):
+                            tracker.ensure_status_banner().show_error(GENERIC_RESTORE_ERROR)
+                            return
+                        restore_busy["active"] = True
+                        begin_restore_operation(tracker)
+                        set_buttons_enabled(False, False)
+                        indicator.start()
+                        _run_sync_import_worker(path, confirm_record_drop=True)
+                    return
+                tracker.ensure_status_banner().show_error(
+                    outcome.user_message or "Sync import was not applied."
+                )
+                return
+            _present_sync_import_success(outcome, path)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def run_sync_import() -> None:
+        if export_busy["active"] or restore_busy["active"] or restore_operation_in_progress():
+            return
+        if not CRYPTO_AVAILABLE:
+            tracker.ensure_status_banner().show_error(
+                "Install cryptography to import sync files: pip install cryptography"
+            )
+            return
+        try:
+            sync_file_io.assert_sync_vault_ready(tracker)
+        except sync_file_io.SyncFileRefused as exc:
+            tracker.ensure_status_banner().show_error(exc.user_message)
+            return
+        path = filedialog.askopenfilename(
+            parent=window,
+            title="Open encrypted sync file",
+            filetypes=[
+                (
+                    "Integral sync file",
+                    f"*{sync_file_io.SYNC_FILE_DEFAULT_SUFFIX}",
+                ),
+                ("All files", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        if not prepare_restore_apply(tracker):
+            tracker.ensure_status_banner().show_error(GENERIC_RESTORE_ERROR)
+            return
+        restore_busy["active"] = True
+        begin_restore_operation(tracker)
+        set_buttons_enabled(False, False)
+        indicator.start()
+        _run_sync_import_worker(path, confirm_record_drop=False)
+
+    sync_export_btn.configure(command=run_sync_export)
+    sync_import_btn.configure(command=run_sync_import)
 
     def backup_now() -> None:
         if export_busy["active"] or restore_operation_in_progress():
