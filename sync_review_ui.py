@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import sync_conflict_resolve as resolve
 import sync_review_copy as review_copy
 from sync_merge import INCOMING_SOURCE_LABEL, LOCAL_SOURCE_LABEL
-from sync_pane_ui import SHELL_CONTENT_SYNC
+SHELL_CONTENT_SYNC = "sync"
 
 if TYPE_CHECKING:
     from personal_dev_tracker import PersonalDevelopmentTracker
