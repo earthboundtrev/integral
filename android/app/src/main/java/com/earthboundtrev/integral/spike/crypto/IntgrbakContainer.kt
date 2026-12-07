@@ -24,6 +24,25 @@ object IntgrbakContainer {
     fun normalizePassphrase(passphrase: String): String =
         Normalizer.normalize(passphrase, Normalizer.Form.NFC)
 
+    fun packEncryptedBackup(zipBytes: ByteArray, passphrase: String): ByteArray {
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val iterations = KDF_ITERATIONS_DEFAULT
+        val normalized = normalizePassphrase(passphrase)
+        if (normalized.isBlank()) {
+            throw InvalidContainerException("Passphrase is required.")
+        }
+        val fernetKey = BackupKeyDerivation.deriveFernetKey(normalized, salt, iterations)
+        val token = Fernet.encrypt(zipBytes, fernetKey)
+        val header = ByteBuffer.allocate(MAGIC.size + 1 + 4 + 1 + salt.size + 8).order(ByteOrder.BIG_ENDIAN)
+        header.put(MAGIC)
+        header.put(FORMAT_VERSION.toByte())
+        header.putInt(iterations)
+        header.put(salt.size.toByte())
+        header.put(salt)
+        header.putLong(token.size.toLong())
+        return header.array().copyOf(header.position()) + token
+    }
+
     fun unpackEncryptedBackup(data: ByteArray, passphrase: String): ByteArray {
         val headerFloor = MAGIC.size + 1 + 4 + 1 + 1 + 8
         if (data.size < headerFloor) {

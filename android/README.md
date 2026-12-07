@@ -1,12 +1,12 @@
-# Integral Android spike (#389)
+# Integral Android companion (#396)
 
-Throwaway **read-only** prototype: unlock a desktop `.integral-sync.enc` (INTGRBAK / PBKDF2 600k) and list day entries, todos, and workout sessions. Not the #396 product app.
+Local-first **Integral** phone app: Capture, Workout, Today's log, and Sync. Encrypted on-device vault; export/import `.integral-sync.enc` files compatible with desktop (#386).
 
 ## Requirements
 
 - Android 8.0+ (**API 26+**)
-- JDK **17** for builds
-- Android SDK (CI uses `android-actions/setup-android`)
+- JDK **17**
+- Android SDK (CI: `android-actions/setup-android`)
 
 ## Build
 
@@ -17,34 +17,38 @@ cd android
 
 APK: `app/build/outputs/apk/debug/app-debug.apk`
 
-## Sideload (Trevor / dev phone)
+Release (unsigned debug-style artifact for sideload):
 
-Enable **Install unknown apps** for your file manager or `adb`, then:
+```bash
+./gradlew assembleRelease
+```
+
+## Sideload
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-1. Open **Integral Spike**.
-2. Choose an exported `.integral-sync.enc` from desktop (vault on; #386 export).
-3. Enter the same passphrase as on desktop.
-4. Browse read-only lists. **Lock** or kill the app — passphrase is required again.
+1. First launch: choose a **passphrase** (encrypts local data).
+2. After unlock, app opens on **Capture** (four bottom tabs).
+3. **Sync** → Export / Import encrypted sync files (same passphrase as desktop vault export when crossing devices).
+4. **Pair this phone** is stubbed until #387 — use file export/import.
+5. Kill and reopen → passphrase again; slow unlock shows **Unlocking your data…**
 
-## Tests (vectors)
-
-Matches Python fixtures in `tests/fixtures/sync_v1/`:
+## Tests
 
 ```bash
 ./gradlew testDebugUnitTest
 ```
 
-Fake rich bundles are **unit tests only** — do not ship test passphrases in release builds.
+Vectors align with `tests/fixtures/sync_v1/` and Python `INTGRBAK` (600k PBKDF2).
 
-## Security notes
+## Security
 
-- `FLAG_SECURE`, backups disabled, Keystore-wrapped storage for the encrypted container
-- No Play Services, telemetry, or network calls in the spike
+- `FLAG_SECURE`, backups disabled, Keystore-wrapped vault blob
+- No Play Services, telemetry, or network in v1
+- Kept-both merge review: desktop only — phone shows copy to open **More → Sync** on computer when needed
 
-## ADR
+## Spike history
 
-`docs/adr/011-android-kotlin-companion-spike.md`
+Read-only Kotlin spike: ADR `docs/adr/011-android-kotlin-companion-spike.md` (#389). This tree is the product v1 app (#396).

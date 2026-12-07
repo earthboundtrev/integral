@@ -15,10 +15,15 @@ import javax.crypto.spec.GCMParameterSpec
  * Persists the encrypted INTGRBAK container at rest (AES-GCM, key in Android Keystore).
  * Plaintext sync bundle bytes are never written to disk.
  */
-class EncryptedBundleStore(context: Context) {
+class EncryptedBundleStore(
+    context: Context,
+    private val keyAlias: String = KEY_ALIAS,
+    private val blobName: String = BLOB_NAME,
+    private val metaName: String = META_NAME,
+) {
     private val appContext = context.applicationContext
-    private val blobFile: File = File(appContext.filesDir, BLOB_NAME)
-    private val metaFile: File = File(appContext.filesDir, META_NAME)
+    private val blobFile: File = File(appContext.filesDir, blobName)
+    private val metaFile: File = File(appContext.filesDir, metaName)
 
     fun hasStoredContainer(): Boolean = blobFile.isFile && metaFile.isFile
 
@@ -47,13 +52,13 @@ class EncryptedBundleStore(context: Context) {
 
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        if (ks.containsAlias(KEY_ALIAS)) {
-            return (ks.getEntry(KEY_ALIAS, null) as KeyStore.SecretKeyEntry).secretKey
+        if (ks.containsAlias(keyAlias)) {
+            return (ks.getEntry(keyAlias, null) as KeyStore.SecretKeyEntry).secretKey
         }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         gen.init(
             KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
+                keyAlias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)

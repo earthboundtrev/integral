@@ -48,6 +48,31 @@ object Fernet {
         return cipher.doFinal(cipherText)
     }
 
+    fun encrypt(plain: ByteArray, fernetKeyUrlSafeB64: ByteArray): ByteArray {
+        val keyBytes = decodeFernetKey(String(fernetKeyUrlSafeB64, Charsets.US_ASCII))
+        val signingKey = keyBytes.copyOfRange(0, 16)
+        val encryptionKey = keyBytes.copyOfRange(16, 32)
+        val iv = ByteArray(IV_LEN)
+        java.security.SecureRandom().nextBytes(iv)
+        val ts = ByteArray(TS_LEN)
+        val now = System.currentTimeMillis() / 1000L
+        for (i in TS_LEN - 1 downTo 0) {
+            ts[i] = (now shr ((TS_LEN - 1 - i) * 8)).toByte()
+        }
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(encryptionKey, "AES"), IvParameterSpec(iv))
+        val cipherText = cipher.doFinal(plain)
+        val signed = ByteArray(1 + TS_LEN + IV_LEN + cipherText.size)
+        signed[0] = VERSION
+        System.arraycopy(ts, 0, signed, 1, TS_LEN)
+        System.arraycopy(iv, 0, signed, 1 + TS_LEN, IV_LEN)
+        System.arraycopy(cipherText, 0, signed, 1 + TS_LEN + IV_LEN, cipherText.size)
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(signingKey, "HmacSHA256"))
+        val hmac = mac.doFinal(signed)
+        return signed + hmac
+    }
+
     private fun decodeFernetKey(s: String): ByteArray {
         return Base64.getUrlDecoder().decode(padBase64(s.trim()))
     }

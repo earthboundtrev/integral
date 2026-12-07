@@ -26,6 +26,8 @@ data class TodoItem(
     val id: String,
     val title: String,
     val completed: Boolean,
+    val workDate: String = "",
+    val category: String = "",
 )
 
 data class WorkoutSession(
@@ -114,6 +116,8 @@ object SyncBundleParser {
                         id = o.optString("id", "todo-$i"),
                         title = o.optString("text", o.optString("title", "")),
                         completed = o.optBoolean("done", o.optBoolean("completed", false)),
+                        workDate = o.optString("work_date", ""),
+                        category = o.optString("category", ""),
                     ),
                 )
             }

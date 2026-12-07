@@ -1,0 +1,294 @@
+package com.earthboundtrev.integral.spike
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.earthboundtrev.integral.spike.local.PhoneLocalState
+import com.earthboundtrev.integral.spike.storage.PhoneVaultStore
+import com.earthboundtrev.integral.spike.sync.PhoneBundleMerge
+import com.earthboundtrev.integral.spike.sync.SyncBundleExporter
+import com.earthboundtrev.integral.spike.sync.SyncFileReader
+import com.earthboundtrev.integral.spike.telemetry.SpikeMetrics
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+
+class IntegralViewModel(app: Application) : AndroidViewModel(app) {
+    private val vault = PhoneVaultStore(app)
+    private val metrics = SpikeMetrics(app)
+
+    private val _uiState = MutableStateFlow<UiState>(
+        if (vault.hasVault()) {
+            UiState.NeedPassphrase(error = null)
+        } else {
+            UiState.SetupPassphrase
+        },
+    )
+    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private var localState: PhoneLocalState? = null
+    private var activePassphrase: String = ""
+    private var unlockJob: Job? = null
+    private var unlockGeneration = 0
+    var isInteractive: () -> Boolean = { true }
+
+    fun recordColdStart(processStartElapsedRealtime: Long) {
+        metrics.recordColdStartMs(processStartElapsedRealtime)
+    }
+
+    fun completeSetup(passphrase: String, confirm: String): String? {
+        if (passphrase.isBlank()) return getApplication<Application>().getString(R.string.passphrase_required)
+        if (passphrase != confirm) return "Passphrases don't match."
+        return try {
+            val state = PhoneLocalState.emptyNew()
+            vault.saveState(state, passphrase)
+            openUnlocked(state, passphrase)
+            null
+        } catch (e: PhoneVaultStore.VaultException) {
+            e.message
+        }
+    }
+
+    fun unlock(passphrase: String) {
+        unlockJob?.cancel()
+        val generation = ++unlockGeneration
+        unlockJob = viewModelScope.launch {
+            _uiState.value = UiState.Unlocking
+            val unlockStart = System.nanoTime()
+            val outcome = try {
+                withContext(Dispatchers.Default) {
+                    val state = vault.loadState(passphrase)
+                    UnlockOutcome.Ok(state)
+                }
+            } catch (_: CancellationException) {
+                return@launch
+            } catch (e: PhoneVaultStore.VaultException) {
+                UnlockOutcome.Failed(e.message ?: getApplication<Application>().getString(R.string.invalid_sync_file))
+            } catch (_: Exception) {
+                UnlockOutcome.Failed(getApplication<Application>().getString(R.string.invalid_sync_file))
+            }
+            if (generation != unlockGeneration) return@launch
+            metrics.recordUnlockMs((System.nanoTime() - unlockStart) / 1_000_000)
+            when (outcome) {
+                is UnlockOutcome.Failed -> _uiState.value = UiState.NeedPassphrase(outcome.message)
+                is UnlockOutcome.Ok -> {
+                    if (!isInteractive()) {
+                        _uiState.value = UiState.NeedPassphrase(null)
+                        return@launch
+                    }
+                    openUnlocked(outcome.state, passphrase)
+                }
+            }
+        }
+    }
+
+    private fun openUnlocked(state: PhoneLocalState, passphrase: String) {
+        localState = state
+        activePassphrase = passphrase
+        _uiState.value = UiState.Main(
+            state = state,
+            selectedTab = MainTab.Capture,
+            syncMessage = null,
+        )
+    }
+
+    fun selectTab(tab: MainTab) {
+        val current = _uiState.value
+        if (current is UiState.Main) {
+            _uiState.value = current.copy(selectedTab = tab)
+        }
+    }
+
+    fun addCapture(text: String, workDate: String, category: String) {
+        mutate { it.addCaptureTodo(text, workDate, category) }
+    }
+
+    fun finishTodo(id: String) {
+        mutate { it.finishTodo(id) }
+    }
+
+    fun finishTodoWithCategory(id: String, category: String) {
+        mutate { it.assignCategoryAndFinish(id, category) }
+    }
+
+    fun saveDayRating(category: String, rating: Int, notes: String) {
+        val today = localState?.todayIso() ?: return
+        mutate { it.saveDayRating(today, category, rating, notes) }
+    }
+
+    fun adjustWorkoutReps(delta: Int) {
+        mutate {
+            it.lastWorkoutReps = (it.lastWorkoutReps + delta).coerceAtLeast(0)
+        }
+    }
+
+    fun repeatLastWorkout(): String? {
+        var message: String? = null
+        mutate {
+            message = it.repeatLastSession()
+        }
+        return message
+    }
+
+    fun saveWorkout(): String? {
+        var message: String? = null
+        mutate {
+            message = it.saveWorkout(it.lastWorkoutReps)
+        }
+        return message
+    }
+
+    fun exportSyncTo(uri: Uri) {
+        val state = localState ?: return
+        val pass = activePassphrase
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = SyncBundleExporter.exportEncryptedSyncFile(state, pass)
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                    } ?: return@withContext "Could not write export file."
+                    null
+                } catch (e: Exception) {
+                    e.message ?: "Export failed."
+                }
+            }
+            publishSyncMessage(result ?: "Sync file exported. Copy it to your computer or another device.")
+        }
+    }
+
+    fun importSyncFrom(uri: Uri, passphrase: String) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = readUriBytes(uri) ?: return@withContext getApplication<Application>().getString(
+                        R.string.invalid_sync_file,
+                    )
+                    val unlocked = SyncFileReader.unlockContainer(bytes, passphrase)
+                    if (unlocked is SyncFileReader.UnlockResult.Error) {
+                        return@withContext unlocked.message
+                    }
+                    val bundle = (unlocked as SyncFileReader.UnlockResult.Success).bundle
+                    val state = localState ?: return@withContext "Unlock the app first."
+                    val summary = PhoneBundleMerge.applyIncoming(state, bundle)
+                    vault.saveState(state, activePassphrase)
+                    localState = state
+                    emitMain(state)
+                    buildImportMessage(summary)
+                } catch (_: Exception) {
+                    getApplication<Application>().getString(R.string.invalid_sync_file)
+                }
+            }
+            publishSyncMessage(msg)
+        }
+    }
+
+    private fun buildImportMessage(summary: PhoneBundleMerge.MergeSummary): String {
+        val parts = mutableListOf<String>()
+        if (summary.dayEntriesAdded > 0) {
+            parts.add("${summary.dayEntriesAdded} day entries")
+        }
+        if (summary.todosAdded > 0) parts.add("${summary.todosAdded} todos")
+        if (summary.workoutsAdded > 0) parts.add("${summary.workoutsAdded} workouts")
+        val base = if (parts.isEmpty()) {
+            "Nothing new to merge from that file."
+        } else {
+            "Imported ${parts.joinToString(", ")}."
+        }
+        return if (summary.needsDesktopReview) {
+            "$base For kept-both review, open Integral on your computer → More → Sync."
+        } else {
+            base
+        }
+    }
+
+    fun stubPairingMessage(): String =
+        "Device pairing (#387) is not on this build. Use Export / Import sync files for now."
+
+    fun lockFromBackground() {
+        if (_uiState.value is UiState.Main) {
+            lock()
+        }
+    }
+
+    fun lock() {
+        unlockJob?.cancel()
+        unlockGeneration++
+        localState = null
+        activePassphrase = ""
+        _uiState.value = UiState.NeedPassphrase(null)
+    }
+
+    private fun mutate(block: (PhoneLocalState) -> Unit) {
+        val state = localState ?: return
+        block(state)
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                vault.saveState(state, activePassphrase)
+                emitMain(state)
+            } catch (_: Exception) {
+                // Keep UI state; user can retry save via next action
+            }
+        }
+    }
+
+    private fun emitMain(state: PhoneLocalState) {
+        val current = _uiState.value
+        if (current is UiState.Main) {
+            _uiState.value = current.copy(state = state)
+        }
+    }
+
+    private fun publishSyncMessage(message: String) {
+        val current = _uiState.value
+        if (current is UiState.Main) {
+            _uiState.value = current.copy(syncMessage = message)
+        }
+    }
+
+    private suspend fun readUriBytes(uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
+        try {
+            getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                val max = SyncFileReader.MAX_CONTAINER_BYTES
+                val chunk = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0L
+                while (true) {
+                    val n = input.read(chunk)
+                    if (n < 0) break
+                    total += n
+                    if (total > max) return@withContext null
+                    out.write(chunk, 0, n)
+                }
+                if (total == 0L) null else out.toByteArray()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private sealed interface UnlockOutcome {
+        data class Failed(val message: String) : UnlockOutcome
+        data class Ok(val state: PhoneLocalState) : UnlockOutcome
+    }
+
+    enum class MainTab { Capture, Workout, Today, Sync }
+
+    sealed interface UiState {
+        data object SetupPassphrase : UiState
+        data class NeedPassphrase(val error: String?) : UiState
+        data object Unlocking : UiState
+        data class Main(
+            val state: PhoneLocalState,
+            val selectedTab: MainTab,
+            val syncMessage: String?,
+        ) : UiState
+    }
+}
