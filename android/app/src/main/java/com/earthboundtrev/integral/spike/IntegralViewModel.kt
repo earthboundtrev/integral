@@ -440,7 +440,10 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
 
     fun lockFromBackground() {
         if (safPickerInFlight > 0) return
-        if (isImportInProgress()) return
+        if (isImportInProgress()) {
+            flushPendingVaultForExit()
+            return
+        }
         if (_uiState.value is UiState.Main) {
             beginLockSession()
         }
