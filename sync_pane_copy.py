@@ -1,0 +1,114 @@
+"""User-facing copy for the desktop Sync pane (#388). No Tk imports."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import safety_backup
+from sync_merge import MergeResult
+
+SYNC_PANE_TITLE = "Sync"
+SYNC_PANE_INTRO = (
+    "Move day entries, todos, and workout records between your computer and phone "
+    "with encrypted sync files."
+)
+NO_PHONE_FALLBACK = (
+    "No phone yet? Use Export file / Import file instead. "
+    "If the code is wrong or has expired, nothing is shared."
+)
+LISTENER_QUIET_LINE = (
+    "Integral only listens for your phone while this screen is open. "
+    "No internet and no account are used."
+)
+PAIRING_STUB_TOOLTIP = "Phone pairing arrives in a later update."
+SYNC_NOW_LABEL = "Sync now"
+EXPORT_FILE_LABEL = "Export file…"
+IMPORT_FILE_LABEL = "Import file…"
+HOW_TO_RESTORE_PREFIX = "How to restore: "
+HOW_TO_RESTORE_BODY = (
+    "More → Backup → Restore, pick the pre-sync copy. "
+    "Restoring replaces what is on this computer now and asks first."
+)
+NEEDS_REVIEW_BANNER = "Some synced items need review on this computer — nothing was lost."
+LAST_SYNC_NONE = "Last sync: none yet."
+SYNCING_LABEL = "Syncing…"
+SYNC_STOPPED_NOTHING_CHANGED = "Sync stopped before anything changed."
+EXPORT_OK_PREFIX = "Sync file saved."
+IMPORT_CANCELLED = "Import cancelled — nothing was changed."
+
+
+def safety_backups_display_label(folder_basename: str) -> str:
+    """UX path: Safety backups › pre-sync-<date-time>."""
+    return f"Safety backups › {folder_basename}"
+
+
+def backup_success_note(folder_basename: str) -> str:
+    return (
+        "Backed up first. A copy of your data was saved before this sync changed anything: "
+        f"{safety_backups_display_label(folder_basename)}."
+    )
+
+
+def _needs_review_count(sync_conflicts: dict[str, Any] | None) -> int:
+    items = (sync_conflicts or {}).get("items") or []
+    count = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("status") or "") == "needs_review":
+            count += 1
+    return count
+
+
+def needs_review_banner_visible(sync_conflicts: dict[str, Any] | None) -> bool:
+    return _needs_review_count(sync_conflicts) > 0
+
+
+def format_import_result_line(outcome: MergeResult) -> str:
+    """Plain result line — never say conflict or error for keep-both."""
+    if outcome.result == "refused":
+        if outcome.reason in ("pre_sync_backup_failed", "vault_locked", "sync_intro_refused"):
+            return outcome.user_message or SYNC_STOPPED_NOTHING_CHANGED
+        return outcome.user_message or SYNC_STOPPED_NOTHING_CHANGED
+    if outcome.noop:
+        return "Nothing changed — your data already matched this file."
+    parts: list[str] = ["From phone: changes applied"]
+    if outcome.sync_conflicts_new > 0:
+        n = outcome.sync_conflicts_new
+        kept = "1 kept both" if n == 1 else f"{n} kept both"
+        parts.append(kept)
+    return " · ".join(parts)
+
+
+def latest_last_sync_at(sync_state: dict[str, Any] | None) -> str | None:
+    peers = (sync_state or {}).get("peers") or {}
+    best: str | None = None
+    if not isinstance(peers, dict):
+        return None
+    for peer_blob in peers.values():
+        if not isinstance(peer_blob, dict):
+            continue
+        ts = str(peer_blob.get("last_sync_at") or "").strip()
+        if not ts:
+            continue
+        if best is None or ts > best:
+            best = ts
+    return best
+
+
+def format_last_sync_line(exported_at_iso: str | None) -> str:
+    if not exported_at_iso:
+        return LAST_SYNC_NONE
+    text = str(exported_at_iso).strip()
+    if not text:
+        return LAST_SYNC_NONE
+    return f"Last sync: {text}"
+
+
+def newest_pre_sync_folder_basename() -> str | None:
+    dirs = safety_backup._pre_sync_backup_dirs()
+    if not dirs:
+        return None
+    dirs.sort(key=lambda path: os.path.getmtime(path), reverse=True)
+    return os.path.basename(dirs[0])

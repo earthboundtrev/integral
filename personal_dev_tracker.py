@@ -267,6 +267,7 @@ class PersonalDevelopmentTracker:
         self._footer_more_btn: ttk.Button | None = None
         self._content_build_generation = 0
         self._content_build_busy: BusyIndicator | None = None
+        self._shell_content_mode = "today"
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -2109,6 +2110,13 @@ class PersonalDevelopmentTracker:
             self._refresh_header_chrome()
         
         self._build_content(recompute=True)
+        if getattr(self, "_shell_content_mode", "today") == "sync":
+            from sync_pane_ui import mount_sync_pane
+
+            if self._content_pane is not None and self._content_pane.winfo_exists():
+                for child in self._content_pane.winfo_children():
+                    child.destroy()
+                mount_sync_pane(self._content_pane, self)
         self._dashboard_ready = True
     
     def _restore_content_focus(self) -> None:
@@ -2410,11 +2418,24 @@ class PersonalDevelopmentTracker:
             del self._open_windows[window_key]
 
         if window_key == "today":
+            from backup_dialog_ui import restore_operation_in_progress
+
+            if restore_operation_in_progress():
+                self.ensure_status_banner().show_error(
+                    "Wait for sync to finish before leaving this screen."
+                )
+                return
+            was_sync = getattr(self, "_shell_content_mode", "today") == "sync"
+            self._shell_content_mode = "today"
             if nav_id:
                 set_sidebar_active(self, nav_id)
             self.root.lift()
             self.root.focus_force()
             if self._content_pane and self._content_pane.winfo_exists():
+                if not self._dashboard_ready:
+                    self.create_dashboard()
+                elif was_sync:
+                    self._build_content(recompute=True)
                 self._content_pane.focus_set()
         elif window_key == "fitness":
             if nav_items.deep_work_blocks_action(self, item_id="fitness_hub"):
@@ -2467,6 +2488,8 @@ class PersonalDevelopmentTracker:
         Issue #135: Chunked build with BusyIndicator (180ms delay).
         """
         if self._content_pane is None or not self._content_pane.winfo_exists():
+            return
+        if getattr(self, "_shell_content_mode", "today") == "sync":
             return
         
         focused_widget = self.root.focus_get()
@@ -4168,6 +4191,11 @@ class PersonalDevelopmentTracker:
 
     def show_backup(self) -> None:
         show_backup_dialog(self)
+
+    def show_sync(self) -> None:
+        from sync_pane_ui import open_sync_pane
+
+        open_sync_pane(self)
 
     def show_security(self) -> None:
         show_security_dialog(self)
