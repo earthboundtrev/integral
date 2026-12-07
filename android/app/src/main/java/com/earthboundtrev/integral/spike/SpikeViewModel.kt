@@ -112,8 +112,18 @@ class SpikeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun lockFromBackground() {
-        if (_uiState.value !is UiState.Unlocked) return
-        lock()
+        when (_uiState.value) {
+            is UiState.Unlocked -> lock()
+            is UiState.Unlocking -> {
+                unlockJob?.cancel()
+                unlockGeneration++
+                _uiState.value = UiState.NeedPassphrase(
+                    fileLabel = selectedUri?.lastPathSegment ?: "stored sync file",
+                    pickedNewFile = false,
+                )
+            }
+            else -> Unit
+        }
     }
 
     fun lock() {
@@ -123,10 +133,6 @@ class SpikeViewModel(app: Application) : AndroidViewModel(app) {
             fileLabel = selectedUri?.lastPathSegment ?: "stored sync file",
             pickedNewFile = false,
         )
-    }
-
-    fun clearSelectedFile() {
-        selectedUri = null
     }
 
     private suspend fun resolveContainerBytes(): ContainerBytes = withContext(Dispatchers.IO) {

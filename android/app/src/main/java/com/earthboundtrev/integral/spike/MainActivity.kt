@@ -60,10 +60,7 @@ class MainActivity : ComponentActivity() {
                                 onPickFile = if (s.pickedNewFile && s.error == null) {
                                     null
                                 } else {
-                                    {
-                                        viewModel.clearSelectedFile()
-                                        openSyncFile.launch(arrayOf("*/*"))
-                                    }
+                                    { openSyncFile.launch(arrayOf("*/*")) }
                                 },
                             )
 
