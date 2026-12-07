@@ -26,6 +26,8 @@ LISTEN_BACKLOG = 1
 READ_TIMEOUT_SEC = 30.0
 MAX_SYNC_PAYLOAD_BYTES = 512 * 1024 * 1024
 _APPLIED_TRANSFER_CACHE: dict[str, float] = {}
+PayloadHandler = Callable[[bytes, pairing_store.PairedPeer], bool]
+_SYNC_PAYLOAD_HANDLER: PayloadHandler | None = None
 
 
 class SyncNetError(Exception):
@@ -122,6 +124,11 @@ def _temp_identity_for_client() -> pairing_store.DesktopIdentity:
     return pairing_store.DesktopIdentity(cert_pem=cert_pem, key_pem=key_pem, fingerprint_hex=fp)
 
 
+def set_sync_payload_handler(handler: PayloadHandler | None) -> None:
+    global _SYNC_PAYLOAD_HANDLER
+    _SYNC_PAYLOAD_HANDLER = handler
+
+
 def _pem_temp_paths(cert_pem: str, key_pem: str) -> tuple[str, str]:
     cert_file = tempfile.NamedTemporaryFile(mode="w", suffix=".pem", delete=False)
     key_file = tempfile.NamedTemporaryFile(mode="w", suffix=".pem", delete=False)
@@ -138,19 +145,44 @@ def _pem_temp_paths(cert_pem: str, key_pem: str) -> tuple[str, str]:
     return cert_path, key_path
 
 
-def _ssl_server_context(identity: pairing_store.DesktopIdentity) -> ssl.SSLContext:
+def _write_ca_bundle(pem_certs: list[str]) -> str:
+    fd, path = tempfile.mkstemp(suffix=".pem")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        for pem in pem_certs:
+            handle.write(str(pem).strip())
+            handle.write("\n")
+    return path
+
+
+def _ssl_server_context(
+    identity: pairing_store.DesktopIdentity,
+    *,
+    trusted_client_pems: list[str] | None = None,
+) -> ssl.SSLContext:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     cert_path, key_path = _pem_temp_paths(identity.cert_pem, identity.key_pem)
+    ca_path: str | None = None
     try:
         ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+        clients = [p.strip() for p in (trusted_client_pems or []) if str(p).strip()]
+        if clients:
+            ca_path = _write_ca_bundle(clients)
+            ctx.load_verify_locations(cafile=ca_path)
+            ctx.verify_mode = ssl.CERT_REQUIRED
+        else:
+            ctx.verify_mode = ssl.CERT_NONE
     finally:
         for path in (cert_path, key_path):
             try:
                 os.remove(path)
             except OSError:
                 pass
-    ctx.verify_mode = ssl.CERT_NONE
+        if ca_path:
+            try:
+                os.remove(ca_path)
+            except OSError:
+                pass
     return ctx
 
 
@@ -475,9 +507,16 @@ class SyncNetListener:
         self, conn: socket.socket, identity: pairing_store.DesktopIdentity
     ) -> None:
         peers = {p.cert_fingerprint: p for p in pairing_store.list_paired_peers()}
-        ctx = _ssl_server_context(identity)
-        ssl_sock = ctx.wrap_socket(conn, server_side=True)
+        ctx = _ssl_server_context(
+            identity,
+            trusted_client_pems=[p.cert_pem for p in peers.values()],
+        )
+        try:
+            ssl_sock = ctx.wrap_socket(conn, server_side=True)
+        except ssl.SSLError:
+            return
         ssl_sock.settimeout(READ_TIMEOUT_SEC)
+        peer_fp = self._peer_fp_from_socket(ssl_sock)
         line = _read_line(ssl_sock)
         if not line:
             return
@@ -488,10 +527,6 @@ class SyncNetListener:
         if msg.get("type") != "sync_push":
             _write_line(ssl_sock, {"type": "sync_refused", "reason": "protocol"})
             return
-        peer_fp = str(msg.get("cert_fp") or "").strip().lower()
-        cert_pem = str(msg.get("cert_pem") or "").strip()
-        if cert_pem:
-            peer_fp = pairing_store.cert_fingerprint_hex(cert_pem)
         length = int(msg.get("length") or 0)
         digest = str(msg.get("sha256") or "").strip().lower()
         if peer_fp not in peers:
@@ -537,6 +572,17 @@ class SyncNetListener:
             return
         if end_msg.get("type") != "sync_end":
             _write_line(ssl_sock, {"type": "sync_refused", "reason": "protocol"})
+            return
+        handler = _SYNC_PAYLOAD_HANDLER
+        if handler is None or not handler(payload, peer):
+            _write_line(
+                ssl_sock,
+                {
+                    "type": "sync_refused",
+                    "reason": "not_applied",
+                    "message": pairing_store.CONNECTION_DROPPED_MSG,
+                },
+            )
             return
         with self._lock:
             record = _TransferRecord(sha256_hex=digest, applied_at_unix=time.time())
@@ -616,14 +662,7 @@ def client_push_sync_payload(
         _assert_peer_fingerprint(ssl_sock, server_fingerprint)
         _write_line(
             ssl_sock,
-            {
-                "type": "sync_push",
-                "length": length,
-                "sha256": digest,
-                "v": PROTOCOL_VERSION,
-                "cert_fp": client_identity.fingerprint_hex,
-                "cert_pem": client_identity.cert_pem,
-            },
+            {"type": "sync_push", "length": length, "sha256": digest, "v": PROTOCOL_VERSION},
         )
         to_send = payload[:length]
         ssl_sock.sendall(to_send)

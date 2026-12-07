@@ -209,6 +209,40 @@ def mount_phone_pairing(
 
     listener.set_confirm_callback(on_pending_confirm)
 
+    def _wifi_payload_handler(payload: bytes, _peer: pairing_store.PairedPeer) -> bool:
+        passphrase = _passphrase()
+        if not passphrase.strip():
+            return False
+        try:
+            bundle, incoming_bytes = sync_file_io.read_sync_bundle_from_container_bytes(
+                payload, passphrase
+            )
+        except sync_file_io.SyncFileRefused:
+            return False
+        from sync_merge import apply_bundle_merge_to_tracker
+
+        try:
+            outcome = apply_bundle_merge_to_tracker(
+                tracker,
+                bundle,
+                incoming_sync_bytes=incoming_bytes,
+            )
+        except Exception:
+            return False
+        if outcome.result == "refused":
+            return False
+        try:
+            tracker.load_data()
+        except Exception:
+            return False
+        pane_state.get("result_var") and pane_state["result_var"].set(
+            copy.format_import_result_line(outcome)
+        )
+        on_paired_changed()
+        return True
+
+    sync_net.set_sync_payload_handler(_wifi_payload_handler)
+
     def unpair_all() -> None:
         if not pairing_store.list_paired_peers():
             return
@@ -229,6 +263,7 @@ def mount_phone_pairing(
 
     def on_destroy(_event: tk.Event) -> None:
         listener.set_confirm_callback(None)
+        sync_net.set_sync_payload_handler(None)
         _stop_listener()
 
     parent.bind("<Destroy>", on_destroy, add="+")

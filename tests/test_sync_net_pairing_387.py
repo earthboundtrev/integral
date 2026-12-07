@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import ssl
 import threading
 import time
 import uuid
@@ -21,8 +22,10 @@ def pairing_env(tmp_path, monkeypatch):
     passphrase = "test-vault-passphrase"
     pairing_store.unpair_all(passphrase)
     sync_net._APPLIED_TRANSFER_CACHE.clear()
+    sync_net.set_sync_payload_handler(lambda _payload, _peer: True)
     yield {"passphrase": passphrase, "tmp": tmp_path}
     sync_net.shared_listener().stop()
+    sync_net.set_sync_payload_handler(None)
     sync_net._APPLIED_TRANSFER_CACHE.clear()
 
 
@@ -115,14 +118,14 @@ def test_unpaired_sync_refused(pairing_env):
     )
     listener.start_sync(passphrase)
     stranger = _temp_client()
-    result = sync_net.client_push_sync_payload(
-        host=listener.status.bind_host,
-        port=listener.status.port,
-        server_fingerprint=desktop.fingerprint_hex,
-        client_identity=stranger,
-        payload=b"fake-sync-container-bytes",
-    )
-    assert result["type"] == "sync_refused"
+    with pytest.raises((ssl.SSLError, ConnectionResetError, sync_net.SyncNetError)):
+        sync_net.client_push_sync_payload(
+            host=listener.status.bind_host,
+            port=listener.status.port,
+            server_fingerprint=desktop.fingerprint_hex,
+            client_identity=stranger,
+            payload=b"fake-sync-container-bytes",
+        )
     listener.stop()
 
 

@@ -196,6 +196,28 @@ def parse_sync_inner_zip(zip_bytes: bytes) -> dict[str, Any]:
     return bundle
 
 
+def read_sync_bundle_from_container_bytes(
+    container: bytes,
+    passphrase: str,
+) -> tuple[dict[str, Any], bytes]:
+    """Decrypt in-memory INTGRBAK sync container (Wi‑Fi / tests)."""
+    if len(container) <= 0:
+        raise SyncFileRefused("empty_file", SYNC_WRONG_FILE_MSG)
+    if len(container) > backup.ENCRYPTED_BACKUP_MAX_CONTAINER_BYTES:
+        raise SyncFileRefused("oversized_file", SYNC_WRONG_FILE_MSG)
+    if not backup.is_encrypted_backup_blob(container[: len(backup.ENCRYPTED_BACKUP_MAGIC)]):
+        raise SyncFileRefused("invalid_container", SYNC_WRONG_FILE_MSG)
+    inner_zip = decrypt_sync_container(container, passphrase)
+    bundle = parse_sync_inner_zip(inner_zip)
+    incoming_bytes = json.dumps(
+        bundle,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return bundle, incoming_bytes
+
+
 def read_sync_bundle_file(path: str, passphrase: str) -> tuple[dict[str, Any], bytes]:
     """Decrypt sync file and return bundle dict plus canonical bundle bytes for safety copies."""
     container = _read_bounded_file(path)
