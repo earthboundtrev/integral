@@ -257,7 +257,11 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 setImportInProgress(false)
             }
-            publishSyncMessage(msg)
+            if (!isInteractive()) {
+                lock()
+            } else {
+                publishSyncMessage(msg)
+            }
         }
     }
 
