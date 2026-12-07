@@ -34,8 +34,16 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         @Volatile
         private var vaultSessionEpoch: Int = 0
 
+        @Volatile
+        private var exitFlushJob: Job? = null
+
         private fun beginVaultSession() {
             vaultSessionEpoch++
+        }
+
+        private fun cancelExitFlushJob() {
+            exitFlushJob?.cancel()
+            exitFlushJob = null
         }
     }
 
@@ -326,14 +334,15 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
                     return@withContext
                 }
                 vault.saveState(working, pass)
+                cancelExitFlushJob()
+                importExitSnapshot = null
+                beginVaultSession()
                 persisted = true
             }
         }
         if (!persisted || importGen != sessionGeneration) {
             return "Import could not be saved. Your captures were kept — try import again."
         }
-        importExitSnapshot = null
-        beginVaultSession()
         localState = working
         publishMain(working)
         return buildImportMessage(summary)
@@ -391,7 +400,8 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     fun flushPendingVaultForExit() {
         val snapshot: PhoneLocalState
         val pass: String
-        if (isImportInProgress()) {
+        val importAbortFlush = isImportInProgress()
+        if (importAbortFlush) {
             val cached = importExitSnapshot
             if (cached == null) {
                 return
@@ -410,9 +420,13 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         }
         val epoch = vaultSessionEpoch
         val store = vault
-        exitFlushScope.launch(NonCancellable) {
+        cancelExitFlushJob()
+        exitFlushJob = exitFlushScope.launch(NonCancellable) {
             vaultIoMutex.withLock {
                 if (epoch != vaultSessionEpoch) {
+                    return@launch
+                }
+                if (importAbortFlush && importExitSnapshot == null) {
                     return@launch
                 }
                 try {
