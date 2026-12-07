@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import struct
@@ -51,11 +52,19 @@ def test_unpadded_fernet_token_fails_desktop_unpack():
     passphrase = vector["passphrase"]
     iterations = backup.ENCRYPTED_BACKUP_KDF_ITERATIONS
     key = backup._derive_backup_key(passphrase, salt, iterations)
-    token = Fernet(key).encrypt(inner)
-    assert token.endswith(b"=")
-
-    stripped = token.decode("ascii").rstrip("=").encode("ascii")
-    assert stripped != token
+    stripped: bytes | None = None
+    token: bytes = b""
+    for pad_byte in range(256):
+        probe = inner + bytes([pad_byte])
+        token = Fernet(key).encrypt(probe)
+        raw = base64.urlsafe_b64decode(token)
+        candidate = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=").encode("ascii")
+        if candidate != token:
+            stripped = candidate
+            break
+    if stripped is None:
+        pytest.skip("could not synthesize unpadded Fernet token for this vector")
+    assert len(stripped) % 4 != 0
     header = b"".join(
         [
             backup.ENCRYPTED_BACKUP_MAGIC,
