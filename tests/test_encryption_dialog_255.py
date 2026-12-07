@@ -157,8 +157,12 @@ def test_change_passphrase_failure_restores_old_passphrase(tk_root, request):
         side_effect=[old_pass, "new-pass", "new-pass"],
     ):
         with patch("personal_dev_tracker.save_data_file", side_effect=OSError("save blocked")):
-            show_security_dialog(tracker)
-            _click_button(tk_root, "Change passphrase")
+            with patch(
+                "progression.fitness_store_io.rewrap_fitness_envelope_passphrase",
+            ) as rewrap:
+                show_security_dialog(tracker)
+                _click_button(tk_root, "Change passphrase")
+                rewrap.assert_not_called()
 
     assert tracker.vault_passphrase == old_pass
     load_data_file(data_path, old_pass)
