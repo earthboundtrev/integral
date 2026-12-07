@@ -285,9 +285,13 @@ def _install_encrypted_envelope_over_plain(
                 and hold_file
                 and os.path.isfile(hold_file)
             ):
-                with contextlib.suppress(OSError):
+                try:
                     os.replace(hold_file, dest)
-                hold_file = None
+                except OSError:
+                    pass
+                else:
+                    if os.path.isfile(dest):
+                        hold_file = None
             if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
                 break
             gc.collect()
