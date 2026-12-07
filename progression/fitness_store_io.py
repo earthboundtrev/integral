@@ -334,6 +334,9 @@ def save_fitness_store_file(
                 handle.flush()
                 os.fsync(handle.fileno())
             if os.path.exists(path):
+                if os.path.exists(bak_path):
+                    os.remove(bak_path)
+                shutil.copy2(path, bak_path)
                 if is_plain_sqlite_file(path):
                     _remove_path_with_lock_retry(path)
                     prior_removed = True
@@ -355,9 +358,9 @@ def save_fitness_store_file(
                     os.remove(temp_path)
                 except OSError:
                     pass
-            if prior_removed and os.path.exists(bak_path) and not os.path.exists(path):
+            if prior_removed and not os.path.exists(path) and os.path.exists(bak_path):
                 try:
-                    os.replace(bak_path, path)
+                    shutil.copy2(bak_path, path)
                 except OSError:
                     pass
             raise
@@ -468,6 +471,7 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
     backup_path = _verified_migrate_backup_path(db_path)
     read_path = db_path
     staging_path = f"{db_path}.migrate-plain-src-{os.getpid()}"
+    migrated_ok = False
     try:
         try:
             shutil.copy2(db_path, backup_path)
@@ -490,6 +494,7 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
             clear_all_memory_connections()
             _release_plain_sqlite_disk_lock(db_path)
             save_fitness_store_file(db_path, conn, encrypted=True, passphrase=passphrase)
+            migrated_ok = True
         finally:
             conn.close()
             drop_memory_connection(db_path)
@@ -505,7 +510,7 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
         with contextlib.suppress(OSError):
             if os.path.isfile(staging_path) and staging_path != db_path:
                 os.remove(staging_path)
-        if os.path.isfile(backup_path):
+        if migrated_ok and os.path.isfile(backup_path):
             try:
                 os.remove(backup_path)
             except OSError as exc:
