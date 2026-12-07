@@ -447,7 +447,8 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         unlock: str | None = None
         fitness_rewrapped = False
 
-        def _restore_passphrase_after_failed_change() -> None:
+        def _restore_passphrase_after_failed_change() -> BaseException | None:
+            rollback_err: BaseException | None = None
             if fitness_rewrapped and unlock:
                 try:
                     from progression.db import get_fitness_db_path
@@ -462,8 +463,8 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                         old_passphrase=new,
                         new_passphrase=unlock,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    rollback_err = exc
             tracker.vault_passphrase = prev_passphrase
             from progression.fitness_store_io import configure_fitness_vault
 
@@ -471,6 +472,7 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 encryption_enabled=True,
                 passphrase=tracker.vault_passphrase or unlock,
             )
+            return rollback_err
 
         try:
             payload = tracker._payload()
@@ -494,13 +496,29 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             configure_fitness_vault(encryption_enabled=True, passphrase=new)
             save_err = _save_security_settings()
             if save_err is not None:
-                _restore_passphrase_after_failed_change()
-                messagebox.showerror("Failed", str(save_err))
+                rollback_err = _restore_passphrase_after_failed_change()
+                detail = str(save_err)
+                if rollback_err is not None:
+                    detail = (
+                        f"{detail}\n\n"
+                        "Workout data could not be restored to the previous passphrase. "
+                        "Your journal still uses the old passphrase; contact support if "
+                        f"workouts fail to open.\n({rollback_err})"
+                    )
+                messagebox.showerror("Failed", detail)
                 return
             messagebox.showinfo("Updated", "Passphrase changed.")
         except Exception as exc:  # noqa: BLE001
-            _restore_passphrase_after_failed_change()
-            messagebox.showerror("Failed", str(exc))
+            rollback_err = _restore_passphrase_after_failed_change()
+            detail = str(exc)
+            if rollback_err is not None:
+                detail = (
+                    f"{detail}\n\n"
+                    "Workout data could not be restored to the previous passphrase. "
+                    "Your journal still uses the old passphrase; contact support if "
+                    f"workouts fail to open.\n({rollback_err})"
+                )
+            messagebox.showerror("Failed", detail)
 
     enc_buttons = ttk.Frame(inner)
     enc_buttons.pack(fill=tk.X, padx=15, pady=(8, 12))

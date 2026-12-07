@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -329,17 +330,35 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
 
     fun lockFromBackground() {
         if (safPickerInFlight > 0) return
+        if (isImportInProgress()) return
         if (_uiState.value is UiState.Main) {
             lock()
         }
     }
 
     fun lock() {
+        if (isImportInProgress()) return
         unlockJob?.cancel()
         unlockGeneration++
-        sessionGeneration++
+
         saveJob?.cancel()
         saveJob = null
+
+        val state = localState
+        val pass = activePassphrase
+        if (state != null && pass.isNotBlank()) {
+            runBlocking(Dispatchers.IO) {
+                saveMutex.withLock {
+                    try {
+                        vault.saveState(state, pass)
+                    } catch (_: Exception) {
+                        // Best-effort flush before session ends
+                    }
+                }
+            }
+        }
+
+        sessionGeneration++
         localState = null
         activePassphrase = ""
         _uiState.value = UiState.NeedPassphrase(null)
