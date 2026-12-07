@@ -583,9 +583,7 @@ def _sweep_fitness_pre_restore_snap(container_dir: str) -> None:
         if live_complete is True:
             _remove_snapshot(snap)
             return
-        if live_complete is None:
-            _log_startup_restore_snap_deferred()
-            return
+        # None with passphrase set means decrypt/open failed (corrupt), not locked — try snap.
     if _live_fitness_db_complete(fitness_path) is True:
         _remove_snapshot(snap)
         return

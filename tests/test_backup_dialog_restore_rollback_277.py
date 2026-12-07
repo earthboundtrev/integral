@@ -833,6 +833,48 @@ def test_fitness_snap_sweep_after_vault_unlock_not_only_at_startup(tmp_path):
     assert not snap_file.exists()
 
 
+def test_startup_restores_snap_when_encrypted_live_unopenable_and_unlocked(
+    tmp_path, monkeypatch,
+):
+    import sqlite3
+
+    from progression.fitness_store_io import (
+        clear_all_memory_connections,
+        configure_fitness_vault,
+        migrate_plain_to_encrypted_if_needed,
+    )
+
+    data_file = tmp_path / "data.json"
+    fitness_file = tmp_path / "fitness.db"
+    snap_file = tmp_path / "fitness.db.pre-restore-snap"
+    with sqlite3.connect(fitness_file) as conn:
+        conn.execute("CREATE TABLE rollback_probe(x INTEGER)")
+    passphrase = "vault-pass-rollback-277d"
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    assert migrate_plain_to_encrypted_if_needed(str(fitness_file), passphrase=passphrase)
+    _write_sqlite_stub(snap_file, b"recovery-unopenable-live")
+    clear_all_memory_connections()
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+
+    real_complete = backup_dialog_ui._live_fitness_db_complete
+
+    def fake_live_complete(path: str):
+        if path == str(fitness_file):
+            return None
+        return real_complete(path)
+
+    monkeypatch.setattr(backup_dialog_ui, "_live_fitness_db_complete", fake_live_complete)
+
+    with patch(
+        "vault.iter_journal_sweep_targets",
+        return_value=[(str(data_file), str(tmp_path))],
+    ):
+        sweep_pre_restore_journal_snaps_at_startup()
+
+    assert b"recovery-unopenable-live" in fitness_file.read_bytes()
+    assert not snap_file.exists()
+
+
 def test_startup_restores_snap_when_encrypted_live_corrupt_and_unlocked(tmp_path):
     import sqlite3
 
