@@ -589,6 +589,7 @@ class SyncNetListener:
             self._applied_transfers[replay_key] = record
             _APPLIED_TRANSFER_CACHE[replay_key] = record.applied_at_unix
         _write_line(ssl_sock, {"type": "sync_ok", "replay": False, "bytes": length})
+        self.stop()
 
     @staticmethod
     def _peer_fp_from_socket(ssl_sock: ssl.SSLSocket) -> str:

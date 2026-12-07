@@ -1,4 +1,9 @@
-"""Desktop sync pairing identity and pinned peers (#387). No Tk imports."""
+"""Desktop sync pairing identity and pinned peers (#387). No Tk imports.
+
+Machine-local sidecar ``sync_pairing.json`` (under ``user_data_dir()``) holds
+encrypted desktop TLS keys and pinned phone certs. It is intentionally **not**
+included in profile zip / journal export — re-pair after restore on a new machine.
+"""
 
 from __future__ import annotations
 

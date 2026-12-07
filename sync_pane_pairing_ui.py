@@ -55,6 +55,8 @@ def mount_phone_pairing(
     connect_btn.pack(side=tk.LEFT, padx=(0, 8))
     unpair_all_btn = ttk.Button(phone_actions, text=copy.UNPAIR_ALL_LABEL)
     unpair_all_btn.pack(side=tk.LEFT)
+    peer_actions = ttk.Frame(parent)
+    peer_actions.pack(fill=tk.X, padx=20, pady=(0, 4))
 
     invite_var = tk.StringVar(value="")
     countdown_var = tk.StringVar(value="")
@@ -76,6 +78,20 @@ def mount_phone_pairing(
                 pass
         connect_btn.configure(state=tk.DISABLED if peers else tk.NORMAL)
         unpair_all_btn.configure(state=tk.NORMAL if peers else tk.DISABLED)
+        for child in peer_actions.winfo_children():
+            child.destroy()
+        for peer in peers:
+            row = ttk.Frame(peer_actions)
+            row.pack(fill=tk.X, pady=2)
+            ttk.Label(
+                row,
+                text=f"{peer.display_name} · {pairing_store.format_short_fingerprint(peer.cert_fingerprint)}",
+            ).pack(side=tk.LEFT)
+            ttk.Button(
+                row,
+                text="Unpair",
+                command=lambda pid=peer.device_id: unpair_one(pid),
+            ).pack(side=tk.RIGHT)
         on_paired_changed()
 
     def _hide_panels() -> None:
@@ -242,6 +258,17 @@ def mount_phone_pairing(
         return True
 
     sync_net.set_sync_payload_handler(_wifi_payload_handler)
+
+    def unpair_one(device_id: str) -> None:
+        if not messagebox.askyesno(
+            copy.UNPAIR_CONFIRM_TITLE,
+            copy.UNPAIR_CONFIRM_BODY,
+            parent=tracker.root,
+            default=messagebox.NO,
+        ):
+            return
+        pairing_store.unpair_peer(device_id)
+        _refresh_phone_status()
 
     def unpair_all() -> None:
         if not pairing_store.list_paired_peers():
