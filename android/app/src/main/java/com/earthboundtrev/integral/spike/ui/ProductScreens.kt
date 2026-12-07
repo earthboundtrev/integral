@@ -284,7 +284,7 @@ private fun CaptureTab(
     var pendingTodoId by remember { mutableStateOf<String?>(null) }
     var chipCategory by remember { mutableStateOf("") }
     val today = state.todayIso()
-    val openTodos = state.todos.filter { !it.done && it.workDate == today }
+    val openTodos = state.openCaptureTodos()
 
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -354,6 +354,7 @@ private fun CaptureTab(
             items(openTodos, key = { it.id }) { todo ->
                 TodoRow(
                     todo = todo,
+                    todayIso = today,
                     showChips = pendingTodoId == todo.id,
                     onFinish = {
                         if (todo.category.isBlank()) {
@@ -376,11 +377,19 @@ private fun CaptureTab(
 @Composable
 private fun TodoRow(
     todo: LocalTodo,
+    todayIso: String,
     showChips: Boolean,
     onFinish: () -> Unit,
     onChipFinish: (String) -> Unit,
 ) {
     Column {
+        if (todo.workDate.isNotBlank() && todo.workDate < todayIso) {
+            Text(
+                "From ${todo.workDate}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

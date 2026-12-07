@@ -72,6 +72,14 @@ data class PhoneLocalState(
 ) {
     fun todayIso(): String = LocalDate.now(ZoneId.systemDefault()).toString()
 
+    /** Open capture todos for today and earlier (still finishable after midnight). */
+    fun openCaptureTodos(): List<LocalTodo> {
+        val today = todayIso()
+        return todos
+            .filter { !it.done && (it.workDate.isBlank() || it.workDate <= today) }
+            .sortedWith(compareBy({ it.workDate.ifBlank { today } }, { it.id }))
+    }
+
     fun frozenSnapshot(): PhoneLocalState = copy(
         todos = todos.map { it.copy() }.toMutableList(),
         dayEntries = dayEntries.map {
