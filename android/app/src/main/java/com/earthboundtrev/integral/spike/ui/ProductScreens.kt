@@ -56,6 +56,9 @@ import com.earthboundtrev.integral.spike.local.LocalTodo
 import com.earthboundtrev.integral.spike.local.PhoneCategories
 import com.earthboundtrev.integral.spike.local.PhoneLocalState
 
+private val PassphraseKeyboardOptions =
+    KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrect = false)
+
 @Composable
 fun SetupPassphraseScreen(
     error: String?,
@@ -81,6 +84,7 @@ fun SetupPassphraseScreen(
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Passphrase") },
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = PassphraseKeyboardOptions,
             singleLine = true,
         )
         OutlinedTextField(
@@ -89,6 +93,7 @@ fun SetupPassphraseScreen(
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Confirm passphrase") },
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = PassphraseKeyboardOptions,
             singleLine = true,
         )
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -127,7 +132,7 @@ fun VaultUnlockScreen(
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Passphrase") },
             visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            keyboardOptions = PassphraseKeyboardOptions,
             singleLine = true,
         )
         if (!error.isNullOrBlank()) {
@@ -619,6 +624,7 @@ private fun SyncTab(
             enabled = syncActionsEnabled,
             label = { Text("Passphrase for import file") },
             visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = PassphraseKeyboardOptions,
             singleLine = true,
         )
         Button(
