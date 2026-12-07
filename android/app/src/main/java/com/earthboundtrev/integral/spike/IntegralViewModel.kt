@@ -201,7 +201,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = state.frozenSnapshot()
         localState = snapshot
         activePassphrase = passphrase
-        val peers = pairingStore.listPinnedDesktops()
+        val peers = pairingStore.listPinnedDesktops(passphrase)
         val peer = peers.firstOrNull()
         _uiState.value = UiState.Main(
             state = snapshot,
@@ -499,18 +499,24 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
-            val desktop = withContext(Dispatchers.IO) {
-                val fp = com.earthboundtrev.integral.spike.sync.TlsIdentityFactory.certFingerprintHex(cert)
-                PhonePairingStore.PinnedDesktop(
-                    deviceId = pairingStore.loadOrCreateDeviceId(pass),
-                    displayName = "Computer",
-                    host = pendingPairHost,
-                    certFingerprint = fp,
-                    certPem = cert,
-                    pinnedAt = PhonePairingStore.utcNowIso(),
-                )
+            setPairingBusy(true)
+            val desktop = try {
+                withContext(Dispatchers.IO) {
+                    val fp = com.earthboundtrev.integral.spike.sync.TlsIdentityFactory.certFingerprintHex(cert)
+                    val pinned = PhonePairingStore.PinnedDesktop(
+                        deviceId = pairingStore.loadOrCreateDeviceId(pass),
+                        displayName = "Computer",
+                        host = pendingPairHost,
+                        certFingerprint = fp,
+                        certPem = cert,
+                        pinnedAt = PhonePairingStore.utcNowIso(),
+                    )
+                    pairingStore.pinDesktop(pass, pinned)
+                    pinned
+                }
+            } finally {
+                setPairingBusy(false)
             }
-            pairingStore.pinDesktop(pass, desktop)
             pendingPairServerCert = null
             pendingPairHost = ""
             pendingPairDesktopFp = ""
@@ -565,7 +571,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val main = _uiState.value as? UiState.Main
-        val peer = pairingStore.listPinnedDesktops().firstOrNull()
+        val peer = pairingStore.listPinnedDesktops(pass).firstOrNull()
         if (peer == null) {
             publishSyncMessage("Pair this phone with your computer first, or use Export / Import files.")
             return

@@ -26,8 +26,9 @@ class PhonePairingStore(context: Context) {
         val pinnedAt: String,
     )
 
-    fun listPinnedDesktops(): List<PinnedDesktop> {
-        val root = readPlainDocument() ?: return emptyList()
+    fun listPinnedDesktops(passphrase: String): List<PinnedDesktop> {
+        if (passphrase.isBlank()) return emptyList()
+        val root = readEncryptedDocument(passphrase) ?: return emptyList()
         val peers = root.optJSONArray("desktops") ?: return emptyList()
         return (0 until peers.length()).mapNotNull { i ->
             val o = peers.optJSONObject(i) ?: return@mapNotNull null
@@ -121,15 +122,6 @@ class PhonePairingStore(context: Context) {
         }
         doc.put("desktops", kept)
         writeEncryptedDocument(passphrase, doc)
-    }
-
-    private fun readPlainDocument(): JSONObject? {
-        if (!file.isFile) return null
-        return try {
-            JSONObject(file.readText(StandardCharsets.UTF_8))
-        } catch (_: Exception) {
-            null
-        }
     }
 
     private fun readEncryptedDocument(passphrase: String): JSONObject? {
