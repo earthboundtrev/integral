@@ -279,16 +279,24 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
                     is SyncDecrypt.Error -> unlocked.message
                     is SyncDecrypt.Ok -> applyImportOnSession(unlocked.bundle)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 getApplication<Application>().getString(R.string.invalid_sync_file)
             } finally {
+                if (!isInteractive()) {
+                    flushPendingVaultForExit()
+                    endUnlockedSessionForBackground()
+                }
                 importExitSnapshot = null
                 setImportInProgress(false)
             }
-            if (!isInteractive()) {
-                lock()
-            } else {
-                publishSyncMessage(msg)
+            if (isActive) {
+                if (isInteractive()) {
+                    publishSyncMessage(msg)
+                } else {
+                    lock()
+                }
             }
         }
     }
@@ -338,11 +346,23 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         (_uiState.value as? UiState.Main)?.importInProgress == true
 
     private fun isLockingInProgress(): Boolean {
+        if (lockJob?.isActive == true) {
+            return true
+        }
         return when (val current = _uiState.value) {
             is UiState.Locking -> true
             is UiState.Main -> current.lockingInProgress
             else -> false
         }
+    }
+
+    private fun endUnlockedSessionForBackground() {
+        lockJob?.cancel()
+        lockGeneration++
+        sessionGeneration++
+        localState = null
+        activePassphrase = ""
+        _uiState.value = UiState.NeedPassphrase(null)
     }
 
     private fun buildImportMessage(summary: PhoneBundleMerge.MergeSummary): String {
@@ -408,15 +428,15 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         if (safPickerInFlight > 0) return
         if (isImportInProgress()) return
         if (_uiState.value is UiState.Main) {
-            beginLockSession(showLockingUi = false)
+            beginLockSession()
         }
     }
 
     fun lock() {
-        beginLockSession(showLockingUi = true)
+        beginLockSession()
     }
 
-    private fun beginLockSession(showLockingUi: Boolean) {
+    private fun beginLockSession() {
         if (isImportInProgress()) return
         if (_uiState.value !is UiState.Main) return
         lockJob?.cancel()
@@ -427,14 +447,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         saveJob = null
         val snapshot = localState?.frozenSnapshot()
         val pass = activePassphrase
-        if (showLockingUi) {
-            _uiState.value = UiState.Locking
-        } else {
-            val current = _uiState.value
-            if (current is UiState.Main) {
-                _uiState.value = current.copy(lockingInProgress = true)
-            }
-        }
+        _uiState.value = UiState.Locking
         lockJob = viewModelScope.launch {
             if (snapshot != null && pass.isNotBlank()) {
                 withContext(Dispatchers.IO) {
