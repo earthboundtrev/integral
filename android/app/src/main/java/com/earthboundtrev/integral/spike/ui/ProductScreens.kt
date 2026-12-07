@@ -168,29 +168,34 @@ fun MainAppScreen(
     onLock: () -> Unit,
 ) {
     var workoutError by remember { mutableStateOf<String?>(null) }
+    val interactionsEnabled = !main.importInProgress
     Scaffold(
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
                     selected = main.selectedTab == IntegralViewModel.MainTab.Capture,
+                    enabled = interactionsEnabled,
                     onClick = { onTab(IntegralViewModel.MainTab.Capture) },
                     icon = { Icon(Icons.Default.EditNote, contentDescription = null) },
                     label = { Text("Capture") },
                 )
                 NavigationBarItem(
                     selected = main.selectedTab == IntegralViewModel.MainTab.Workout,
+                    enabled = interactionsEnabled,
                     onClick = { onTab(IntegralViewModel.MainTab.Workout) },
                     icon = { Icon(Icons.Default.FitnessCenter, contentDescription = null) },
                     label = { Text("Workout") },
                 )
                 NavigationBarItem(
                     selected = main.selectedTab == IntegralViewModel.MainTab.Today,
+                    enabled = interactionsEnabled,
                     onClick = { onTab(IntegralViewModel.MainTab.Today) },
                     icon = { Icon(Icons.Default.Today, contentDescription = null) },
                     label = { Text("Today") },
                 )
                 NavigationBarItem(
                     selected = main.selectedTab == IntegralViewModel.MainTab.Sync,
+                    enabled = interactionsEnabled,
                     onClick = { onTab(IntegralViewModel.MainTab.Sync) },
                     icon = { Icon(Icons.Default.Sync, contentDescription = null) },
                     label = { Text("Sync") },
@@ -198,12 +203,16 @@ fun MainAppScreen(
             }
         },
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
+                .padding(padding),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp),
+            ) {
             when (main.selectedTab) {
                 IntegralViewModel.MainTab.Capture -> CaptureTab(
                     state = main.state,
@@ -228,11 +237,27 @@ fun MainAppScreen(
                 )
                 IntegralViewModel.MainTab.Sync -> SyncTab(
                     message = main.syncMessage,
+                    syncActionsEnabled = interactionsEnabled,
                     onExport = onExport,
                     onImport = onImport,
                     onPairStub = onPairStub,
                     onLock = onLock,
                 )
+            }
+            }
+            if (main.importInProgress) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator()
+                        Text(
+                            stringResource(R.string.unlocking_data),
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -527,6 +552,7 @@ private fun RatingPicker(selected: Int, onSelect: (Int) -> Unit) {
 @Composable
 private fun SyncTab(
     message: String?,
+    syncActionsEnabled: Boolean,
     onExport: () -> Unit,
     onImport: (String) -> Unit,
     onPairStub: () -> String,

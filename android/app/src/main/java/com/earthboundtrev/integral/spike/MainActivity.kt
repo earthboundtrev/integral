@@ -105,7 +105,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        viewModel.clearPendingImportPassphrase()
+        if (isFinishing) {
+            viewModel.clearPendingImportPassphrase()
+        }
         super.onDestroy()
     }
 

@@ -208,6 +208,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun exportSyncTo(uri: Uri) {
+        if (isImportInProgress()) return
         val state = localState?.frozenSnapshot() ?: return
         val pass = activePassphrase
         if (pass.isBlank()) return
@@ -228,6 +229,10 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun importSyncFrom(uri: Uri, passphrase: String) {
+        if (isImportInProgress()) {
+            publishSyncMessage("Import already in progress. Wait for it to finish.")
+            return
+        }
         viewModelScope.launch {
             setImportInProgress(true)
             val msg = try {
