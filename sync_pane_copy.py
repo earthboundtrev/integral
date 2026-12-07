@@ -81,6 +81,22 @@ def format_import_result_line(outcome: MergeResult) -> str:
     return " · ".join(parts)
 
 
+def latest_last_sync_at(sync_state: dict[str, Any] | None) -> str | None:
+    peers = (sync_state or {}).get("peers") or {}
+    best: str | None = None
+    if not isinstance(peers, dict):
+        return None
+    for peer_blob in peers.values():
+        if not isinstance(peer_blob, dict):
+            continue
+        ts = str(peer_blob.get("last_sync_at") or "").strip()
+        if not ts:
+            continue
+        if best is None or ts > best:
+            best = ts
+    return best
+
+
 def format_last_sync_line(exported_at_iso: str | None) -> str:
     if not exported_at_iso:
         return LAST_SYNC_NONE

@@ -42,8 +42,14 @@ def _sync_user_error(exc: BaseException) -> str:
 
 def open_sync_pane(tracker: PersonalDevelopmentTracker) -> None:
     """Replace the main content pane with the Sync screen (no Toplevel)."""
+    from backup_dialog_ui import restore_operation_in_progress
     from more_menu_ui import close_more_menu
 
+    if restore_operation_in_progress():
+        tracker.ensure_status_banner().show_error(
+            "Wait for the current sync import to finish."
+        )
+        return
     close_more_menu(tracker)
     tracker._shell_content_mode = SHELL_CONTENT_SYNC
     if tracker._content_pane is None or not tracker._content_pane.winfo_exists():
@@ -116,7 +122,11 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     fallback = ttk.Label(content, text=copy.NO_PHONE_FALLBACK, wraplength=560)
     fallback.pack(anchor="w", padx=20, pady=(0, 12))
 
-    last_sync_var = tk.StringVar(value=copy.LAST_SYNC_NONE)
+    last_sync_var = tk.StringVar(
+        value=copy.format_last_sync_line(
+            copy.latest_last_sync_at(getattr(tracker, "sync_state", None))
+        )
+    )
     ttk.Label(content, textvariable=last_sync_var, style="Muted.TLabel", wraplength=560).pack(
         anchor="w", padx=20, pady=(0, 4)
     )
@@ -341,17 +351,26 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
                 _set_result(outcome.user_message or copy.SYNC_STOPPED_NOTHING_CHANGED)
                 _hide_backup_note()
                 return
+            _finish_import_busy(replay_queued_saves=False)
             try:
                 tracker.load_data()
             except Exception:
-                _finish_import_busy(replay_queued_saves=False)
                 tracker.ensure_status_banner().show_error(GENERIC_RESTORE_ERROR)
                 _set_result(
                     "Sync may have updated your data on disk, but this screen could not reload it. "
                     "Restart Integral."
                 )
                 return
-            _finish_import_busy(replay_queued_saves=False)
+            if hasattr(tracker, "_invalidate_caches"):
+                try:
+                    tracker._invalidate_caches()
+                except Exception:
+                    pass
+            if hasattr(tracker, "_refresh_header_chrome"):
+                try:
+                    tracker._refresh_header_chrome()
+                except Exception:
+                    pass
             _after_import_success(outcome, path)
 
         threading.Thread(target=worker, daemon=True).start()

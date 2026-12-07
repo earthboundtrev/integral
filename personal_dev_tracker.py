@@ -2415,6 +2415,13 @@ class PersonalDevelopmentTracker:
             del self._open_windows[window_key]
 
         if window_key == "today":
+            from backup_dialog_ui import restore_operation_in_progress
+
+            if restore_operation_in_progress():
+                self.ensure_status_banner().show_error(
+                    "Wait for sync to finish before leaving this screen."
+                )
+                return
             was_sync = getattr(self, "_shell_content_mode", "today") == "sync"
             self._shell_content_mode = "today"
             if nav_id:
@@ -2425,7 +2432,7 @@ class PersonalDevelopmentTracker:
                 if not self._dashboard_ready:
                     self.create_dashboard()
                 elif was_sync:
-                    self._build_content(recompute=False)
+                    self._build_content(recompute=True)
                 self._content_pane.focus_set()
         elif window_key == "fitness":
             if nav_items.deep_work_blocks_action(self, item_id="fitness_hub"):
