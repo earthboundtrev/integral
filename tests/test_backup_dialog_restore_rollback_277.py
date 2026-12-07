@@ -756,6 +756,42 @@ def test_startup_recovers_missing_fitness_db_from_snap(tmp_path, monkeypatch):
     assert not snap_file.exists()
 
 
+def test_startup_defers_plain_snap_over_encrypted_fitness_without_unlock(tmp_path):
+    import sqlite3
+
+    from progression.fitness_store_io import (
+        clear_all_memory_connections,
+        configure_fitness_vault,
+        is_encrypted_fitness_envelope,
+        migrate_plain_to_encrypted_if_needed,
+    )
+
+    data_file = tmp_path / "data.json"
+    fitness_file = tmp_path / "fitness.db"
+    snap_file = tmp_path / "fitness.db.pre-restore-snap"
+    with sqlite3.connect(fitness_file) as conn:
+        conn.execute("CREATE TABLE rollback_probe(x INTEGER)")
+    _write_sqlite_stub(snap_file, b"plaintext-snap-should-not-win")
+
+    passphrase = "vault-pass-rollback-277"
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    assert migrate_plain_to_encrypted_if_needed(str(fitness_file), passphrase=passphrase)
+    configure_fitness_vault(encryption_enabled=True, passphrase=None)
+    clear_all_memory_connections()
+
+    assert is_encrypted_fitness_envelope(str(fitness_file))
+    live_bytes = fitness_file.read_bytes()
+
+    with patch(
+        "vault.iter_journal_sweep_targets",
+        return_value=[(str(data_file), str(tmp_path))],
+    ):
+        sweep_pre_restore_journal_snaps_at_startup()
+
+    assert fitness_file.read_bytes() == live_bytes
+    assert snap_file.is_file()
+
+
 def test_startup_drops_stale_fitness_snap_when_db_healthy(tmp_path, monkeypatch):
     data_file = tmp_path / "data.json"
     fitness_file = tmp_path / "fitness.db"

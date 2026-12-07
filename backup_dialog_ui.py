@@ -372,14 +372,37 @@ def _artifact_has_pending_rollback(container_dir: str, basename: str) -> bool:
     return basename in artifacts
 
 
-def _live_fitness_db_complete(fitness_path: str) -> bool | None:
+def _confirmed_live_fitness_encrypted(fitness_path: str) -> bool | None:
+    """On-disk workout store mode when readable; None when missing or unknown."""
     from progression.fitness_store_io import (
         fitness_store_complete,
         fitness_vault_passphrase,
+        is_encrypted_fitness_envelope,
         is_plain_sqlite_file,
     )
 
     if not os.path.isfile(fitness_path):
+        return None
+    if is_encrypted_fitness_envelope(fitness_path):
+        return True
+    if is_plain_sqlite_file(fitness_path):
+        if fitness_store_complete(fitness_path, passphrase=fitness_vault_passphrase()) is True:
+            return False
+        return None
+    return None
+
+
+def _live_fitness_db_complete(fitness_path: str) -> bool | None:
+    from progression.fitness_store_io import (
+        fitness_store_complete,
+        fitness_vault_passphrase,
+        is_encrypted_fitness_envelope,
+        is_plain_sqlite_file,
+    )
+
+    if not os.path.isfile(fitness_path):
+        return None
+    if is_encrypted_fitness_envelope(fitness_path) and not fitness_vault_passphrase():
         return None
     if is_plain_sqlite_file(fitness_path):
         verified = fitness_store_complete(fitness_path, passphrase=fitness_vault_passphrase())
@@ -389,8 +412,19 @@ def _live_fitness_db_complete(fitness_path: str) -> bool | None:
     return fitness_store_complete(fitness_path, passphrase=fitness_vault_passphrase())
 
 
-def _restore_fitness_snap_is_usable(snap_path: str) -> bool:
-    return _live_fitness_db_complete(snap_path) is True
+def _restore_fitness_snap_is_usable(snap_path: str) -> bool | None:
+    """True when snap is usable; False when corrupt; None when encrypted and vault locked."""
+    from progression.fitness_store_io import (
+        fitness_vault_passphrase,
+        is_encrypted_fitness_envelope,
+    )
+
+    if is_encrypted_fitness_envelope(snap_path) and not fitness_vault_passphrase():
+        return None
+    complete = _live_fitness_db_complete(snap_path)
+    if complete is None:
+        return None
+    return complete is True
 
 
 def _restore_snap_contained_for_artifact(
@@ -462,8 +496,13 @@ def _apply_pending_rollback_markers(
                 continue
             if basename == "data.json" and not _restore_snap_is_readable(snap_path):
                 continue
-            if basename == "fitness.db" and not _restore_fitness_snap_is_usable(snap_path):
-                continue
+            if basename == "fitness.db":
+                fitness_snap = _restore_fitness_snap_is_usable(snap_path)
+                if fitness_snap is None:
+                    _log_startup_restore_snap_deferred()
+                    continue
+                if not fitness_snap:
+                    continue
             if basename not in ("data.json", "fitness.db"):
                 remaining.discard(basename)
                 continue
@@ -533,6 +572,18 @@ def _sweep_fitness_pre_restore_snap(container_dir: str) -> None:
         return
     if _artifact_has_pending_rollback(container_dir, "fitness.db"):
         return
+    live_format = _confirmed_live_fitness_encrypted(fitness_path)
+    if live_format is True:
+        from progression.fitness_store_io import fitness_vault_passphrase
+
+        if not fitness_vault_passphrase():
+            _log_startup_restore_snap_deferred()
+            return
+        if _live_fitness_db_complete(fitness_path) is True:
+            _remove_snapshot(snap)
+            return
+        _log_startup_restore_snap_deferred()
+        return
     if _live_fitness_db_complete(fitness_path) is True:
         _remove_snapshot(snap)
         return
@@ -540,6 +591,9 @@ def _sweep_fitness_pre_restore_snap(container_dir: str) -> None:
         _log_startup_restore_snap_deferred()
         return
     snap_usable = _restore_fitness_snap_is_usable(snap)
+    if snap_usable is None:
+        _log_startup_restore_snap_deferred()
+        return
     live_present = os.path.isfile(fitness_path)
     if not live_present:
         if not snap_usable:
