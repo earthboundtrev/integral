@@ -27,7 +27,11 @@ class MainActivity : ComponentActivity() {
     private val createExport = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        if (uri != null) viewModel.exportSyncTo(uri)
+        if (uri != null) {
+            viewModel.exportSyncTo(uri)
+        } else {
+            viewModel.endSafActivity()
+        }
     }
 
     private val openImport = registerForActivityResult(
@@ -35,8 +39,10 @@ class MainActivity : ComponentActivity() {
     ) { uri ->
         if (uri != null && pendingImportPassphrase.isNotBlank()) {
             viewModel.importSyncFrom(uri, pendingImportPassphrase)
-            pendingImportPassphrase = ""
+        } else {
+            viewModel.endSafActivity()
         }
+        pendingImportPassphrase = ""
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,10 +85,12 @@ class MainActivity : ComponentActivity() {
                                 onRepeatWorkout = viewModel::repeatLastWorkout,
                                 onSaveWorkout = viewModel::saveWorkout,
                                 onExport = {
+                                    viewModel.beginSafActivity()
                                     createExport.launch("integral-sync-${System.currentTimeMillis()}.integral-sync.enc")
                                 },
                                 onImport = { pass ->
                                     pendingImportPassphrase = pass
+                                    viewModel.beginSafActivity()
                                     openImport.launch(arrayOf("*/*"))
                                 },
                                 onPairStub = viewModel::stubPairingMessage,

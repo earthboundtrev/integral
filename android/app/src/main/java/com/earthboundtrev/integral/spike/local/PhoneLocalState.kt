@@ -21,6 +21,8 @@ data class LocalDayEntry(
     val category: String,
     val rating: Int,
     val notes: String,
+    val checklist: JSONObject = JSONObject(),
+    val metrics: JSONObject = JSONObject(),
 )
 
 data class LocalWorkoutSession(
@@ -28,6 +30,7 @@ data class LocalWorkoutSession(
     val date: String,
     val notes: String = "",
     val durationMinutes: Double = 0.0,
+    val bodyWeightKg: Double = 0.0,
     val createdAt: String,
 )
 
@@ -37,13 +40,23 @@ data class LocalWorkoutSet(
     val exerciseId: String,
     val sets: Int,
     val reps: Int,
+    val holdSeconds: Int = 0,
+    val weightKg: Double = 0.0,
+    val formQuality: Int = 0,
+    val ordinal: Int = 0,
     val createdAt: String,
 )
 
 data class LocalExercise(
     val id: String,
     val name: String,
+    val sourceBook: String = "custom",
+    val family: String = "",
+    val masteryCriteria: JSONObject = JSONObject(),
+    val metadata: JSONObject = JSONObject(),
 )
+
+private fun JSONObject.cloneJson(): JSONObject = JSONObject(toString())
 
 data class PhoneLocalState(
     val deviceId: String,
@@ -61,10 +74,20 @@ data class PhoneLocalState(
 
     fun frozenSnapshot(): PhoneLocalState = copy(
         todos = todos.map { it.copy() }.toMutableList(),
-        dayEntries = dayEntries.map { it.copy() }.toMutableList(),
+        dayEntries = dayEntries.map {
+            it.copy(
+                checklist = it.checklist.cloneJson(),
+                metrics = it.metrics.cloneJson(),
+            )
+        }.toMutableList(),
         workoutSessions = workoutSessions.map { it.copy() }.toMutableList(),
         workoutSets = workoutSets.map { it.copy() }.toMutableList(),
-        exercises = exercises.map { it.copy() }.toMutableList(),
+        exercises = exercises.map {
+            it.copy(
+                masteryCriteria = it.masteryCriteria.cloneJson(),
+                metadata = it.metadata.cloneJson(),
+            )
+        }.toMutableList(),
     )
 
     fun ensureDefaultExercise() {
@@ -115,6 +138,8 @@ data class PhoneLocalState(
                             category = o.getString("category"),
                             rating = o.optInt("rating", 0),
                             notes = o.optString("notes", ""),
+                            checklist = o.optJSONObject("checklist") ?: JSONObject(),
+                            metrics = o.optJSONObject("metrics") ?: JSONObject(),
                         ),
                     )
                 }
@@ -128,6 +153,7 @@ data class PhoneLocalState(
                             date = o.optString("date", o.optString("started_at", "")),
                             notes = o.optString("notes", ""),
                             durationMinutes = o.optDouble("duration_minutes", 0.0),
+                            bodyWeightKg = o.optDouble("body_weight_kg", 0.0),
                             createdAt = o.optString("created_at", o.optString("date", "")),
                         ),
                     )
@@ -143,6 +169,10 @@ data class PhoneLocalState(
                             exerciseId = o.getString("exercise_id"),
                             sets = o.optInt("sets", 1),
                             reps = o.optInt("reps", o.optInt("set_count", 0)),
+                            holdSeconds = o.optInt("hold_seconds", 0),
+                            weightKg = o.optDouble("weight_kg", 0.0),
+                            formQuality = o.optInt("form_quality", 0),
+                            ordinal = o.optInt("ordinal", 0),
                             createdAt = o.optString("created_at", ""),
                         ),
                     )
@@ -155,6 +185,10 @@ data class PhoneLocalState(
                         LocalExercise(
                             id = o.getString("id"),
                             name = o.optString("name", ""),
+                            sourceBook = o.optString("source_book", "custom"),
+                            family = o.optString("family", ""),
+                            masteryCriteria = o.optJSONObject("mastery_criteria") ?: JSONObject(),
+                            metadata = o.optJSONObject("metadata") ?: JSONObject(),
                         ),
                     )
                 }
@@ -192,6 +226,8 @@ data class PhoneLocalState(
                         put("date", e.date)
                         put("category", e.category)
                         put("rating", e.rating)
+                        put("checklist", e.checklist)
+                        put("metrics", e.metrics)
                         put("notes", e.notes)
                     },
                 )
@@ -205,6 +241,7 @@ data class PhoneLocalState(
                         put("date", s.date)
                         put("notes", s.notes)
                         put("duration_minutes", s.durationMinutes)
+                        put("body_weight_kg", s.bodyWeightKg)
                         put("created_at", s.createdAt)
                     },
                 )
@@ -219,6 +256,10 @@ data class PhoneLocalState(
                         put("exercise_id", s.exerciseId)
                         put("sets", s.sets)
                         put("reps", s.reps)
+                        put("hold_seconds", s.holdSeconds)
+                        put("weight_kg", s.weightKg)
+                        put("form_quality", s.formQuality)
+                        put("ordinal", s.ordinal)
                         put("created_at", s.createdAt)
                     },
                 )
@@ -230,7 +271,10 @@ data class PhoneLocalState(
                     JSONObject().apply {
                         put("id", ex.id)
                         put("name", ex.name)
-                        put("source_book", "custom")
+                        put("source_book", ex.sourceBook)
+                        put("family", ex.family)
+                        put("mastery_criteria", ex.masteryCriteria)
+                        put("metadata", ex.metadata)
                     },
                 )
             }
@@ -280,7 +324,18 @@ data class PhoneLocalState(
         if (existing != null) {
             dayEntries.remove(existing)
         }
-        dayEntries.add(LocalDayEntry(date, category, rating.coerceIn(1, 10), notes.trim()))
+        val checklist = existing?.checklist?.cloneJson() ?: JSONObject()
+        val metrics = existing?.metrics?.cloneJson() ?: JSONObject()
+        dayEntries.add(
+            LocalDayEntry(
+                date,
+                category,
+                rating.coerceIn(1, 10),
+                notes.trim(),
+                checklist,
+                metrics,
+            ),
+        )
     }
 
     fun saveWorkout(reps: Int): String? {

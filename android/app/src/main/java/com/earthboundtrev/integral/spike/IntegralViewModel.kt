@@ -39,8 +39,21 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private var activePassphrase: String = ""
     private var unlockJob: Job? = null
     private var unlockGeneration = 0
+    private var sessionGeneration = 0
+    private var saveJob: Job? = null
     private val saveMutex = Mutex()
+    private var safActivityInFlight = 0
     var isInteractive: () -> Boolean = { true }
+
+    fun beginSafActivity() {
+        safActivityInFlight++
+    }
+
+    fun endSafActivity() {
+        if (safActivityInFlight > 0) {
+            safActivityInFlight--
+        }
+    }
 
     fun recordColdStart(processStartElapsedRealtime: Long) {
         metrics.recordColdStartMs(processStartElapsedRealtime)
@@ -60,9 +73,11 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val err = try {
                 withContext(Dispatchers.Default) {
-                    val state = PhoneLocalState.emptyNew()
-                    vault.saveState(state, passphrase)
-                    openUnlocked(state.frozenSnapshot(), passphrase)
+                    saveMutex.withLock {
+                        val state = PhoneLocalState.emptyNew()
+                        vault.saveState(state, passphrase)
+                        openUnlocked(state.frozenSnapshot(), passphrase)
+                    }
                     null
                 }
             } catch (e: PhoneVaultStore.VaultException) {
@@ -84,7 +99,9 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             val unlockStart = System.nanoTime()
             val outcome = try {
                 withContext(Dispatchers.Default) {
-                    val state = vault.loadState(passphrase)
+                    val state = saveMutex.withLock {
+                        vault.loadState(passphrase)
+                    }
                     UnlockOutcome.Ok(state)
                 }
             } catch (_: CancellationException) {
@@ -110,6 +127,8 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun openUnlocked(state: PhoneLocalState, passphrase: String) {
+        sessionGeneration++
+        saveJob?.cancel()
         val snapshot = state.frozenSnapshot()
         localState = snapshot
         activePassphrase = passphrase
@@ -167,52 +186,81 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun exportSyncTo(uri: Uri) {
-        val state = localState ?: return
+        val state = localState?.frozenSnapshot() ?: run {
+            endSafActivity()
+            return
+        }
         val pass = activePassphrase
+        if (pass.isBlank()) {
+            endSafActivity()
+            return
+        }
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                try {
-                    val bytes = SyncBundleExporter.exportEncryptedSyncFile(state, pass)
-                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(bytes)
-                    } ?: return@withContext "Could not write export file."
-                    null
-                } catch (e: Exception) {
-                    e.message ?: "Export failed."
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    try {
+                        val bytes = SyncBundleExporter.exportEncryptedSyncFile(state, pass)
+                        getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(bytes)
+                        } ?: return@withContext "Could not write export file."
+                        null
+                    } catch (e: Exception) {
+                        e.message ?: "Export failed."
+                    }
                 }
+                publishSyncMessage(result ?: "Sync file exported. Copy it to your computer or another device.")
+            } finally {
+                endSafActivity()
             }
-            publishSyncMessage(result ?: "Sync file exported. Copy it to your computer or another device.")
         }
     }
 
     fun importSyncFrom(uri: Uri, passphrase: String) {
         viewModelScope.launch {
-            val msg = withContext(Dispatchers.IO) {
-                try {
-                    val bytes = readUriBytes(uri) ?: return@withContext getApplication<Application>().getString(
-                        R.string.invalid_sync_file,
-                    )
-                    val unlocked = SyncFileReader.unlockContainer(bytes, passphrase)
-                    if (unlocked is SyncFileReader.UnlockResult.Error) {
-                        return@withContext unlocked.message
+            try {
+                val msg = try {
+                    val unlocked = withContext(Dispatchers.IO) {
+                        val bytes = readUriBytes(uri) ?: return@withContext SyncDecrypt.Error(
+                            getApplication<Application>().getString(R.string.invalid_sync_file),
+                        )
+                        val result = SyncFileReader.unlockContainer(bytes, passphrase)
+                        when (result) {
+                            is SyncFileReader.UnlockResult.Error -> SyncDecrypt.Error(result.message)
+                            is SyncFileReader.UnlockResult.Success -> SyncDecrypt.Ok(result.bundle)
+                        }
                     }
-                    val bundle = (unlocked as SyncFileReader.UnlockResult.Success).bundle
-                    val state = localState ?: return@withContext "Unlock the app first."
-                    val summary = PhoneBundleMerge.applyIncoming(state, bundle)
-                    val snapshot = state.frozenSnapshot()
-                    saveMutex.withLock {
-                        vault.saveState(snapshot, activePassphrase)
+                    when (unlocked) {
+                        is SyncDecrypt.Error -> unlocked.message
+                        is SyncDecrypt.Ok -> applyImportOnSession(unlocked.bundle)
                     }
-                    localState = snapshot
-                    withContext(Dispatchers.Main) {
-                        publishMain(snapshot)
-                    }
-                    buildImportMessage(summary)
                 } catch (_: Exception) {
                     getApplication<Application>().getString(R.string.invalid_sync_file)
                 }
+                publishSyncMessage(msg)
+            } finally {
+                endSafActivity()
             }
-            publishSyncMessage(msg)
+        }
+    }
+
+    private suspend fun applyImportOnSession(bundle: com.earthboundtrev.integral.spike.sync.SyncBundle): String {
+        return saveMutex.withLock {
+            val pass = activePassphrase
+            if (pass.isBlank() || localState == null) {
+                return@withLock "Unlock the app first."
+            }
+            val gen = sessionGeneration
+            val working = localState!!.frozenSnapshot()
+            val summary = PhoneBundleMerge.applyIncoming(working, bundle)
+            vault.saveState(working, pass)
+            if (gen != sessionGeneration) {
+                return@withLock buildImportMessage(summary)
+            }
+            localState = working
+            withContext(Dispatchers.Main.immediate) {
+                publishMain(working)
+            }
+            buildImportMessage(summary)
         }
     }
 
@@ -223,10 +271,11 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (summary.todosAdded > 0) parts.add("${summary.todosAdded} todos")
         if (summary.workoutsAdded > 0) parts.add("${summary.workoutsAdded} workouts")
-        val base = if (parts.isEmpty()) {
-            "Nothing new to merge from that file."
-        } else {
-            "Imported ${parts.joinToString(", ")}."
+        val base = when {
+            parts.isNotEmpty() -> "Imported ${parts.joinToString(", ")}."
+            summary.dayConflicts > 0 ->
+                "Local ratings kept. ${summary.dayConflicts} day entries differ from the file."
+            else -> "Nothing new to merge from that file."
         }
         return if (summary.needsDesktopReview) {
             "$base For kept-both review, open Integral on your computer → More → Sync."
@@ -239,6 +288,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         "Device pairing (#387) is not on this build. Use Export / Import sync files for now."
 
     fun lockFromBackground() {
+        if (safActivityInFlight > 0) return
         if (_uiState.value is UiState.Main) {
             lock()
         }
@@ -247,6 +297,9 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     fun lock() {
         unlockJob?.cancel()
         unlockGeneration++
+        sessionGeneration++
+        saveJob?.cancel()
+        saveJob = null
         localState = null
         activePassphrase = ""
         _uiState.value = UiState.NeedPassphrase(null)
@@ -258,10 +311,21 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = state.frozenSnapshot()
         localState = snapshot
         publishMain(snapshot)
-        viewModelScope.launch(Dispatchers.IO) {
+        scheduleVaultSave(snapshot)
+    }
+
+    private fun scheduleVaultSave(snapshot: PhoneLocalState) {
+        val gen = sessionGeneration
+        val pass = activePassphrase
+        if (pass.isBlank()) return
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch(Dispatchers.IO) {
             saveMutex.withLock {
+                if (gen != sessionGeneration || activePassphrase != pass || activePassphrase.isBlank()) {
+                    return@withLock
+                }
                 try {
-                    vault.saveState(snapshot, activePassphrase)
+                    vault.saveState(snapshot, pass)
                 } catch (_: Exception) {
                     // Keep UI state; user can retry save via next action
                 }
@@ -307,6 +371,11 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private sealed interface UnlockOutcome {
         data class Failed(val message: String) : UnlockOutcome
         data class Ok(val state: PhoneLocalState) : UnlockOutcome
+    }
+
+    private sealed interface SyncDecrypt {
+        data class Error(val message: String) : SyncDecrypt
+        data class Ok(val bundle: com.earthboundtrev.integral.spike.sync.SyncBundle) : SyncDecrypt
     }
 
     enum class MainTab { Capture, Workout, Today, Sync }

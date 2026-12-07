@@ -23,8 +23,8 @@ object SyncBundleExporter {
                             put("date", e.date)
                             put("category", e.category)
                             put("rating", e.rating)
-                            put("checklist", JSONObject())
-                            put("metrics", JSONObject())
+                            put("checklist", e.checklist)
+                            put("metrics", e.metrics)
                             put("notes", e.notes)
                         },
                     )
@@ -56,7 +56,7 @@ object SyncBundleExporter {
                     put("date", s.date)
                     put("notes", s.notes)
                     put("duration_minutes", s.durationMinutes)
-                    put("body_weight_kg", 0)
+                    put("body_weight_kg", s.bodyWeightKg)
                     put("created_at", s.createdAt)
                 },
             )
@@ -71,10 +71,10 @@ object SyncBundleExporter {
                     put("exercise_id", s.exerciseId)
                     put("sets", s.sets)
                     put("reps", s.reps)
-                    put("hold_seconds", 0)
-                    put("weight_kg", 0)
-                    put("form_quality", 0)
-                    put("ordinal", 0)
+                    put("hold_seconds", s.holdSeconds)
+                    put("weight_kg", s.weightKg)
+                    put("form_quality", s.formQuality)
+                    put("ordinal", s.ordinal)
                     put("created_at", s.createdAt)
                 },
             )
@@ -86,10 +86,10 @@ object SyncBundleExporter {
                 JSONObject().apply {
                     put("id", ex.id)
                     put("name", ex.name)
-                    put("source_book", "custom")
-                    put("family", "")
-                    put("mastery_criteria", JSONObject())
-                    put("metadata", JSONObject())
+                    put("source_book", ex.sourceBook)
+                    put("family", ex.family)
+                    put("mastery_criteria", ex.masteryCriteria)
+                    put("metadata", ex.metadata)
                 },
             )
         }

@@ -20,6 +20,8 @@ data class DayEntry(
     val category: String,
     val rating: Int,
     val notes: String,
+    val checklist: JSONObject = JSONObject(),
+    val metrics: JSONObject = JSONObject(),
 )
 
 data class TodoItem(
@@ -35,6 +37,10 @@ data class WorkoutSession(
     val id: String,
     val startedAt: String,
     val label: String,
+    val notes: String = "",
+    val durationMinutes: Double = 0.0,
+    val bodyWeightKg: Double = 0.0,
+    val createdAt: String = "",
 )
 
 data class WorkoutSetGroup(
@@ -43,11 +49,20 @@ data class WorkoutSetGroup(
     val exerciseId: String,
     val sets: Int,
     val reps: Int,
+    val holdSeconds: Int = 0,
+    val weightKg: Double = 0.0,
+    val formQuality: Int = 0,
+    val ordinal: Int = 0,
+    val createdAt: String = "",
 )
 
 data class Exercise(
     val id: String,
     val name: String,
+    val sourceBook: String = "custom",
+    val family: String = "",
+    val masteryCriteria: JSONObject = JSONObject(),
+    val metadata: JSONObject = JSONObject(),
 )
 
 object SyncBundleParser {
@@ -103,6 +118,8 @@ object SyncBundleParser {
                         category = o.getString("category"),
                         rating = o.optInt("rating", 0),
                         notes = o.optString("notes", ""),
+                        checklist = o.optJSONObject("checklist") ?: JSONObject(),
+                        metrics = o.optJSONObject("metrics") ?: JSONObject(),
                     ),
                 )
             }
@@ -138,6 +155,10 @@ object SyncBundleParser {
                         id = o.optString("id", "session-$i"),
                         startedAt = o.optString("started_at", o.optString("date", "")),
                         label = o.optString("program_id", o.optString("label", "Workout")),
+                        notes = o.optString("notes", ""),
+                        durationMinutes = o.optDouble("duration_minutes", 0.0),
+                        bodyWeightKg = o.optDouble("body_weight_kg", 0.0),
+                        createdAt = o.optString("created_at", o.optString("date", "")),
                     ),
                 )
             }
@@ -163,6 +184,11 @@ object SyncBundleParser {
                         exerciseId = o.optString("exercise_id", ""),
                         sets = setsCount.coerceAtLeast(1),
                         reps = reps,
+                        holdSeconds = o.optInt("hold_seconds", 0),
+                        weightKg = o.optDouble("weight_kg", 0.0),
+                        formQuality = o.optInt("form_quality", 0),
+                        ordinal = o.optInt("ordinal", 0),
+                        createdAt = o.optString("created_at", ""),
                     ),
                 )
             }
@@ -178,6 +204,10 @@ object SyncBundleParser {
                     Exercise(
                         id = o.optString("id", "ex-$i"),
                         name = o.optString("name", ""),
+                        sourceBook = o.optString("source_book", "custom"),
+                        family = o.optString("family", ""),
+                        masteryCriteria = o.optJSONObject("mastery_criteria") ?: JSONObject(),
+                        metadata = o.optJSONObject("metadata") ?: JSONObject(),
                     ),
                 )
             }
