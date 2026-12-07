@@ -206,17 +206,12 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
 
     def _finish_import_busy() -> None:
         state["import_busy"]["active"] = False
-        state["cancel_import"]["requested"] = False
         indicator.stop()
         sync_status_var.set("")
         end_restore_operation(replay_queued_saves=True)
         set_actions_enabled(True)
 
     def _after_import_success(outcome: MergeResult, import_path: str) -> None:
-        if state["cancel_import"]["requested"]:
-            _set_result(copy.IMPORT_CANCELLED)
-            _hide_backup_note()
-            return
         try:
             tracker.load_data()
         except Exception:
@@ -269,24 +264,35 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
                 if state["cancel_import"]["requested"]:
                     tracker.root.after(0, lambda: on_done_cancelled())
                     return
-                outcome = sync_file_io.import_sync_file(
+                bundle, incoming_bytes = sync_file_io.read_sync_bundle_file(import_path, passphrase)
+                if state["cancel_import"]["requested"]:
+                    tracker.root.after(0, lambda: on_done_cancelled())
+                    return
+                from sync_merge import apply_bundle_merge_to_tracker
+
+                outcome = apply_bundle_merge_to_tracker(
                     tracker,
-                    import_path,
-                    passphrase=passphrase,
+                    bundle,
                     confirm_record_drop=confirm_record_drop,
+                    incoming_sync_bytes=incoming_bytes,
                 )
                 tracker.root.after(
                     0,
-                    lambda o=outcome: on_sync_import_done(None, o, import_path, confirm_record_drop),
+                    lambda o=outcome: on_sync_import_done(
+                        None, o, import_path, confirm_record_drop, cancelled_before_apply=False
+                    ),
                 )
             except BaseException as exc:  # noqa: BLE001
                 tracker.root.after(
                     0,
-                    lambda e=exc: on_sync_import_done(e, None, import_path, confirm_record_drop),
+                    lambda e=exc: on_sync_import_done(
+                        e, None, import_path, confirm_record_drop, cancelled_before_apply=False
+                    ),
                 )
 
         def on_done_cancelled() -> None:
             _finish_import_busy()
+            state["cancel_import"]["requested"] = False
             _set_result(copy.IMPORT_CANCELLED)
             _hide_backup_note()
 
@@ -295,9 +301,12 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
             outcome: MergeResult | None,
             path: str,
             confirmed_drop: bool,
+            *,
+            cancelled_before_apply: bool,
         ) -> None:
             _finish_import_busy()
-            if state["cancel_import"]["requested"]:
+            state["cancel_import"]["requested"] = False
+            if cancelled_before_apply:
                 _set_result(copy.IMPORT_CANCELLED)
                 _hide_backup_note()
                 return
