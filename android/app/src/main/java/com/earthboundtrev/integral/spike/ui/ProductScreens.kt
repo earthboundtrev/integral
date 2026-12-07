@@ -54,10 +54,13 @@ import com.earthboundtrev.integral.spike.local.PhoneCategories
 import com.earthboundtrev.integral.spike.local.PhoneLocalState
 
 @Composable
-fun SetupPassphraseScreen(onComplete: (String, String) -> String?) {
+fun SetupPassphraseScreen(
+    error: String?,
+    saving: Boolean,
+    onComplete: (String, String) -> Unit,
+) {
     var pass by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -86,12 +89,17 @@ fun SetupPassphraseScreen(onComplete: (String, String) -> String?) {
             singleLine = true,
         )
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        Button(
-            onClick = { error = onComplete(pass, confirm) },
-            enabled = pass.isNotBlank() && confirm.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Save and continue")
+        if (saving) {
+            CircularProgressIndicator()
+            Text(stringResource(R.string.unlocking_data), modifier = Modifier.padding(top = 8.dp))
+        } else {
+            Button(
+                onClick = { onComplete(pass, confirm) },
+                enabled = pass.isNotBlank() && confirm.isNotBlank(),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Save and continue")
+            }
         }
     }
 }

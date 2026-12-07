@@ -3,7 +3,7 @@ package com.earthboundtrev.integral.spike.local
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
-import java.time.ZoneOffset
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
@@ -57,7 +57,15 @@ data class PhoneLocalState(
     val workoutSets: MutableList<LocalWorkoutSet> = mutableListOf(),
     val exercises: MutableList<LocalExercise> = mutableListOf(),
 ) {
-    fun todayIso(): String = LocalDate.now(ZoneOffset.UTC).toString()
+    fun todayIso(): String = LocalDate.now(ZoneId.systemDefault()).toString()
+
+    fun frozenSnapshot(): PhoneLocalState = copy(
+        todos = todos.map { it.copy() }.toMutableList(),
+        dayEntries = dayEntries.map { it.copy() }.toMutableList(),
+        workoutSessions = workoutSessions.map { it.copy() }.toMutableList(),
+        workoutSets = workoutSets.map { it.copy() }.toMutableList(),
+        exercises = exercises.map { it.copy() }.toMutableList(),
+    )
 
     fun ensureDefaultExercise() {
         if (exercises.isEmpty()) {

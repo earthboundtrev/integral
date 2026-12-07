@@ -13,6 +13,8 @@ import com.earthboundtrev.integral.spike.telemetry.SpikeMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,7 +30,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         if (vault.hasVault()) {
             UiState.NeedPassphrase(error = null)
         } else {
-            UiState.SetupPassphrase
+            UiState.SetupPassphrase()
         },
     )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -37,22 +39,40 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private var activePassphrase: String = ""
     private var unlockJob: Job? = null
     private var unlockGeneration = 0
+    private val saveMutex = Mutex()
     var isInteractive: () -> Boolean = { true }
 
     fun recordColdStart(processStartElapsedRealtime: Long) {
         metrics.recordColdStartMs(processStartElapsedRealtime)
     }
 
-    fun completeSetup(passphrase: String, confirm: String): String? {
-        if (passphrase.isBlank()) return getApplication<Application>().getString(R.string.passphrase_required)
-        if (passphrase != confirm) return "Passphrases don't match."
-        return try {
-            val state = PhoneLocalState.emptyNew()
-            vault.saveState(state, passphrase)
-            openUnlocked(state, passphrase)
-            null
-        } catch (e: PhoneVaultStore.VaultException) {
-            e.message
+    fun completeSetup(passphrase: String, confirm: String) {
+        if ((_uiState.value as? UiState.SetupPassphrase)?.saving == true) return
+        if (passphrase.isBlank()) {
+            _uiState.value = UiState.SetupPassphrase(error = getApplication<Application>().getString(R.string.passphrase_required))
+            return
+        }
+        if (passphrase != confirm) {
+            _uiState.value = UiState.SetupPassphrase(error = "Passphrases don't match.")
+            return
+        }
+        _uiState.value = UiState.SetupPassphrase(saving = true)
+        viewModelScope.launch {
+            val err = try {
+                withContext(Dispatchers.Default) {
+                    val state = PhoneLocalState.emptyNew()
+                    vault.saveState(state, passphrase)
+                    openUnlocked(state.frozenSnapshot(), passphrase)
+                    null
+                }
+            } catch (e: PhoneVaultStore.VaultException) {
+                e.message
+            } catch (_: Exception) {
+                "Could not create vault."
+            }
+            if (err != null) {
+                _uiState.value = UiState.SetupPassphrase(error = err)
+            }
         }
     }
 
@@ -83,17 +103,18 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
                         _uiState.value = UiState.NeedPassphrase(null)
                         return@launch
                     }
-                    openUnlocked(outcome.state, passphrase)
+                    openUnlocked(outcome.state.frozenSnapshot(), passphrase)
                 }
             }
         }
     }
 
     private fun openUnlocked(state: PhoneLocalState, passphrase: String) {
-        localState = state
+        val snapshot = state.frozenSnapshot()
+        localState = snapshot
         activePassphrase = passphrase
         _uiState.value = UiState.Main(
-            state = state,
+            state = snapshot,
             selectedTab = MainTab.Capture,
             syncMessage = null,
         )
@@ -178,9 +199,14 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
                     val bundle = (unlocked as SyncFileReader.UnlockResult.Success).bundle
                     val state = localState ?: return@withContext "Unlock the app first."
                     val summary = PhoneBundleMerge.applyIncoming(state, bundle)
-                    vault.saveState(state, activePassphrase)
-                    localState = state
-                    emitMain(state)
+                    val snapshot = state.frozenSnapshot()
+                    saveMutex.withLock {
+                        vault.saveState(snapshot, activePassphrase)
+                    }
+                    localState = snapshot
+                    withContext(Dispatchers.Main) {
+                        publishMain(snapshot)
+                    }
                     buildImportMessage(summary)
                 } catch (_: Exception) {
                     getApplication<Application>().getString(R.string.invalid_sync_file)
@@ -229,17 +255,21 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private fun mutate(block: (PhoneLocalState) -> Unit) {
         val state = localState ?: return
         block(state)
+        val snapshot = state.frozenSnapshot()
+        localState = snapshot
+        publishMain(snapshot)
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                vault.saveState(state, activePassphrase)
-                emitMain(state)
-            } catch (_: Exception) {
-                // Keep UI state; user can retry save via next action
+            saveMutex.withLock {
+                try {
+                    vault.saveState(snapshot, activePassphrase)
+                } catch (_: Exception) {
+                    // Keep UI state; user can retry save via next action
+                }
             }
         }
     }
 
-    private fun emitMain(state: PhoneLocalState) {
+    private fun publishMain(state: PhoneLocalState) {
         val current = _uiState.value
         if (current is UiState.Main) {
             _uiState.value = current.copy(state = state)
@@ -282,7 +312,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     enum class MainTab { Capture, Workout, Today, Sync }
 
     sealed interface UiState {
-        data object SetupPassphrase : UiState
+        data class SetupPassphrase(val error: String? = null, val saving: Boolean = false) : UiState
         data class NeedPassphrase(val error: String?) : UiState
         data object Unlocking : UiState
         data class Main(

@@ -31,10 +31,16 @@ object PhoneBundleMerge {
                     LocalDayEntry(incoming.date, incoming.category, incoming.rating, incoming.notes),
                 )
                 dayAdded++
-            } else if (incoming.rating >= existing.rating) {
+            } else if (incoming.rating > existing.rating) {
                 state.dayEntries.remove(existing)
                 state.dayEntries.add(
                     LocalDayEntry(incoming.date, incoming.category, incoming.rating, incoming.notes),
+                )
+                dayAdded++
+            } else if (incoming.rating == existing.rating && incoming.notes.isNotBlank() && existing.notes.isBlank()) {
+                state.dayEntries.remove(existing)
+                state.dayEntries.add(
+                    LocalDayEntry(existing.date, existing.category, existing.rating, incoming.notes),
                 )
                 dayAdded++
             }
@@ -50,6 +56,7 @@ object PhoneBundleMerge {
                         done = t.completed,
                         workDate = t.workDate.ifBlank { state.todayIso() },
                         category = t.category,
+                        completedAt = t.completedAt,
                     ),
                 )
                 todoAdded++
@@ -72,15 +79,15 @@ object PhoneBundleMerge {
 
         val setIds = state.workoutSets.map { it.id }.toSet()
         bundle.workoutSets.forEach { g ->
-            val syntheticId = "${g.sessionId}:${g.exerciseId}"
-            if (syntheticId !in setIds && g.sessionId.isNotBlank()) {
+            val id = g.id.ifBlank { "${g.sessionId}:${g.exerciseId}" }
+            if (id !in setIds && g.sessionId.isNotBlank()) {
                 state.workoutSets.add(
                     LocalWorkoutSet(
-                        id = syntheticId,
+                        id = id,
                         sessionId = g.sessionId,
                         exerciseId = g.exerciseId,
-                        sets = 1,
-                        reps = g.setCount,
+                        sets = g.sets,
+                        reps = g.reps,
                         createdAt = bundle.exportedAt,
                     ),
                 )

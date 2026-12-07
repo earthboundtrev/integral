@@ -53,8 +53,10 @@ class MainActivity : ComponentActivity() {
                     val state by viewModel.uiState.collectAsState()
                     Box(Modifier.fillMaxSize()) {
                         when (val s = state) {
-                            IntegralViewModel.UiState.SetupPassphrase -> SetupPassphraseScreen(
-                                onComplete = viewModel::completeSetup,
+                            is IntegralViewModel.UiState.SetupPassphrase -> SetupPassphraseScreen(
+                                error = s.error,
+                                saving = s.saving,
+                                onComplete = { a, b -> viewModel.completeSetup(a, b) },
                             )
                             is IntegralViewModel.UiState.NeedPassphrase -> VaultUnlockScreen(
                                 error = s.error,

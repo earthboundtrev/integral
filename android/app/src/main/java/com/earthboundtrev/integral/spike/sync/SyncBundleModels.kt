@@ -28,6 +28,7 @@ data class TodoItem(
     val completed: Boolean,
     val workDate: String = "",
     val category: String = "",
+    val completedAt: String = "",
 )
 
 data class WorkoutSession(
@@ -37,9 +38,11 @@ data class WorkoutSession(
 )
 
 data class WorkoutSetGroup(
+    val id: String,
     val sessionId: String,
     val exerciseId: String,
-    val setCount: Int,
+    val sets: Int,
+    val reps: Int,
 )
 
 data class Exercise(
@@ -118,6 +121,7 @@ object SyncBundleParser {
                         completed = o.optBoolean("done", o.optBoolean("completed", false)),
                         workDate = o.optString("work_date", ""),
                         category = o.optString("category", ""),
+                        completedAt = o.optString("completed_at", ""),
                     ),
                 )
             }
@@ -145,12 +149,20 @@ object SyncBundleParser {
         return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                val sets = o.optJSONArray("sets")
+                val legacySets = o.optJSONArray("sets")
+                val setsCount = when {
+                    legacySets != null -> legacySets.length()
+                    o.has("sets") -> o.optInt("sets", 1)
+                    else -> o.optInt("set_count", 1)
+                }
+                val reps = o.optInt("reps", 0)
                 add(
                     WorkoutSetGroup(
+                        id = o.optString("id", "wset-$i"),
                         sessionId = o.optString("session_id", ""),
                         exerciseId = o.optString("exercise_id", ""),
-                        setCount = sets?.length() ?: o.optInt("set_count", 0),
+                        sets = setsCount.coerceAtLeast(1),
+                        reps = reps,
                     ),
                 )
             }
