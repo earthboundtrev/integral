@@ -55,6 +55,7 @@ def open_sync_pane(tracker: PersonalDevelopmentTracker) -> None:
         except Exception:
             pass
         tracker._content_build_busy = None
+    tracker._content_build_generation = getattr(tracker, "_content_build_generation", 0) + 1
     for child in tracker._content_pane.winfo_children():
         child.destroy()
     mount_sync_pane(tracker._content_pane, tracker)
@@ -195,7 +196,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
             return
         state["cancel_import"]["requested"] = True
         indicator.request_cancel()
-        sync_status_var.set(copy.IMPORT_CANCELLED)
+        sync_status_var.set("Cancelling…")
         cancel_btn.configure(state=tk.DISABLED)
 
     cancel_btn.configure(command=on_cancel_import)
@@ -204,20 +205,14 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     def _set_result(text: str) -> None:
         result_var.set(text)
 
-    def _finish_import_busy() -> None:
+    def _finish_import_busy(*, replay_queued_saves: bool = False) -> None:
         state["import_busy"]["active"] = False
         indicator.stop()
         sync_status_var.set("")
-        end_restore_operation(replay_queued_saves=True)
+        end_restore_operation(replay_queued_saves=replay_queued_saves)
         set_actions_enabled(True)
 
     def _after_import_success(outcome: MergeResult, import_path: str) -> None:
-        try:
-            tracker.load_data()
-        except Exception:
-            tracker.ensure_status_banner().show_error(GENERIC_RESTORE_ERROR)
-            _set_result(copy.SYNC_STOPPED_NOTHING_CHANGED)
-            return
         if outcome.noop:
             _hide_backup_note()
         else:
@@ -291,7 +286,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
                 )
 
         def on_done_cancelled() -> None:
-            _finish_import_busy()
+            _finish_import_busy(replay_queued_saves=False)
             state["cancel_import"]["requested"] = False
             _set_result(copy.IMPORT_CANCELLED)
             _hide_backup_note()
@@ -304,21 +299,24 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
             *,
             cancelled_before_apply: bool,
         ) -> None:
-            _finish_import_busy()
             state["cancel_import"]["requested"] = False
             if cancelled_before_apply:
+                _finish_import_busy(replay_queued_saves=False)
                 _set_result(copy.IMPORT_CANCELLED)
                 _hide_backup_note()
                 return
             if exc is not None:
+                _finish_import_busy(replay_queued_saves=False)
                 _set_result(_sync_user_error(exc))
                 _hide_backup_note()
                 return
             if outcome is None:
+                _finish_import_busy(replay_queued_saves=False)
                 _set_result(copy.SYNC_STOPPED_NOTHING_CHANGED)
                 return
             if outcome.result == "refused":
                 if outcome.reason == "record_count_drop" and not confirmed_drop:
+                    _finish_import_busy(replay_queued_saves=False)
                     if messagebox.askyesno(
                         "Sync would remove records",
                         f"{outcome.user_message or 'Continue anyway?'}",
@@ -339,9 +337,21 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
                     else:
                         _set_result(copy.SYNC_STOPPED_NOTHING_CHANGED)
                     return
+                _finish_import_busy(replay_queued_saves=False)
                 _set_result(outcome.user_message or copy.SYNC_STOPPED_NOTHING_CHANGED)
                 _hide_backup_note()
                 return
+            try:
+                tracker.load_data()
+            except Exception:
+                _finish_import_busy(replay_queued_saves=False)
+                tracker.ensure_status_banner().show_error(GENERIC_RESTORE_ERROR)
+                _set_result(
+                    "Sync may have updated your data on disk, but this screen could not reload it. "
+                    "Restart Integral."
+                )
+                return
+            _finish_import_busy(replay_queued_saves=False)
             _after_import_success(outcome, path)
 
         threading.Thread(target=worker, daemon=True).start()

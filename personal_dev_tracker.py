@@ -2415,6 +2415,7 @@ class PersonalDevelopmentTracker:
             del self._open_windows[window_key]
 
         if window_key == "today":
+            was_sync = getattr(self, "_shell_content_mode", "today") == "sync"
             self._shell_content_mode = "today"
             if nav_id:
                 set_sidebar_active(self, nav_id)
@@ -2423,7 +2424,7 @@ class PersonalDevelopmentTracker:
             if self._content_pane and self._content_pane.winfo_exists():
                 if not self._dashboard_ready:
                     self.create_dashboard()
-                else:
+                elif was_sync:
                     self._build_content(recompute=False)
                 self._content_pane.focus_set()
         elif window_key == "fitness":
