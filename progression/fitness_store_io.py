@@ -10,6 +10,7 @@ import os
 import shutil
 import sqlite3
 import threading
+import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Iterator
 
@@ -171,6 +172,48 @@ def _remove_fitness_sqlite_sidecars(db_path: str) -> None:
                 pass
 
 
+def _release_plain_sqlite_disk_lock(db_path: str) -> None:
+    """Drop cached handles and checkpoint WAL before rotating a plain on-disk SQLite file."""
+    drop_memory_connection(db_path)
+    gc.collect()
+    if not os.path.isfile(db_path) or not is_plain_sqlite_file(db_path):
+        return
+    probe: sqlite3.Connection | None = None
+    try:
+        probe = sqlite3.connect(db_path, timeout=5.0)
+        with contextlib.suppress(sqlite3.Error):
+            probe.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.Error:
+        pass
+    finally:
+        if probe is not None:
+            with contextlib.suppress(sqlite3.Error):
+                probe.close()
+    gc.collect()
+    _remove_fitness_sqlite_sidecars(db_path)
+
+
+def _rotate_plain_fitness_file_aside(path: str, bak_path: str) -> None:
+    from progression.sessions import is_fitness_db_lock_error
+
+    if os.path.exists(bak_path):
+        os.remove(bak_path)
+    _release_plain_sqlite_disk_lock(path)
+    last_exc: OSError | None = None
+    for attempt in range(8):
+        try:
+            os.replace(path, bak_path)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if not is_fitness_db_lock_error(exc) or attempt >= 7:
+                raise
+            _release_plain_sqlite_disk_lock(path)
+            time.sleep(0.05 * (attempt + 1))
+    if last_exc is not None:
+        raise last_exc
+
+
 def _connection_from_plain_file(path: str, *, timeout: float) -> sqlite3.Connection:
     src = sqlite3.connect(path, timeout=timeout)
     try:
@@ -260,9 +303,7 @@ def save_fitness_store_file(
                 handle.flush()
                 os.fsync(handle.fileno())
             if os.path.exists(path):
-                if os.path.exists(bak_path):
-                    os.remove(bak_path)
-                os.replace(path, bak_path)
+                _rotate_plain_fitness_file_aside(path, bak_path)
                 rotated = True
             os.replace(temp_path, path)
             _remove_fitness_sqlite_sidecars(path)
@@ -298,9 +339,7 @@ def _export_connection_to_plain_file(conn: sqlite3.Connection, dest_path: str) -
             out.close()
         _release_conn_after_snapshot(conn, dest_path)
         if os.path.exists(dest_path):
-            if os.path.exists(bak_path):
-                os.remove(bak_path)
-            os.replace(dest_path, bak_path)
+            _rotate_plain_fitness_file_aside(dest_path, bak_path)
             rotated = True
         os.replace(temp_path, dest_path)
         _remove_mismatched_fitness_backup(dest_path, encrypted=False)
@@ -383,6 +422,7 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("Install cryptography: pip install cryptography")
 
+    _release_plain_sqlite_disk_lock(db_path)
     backup_path = _verified_migrate_backup_path(db_path)
     try:
         try:
