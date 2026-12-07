@@ -29,6 +29,7 @@ class TestGotoUi(unittest.TestCase):
             show_fitness_hub=MagicMock(),
             show_milestones=MagicMock(),
             show_export=MagicMock(),
+            show_sync=MagicMock(),
             show_backup=MagicMock(),
             show_settings=MagicMock(),
             show_security=MagicMock(),

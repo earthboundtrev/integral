@@ -50,6 +50,7 @@ def _make_tracker(root: tk.Tk) -> MagicMock:
         "show_deep_work",
         "show_export",
         "show_backup",
+        "show_sync",
         "show_settings",
         "show_security",
         "toggle_dark_mode",
@@ -75,12 +76,12 @@ def more_menu_env():
         pass
 
 
-def test_MORE_GROUPS_has_three_sections_and_fifteen_actions():
+def test_MORE_GROUPS_has_three_sections_and_sixteen_actions():
     assert len(MORE_GROUPS) == 3
     titles = [g["title"] for g in MORE_GROUPS]
     assert titles == ["VIEW", "WORK MODES", "DATA & SETTINGS"]
     action_count = sum(len(g["items"]) for g in MORE_GROUPS)
-    assert action_count == 15
+    assert action_count == 16
 
 
 def test_legacy_footer_and_today_more_reachability():
@@ -100,6 +101,7 @@ def test_legacy_footer_and_today_more_reachability():
         "show_deep_work",
         "show_export",
         "show_backup",
+        "show_sync",
         "show_settings",
         "show_security",
         "toggle_dark_mode",

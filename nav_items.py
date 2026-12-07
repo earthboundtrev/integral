@@ -125,6 +125,7 @@ NAV_ITEMS: tuple[NavItem, ...] = (
         "focus timer deep work",
     ),
     NavItem("export", "Export", True, _surfaces("more", "goto"), "export csv", "Data"),
+    NavItem("sync", "Sync", True, _surfaces("more", "goto"), "sync phone export import file", "Data"),
     NavItem("backup", "Backup", True, _surfaces("more", "goto"), "backup restore zip", "Data"),
     NavItem(
         "settings",
