@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.earthboundtrev.integral.spike.local.PhoneLocalState
 import com.earthboundtrev.integral.spike.storage.PhoneVaultStore
+import com.earthboundtrev.integral.spike.sync.MergeSummary
 import com.earthboundtrev.integral.spike.sync.PhoneBundleMerge
 import com.earthboundtrev.integral.spike.sync.SyncBundle
 import com.earthboundtrev.integral.spike.sync.SyncBundleExporter
@@ -382,7 +383,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.value = UiState.NeedPassphrase(null)
     }
 
-    private fun buildImportMessage(summary: PhoneBundleMerge.MergeSummary): String {
+    private fun buildImportMessage(summary: MergeSummary): String {
         val parts = mutableListOf<String>()
         if (summary.dayEntriesAdded > 0) {
             parts.add("${summary.dayEntriesAdded} day entries")
