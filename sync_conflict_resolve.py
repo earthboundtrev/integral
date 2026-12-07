@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 import safety_backup
-import sync_hash
 import sync_pane_copy
+import sync_hash
 import sync_review_copy as review_copy
 import sync_state
 from entry_payload import merge_entry_updates
@@ -80,16 +80,37 @@ def side_heading(*, source: str, sync_state: dict[str, Any] | None) -> str:
     return f"{prefix} · {edited}"
 
 
-def entry_from_day_payload(
-    payload: dict[str, Any],
-    existing: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    updates = {
+_CANONICAL_ENTRY_KEYS = frozenset({"rating", "checklist", "metrics", "notes"})
+
+
+def _core_entry_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
         "rating": int(payload.get("rating") or 0),
         "checklist": dict(payload.get("checklist") or {}),
         "metrics": dict(payload.get("metrics") or {}),
         "notes": str(payload.get("notes") or ""),
     }
+
+
+def entry_from_day_payload_replace(
+    payload: dict[str, Any],
+    existing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Keep-one: take chosen side's canonical fields; preserve extra journal keys."""
+    entry = _core_entry_from_payload(payload)
+    if isinstance(existing, dict):
+        for key, value in existing.items():
+            if key not in _CANONICAL_ENTRY_KEYS:
+                entry[key] = value
+    return entry
+
+
+def entry_from_day_payload_merge(
+    payload: dict[str, Any],
+    existing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Keep-both: merge chosen fields onto the live entry."""
+    updates = _core_entry_from_payload(payload)
     return merge_entry_updates(existing, updates)
 
 
@@ -214,82 +235,30 @@ def _apply_workout_view(view: dict[str, Any]) -> None:
     apply_merged_workout_view(repo, view)
 
 
-def _canonical_snapshot_for_record(tracker: Any, record_key: str, kind: str) -> dict[str, Any] | None:
-    if kind == "day_entry":
-        parsed = parse_day_record_key(record_key)
-        if parsed is None:
-            return None
-        date, category = parsed
-        entry = (tracker.entries.get(date) or {}).get(category)
-        if not isinstance(entry, dict):
-            return None
-        return sync_hash.canonical_day_entry(date, category, entry)
-    if kind == "todo":
-        todo_id = parse_todo_record_key(record_key)
-        if todo_id is None:
-            return None
-        import todos as todos_mod
-
-        for item in todos_mod.list_items(getattr(tracker, "todos", {})):
-            if str(item.get("id")) == todo_id:
-                return sync_hash.canonical_todo_item(item)
-        return None
-    view = _read_workout_view_if_requested(True)
-    if view is None:
-        return None
-    from sync_workout_store import sync_view_session_maps
-
-    sessions, sets, exercises = sync_view_session_maps(view)
-    if kind == "workout_session":
-        sid = record_key.split(":", 1)[-1] if ":" in record_key else record_key
-        row = sessions.get(sid)
-        if isinstance(row, dict):
-            return sync_hash.canonical_workout_session(row)
-    if kind == "workout_set":
-        sid = record_key.split(":", 1)[-1] if ":" in record_key else record_key
-        row = sets.get(sid)
-        if isinstance(row, dict):
-            return sync_hash.canonical_workout_set(row)
-    if kind == "exercise":
-        eid = record_key.split(":", 1)[-1] if ":" in record_key else record_key
-        row = exercises.get(eid)
-        if isinstance(row, dict):
-            return sync_hash.canonical_exercise(row)
-    return None
-
-
-def refresh_peer_snapshots_after_resolve(tracker: Any, item: dict[str, Any]) -> None:
-    record_key = str(item.get("record_key") or "")
-    kind = str(item.get("kind") or "")
-    snap = _canonical_snapshot_for_record(tracker, record_key, kind)
-    if snap is None:
-        return
-    digest = sync_hash.content_hash(snap)
-    state = sync_state.normalize_sync_state(getattr(tracker, "sync_state", {}))
-    peers = dict(state.get("peers") or {})
-    if not peers:
-        return
-    updated_peers: dict[str, Any] = {}
-    for peer_id, peer_blob in peers.items():
-        if not isinstance(peer_blob, dict):
-            continue
-        hashes = dict(peer_blob.get("record_hashes") or {})
-        snapshots = dict(peer_blob.get("record_snapshots") or {})
-        hashes[record_key] = digest
-        snapshots[record_key] = snap
-        updated = dict(peer_blob)
-        updated["record_hashes"] = hashes
-        updated["record_snapshots"] = snapshots
-        updated_peers[str(peer_id)] = updated
-    tracker.sync_state = {
-        "format_version": state.get("format_version", sync_state.SYNC_STATE_FORMAT_VERSION),
-        "peers": updated_peers,
-    }
-
-
 def _finish_resolve(tracker: Any, item: dict[str, Any], conflict_id: str) -> None:
     tracker.sync_conflicts = mark_item_resolved(getattr(tracker, "sync_conflicts", {}), conflict_id)
-    refresh_peer_snapshots_after_resolve(tracker, item)
+
+
+def resolve_hand_edit_day_entry(tracker: Any, date: str, category: str) -> bool:
+    """After a successful log save, clear a matching needs-review item (#390)."""
+    record_key = sync_hash.day_entry_record_key(date, category)
+    changed = False
+    items_out: list[dict[str, Any]] = []
+    for raw in (getattr(tracker, "sync_conflicts", {}) or {}).get("items") or []:
+        if not isinstance(raw, dict):
+            continue
+        item = dict(raw)
+        if (
+            str(item.get("status") or "") == "needs_review"
+            and str(item.get("record_key") or "") == record_key
+            and str(item.get("kind") or "") == "day_entry"
+        ):
+            item["status"] = "resolved"
+            changed = True
+        items_out.append(item)
+    if changed:
+        tracker.sync_conflicts = {"items": items_out}
+    return changed
 
 
 def _apply_day_entry(
@@ -329,7 +298,7 @@ def resolve_keep_both_day(
     if local is None or incoming is None:
         raise ValueError("Missing versions for keep-both.")
     existing = (tracker.entries.get(date) or {}).get(category)
-    merged = entry_from_day_payload(local, existing if isinstance(existing, dict) else None)
+    merged = entry_from_day_payload_merge(local, existing if isinstance(existing, dict) else None)
     merged["notes"] = join_notes_keep_both(
         computer_notes=str(local.get("notes") or ""),
         phone_notes=str(incoming.get("notes") or ""),
@@ -360,7 +329,7 @@ def resolve_keep_one_side(
             raise ValueError("Invalid day record key.")
         date, category = parsed
         existing = (tracker.entries.get(date) or {}).get(category)
-        entry = entry_from_day_payload(payload, existing if isinstance(existing, dict) else None)
+        entry = entry_from_day_payload_replace(payload, existing if isinstance(existing, dict) else None)
         _apply_day_entry(tracker, date=date, category=category, entry=entry)
     elif kind == "todo":
         todo_id = parse_todo_record_key(record_key)

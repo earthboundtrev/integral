@@ -3408,6 +3408,15 @@ class PersonalDevelopmentTracker:
                     dialog.destroy()
             if date_str == self.today_str() and self._reminder_scheduler is not None:
                 self._reminder_scheduler.notify_logged_today()
+            try:
+                import sync_conflict_resolve as sync_conflict_resolve_mod
+
+                if sync_conflict_resolve_mod.resolve_hand_edit_day_entry(
+                    self, date_str, cat_name
+                ):
+                    self.save_data(flush=True)
+            except Exception:
+                pass
             self.refresh_dashboard()
             banner = self.ensure_status_banner()
             if guidance_text:

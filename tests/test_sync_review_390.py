@@ -119,23 +119,22 @@ def test_resolve_preserves_backdate_reason():
     assert entry.get("backdate_reason") == "forgot"
 
 
-def test_finish_resolve_updates_peer_snapshot():
+def test_keep_one_replaces_checklist_not_union():
+    tracker = _TrackerStub()
+    tracker.entries["2026-06-04"]["Body & Presence"]["checklist"] = {"computer": True}
+    item = _day_conflict(computer_notes="c", phone_notes="p")
+    item["versions"][0]["payload"]["checklist"] = {"computer": True}
+    item["versions"][1]["payload"]["checklist"] = {"phone": True}
+    tracker.sync_conflicts = {"items": [copy.deepcopy(item)]}
+    resolve.resolve_keep_one_side(tracker, item, side="phone")
+    cl = tracker.entries["2026-06-04"]["Body & Presence"]["checklist"]
+    assert cl == {"phone": True}
+    assert "computer" not in cl
+
+
+def test_hand_edit_clears_matching_review_item():
     tracker = _TrackerStub()
     item = _day_conflict(computer_notes="a", phone_notes="b")
-    tracker.sync_state = {
-        "format_version": 1,
-        "peers": {
-            "phone-1": {
-                "record_hashes": {"day:2026-06-04:Body & Presence": "old"},
-                "record_snapshots": {
-                    "day:2026-06-04:Body & Presence": item["versions"][0]["payload"],
-                },
-            }
-        },
-    }
-    resolve.resolve_keep_both_day(tracker, item, chosen_rating=8)
-    peer = tracker.sync_state["peers"]["phone-1"]
-    assert peer["record_hashes"]["day:2026-06-04:Body & Presence"] != "old"
-    snap = peer["record_snapshots"]["day:2026-06-04:Body & Presence"]
-    assert "from computer" in snap.get("notes", "")
-    assert peer["record_hashes"]["day:2026-06-04:Body & Presence"]
+    tracker.sync_conflicts = {"items": [copy.deepcopy(item)]}
+    assert resolve.resolve_hand_edit_day_entry(tracker, "2026-06-04", "Body & Presence")
+    assert resolve.needs_review_items(tracker.sync_conflicts) == []
