@@ -345,6 +345,9 @@ private fun CaptureTab(
             Text("Add", modifier = Modifier.padding(start = 8.dp))
         }
         LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
             contentPadding = PaddingValues(bottom = 72.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -470,7 +473,7 @@ private fun TodayTab(
         cat to state.dayEntryFor(today, cat)
     }.sortedBy { (_, entry) -> if (entry == null || entry.rating <= 0) 0 else 1 }
 
-    Column {
+    Column(modifier = Modifier.fillMaxSize()) {
         Text(
             "Today — one honest pass through your areas.",
             style = MaterialTheme.typography.titleMedium,
@@ -481,7 +484,12 @@ private fun TodayTab(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        LazyColumn(contentPadding = PaddingValues(bottom = 72.dp)) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 72.dp),
+        ) {
             items(rows, key = { it.first }) { (category, entry) ->
                 val logged = entry != null && entry.rating > 0
                 Column(modifier = Modifier.padding(vertical = 6.dp)) {
