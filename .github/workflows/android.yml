@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   assemble:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,6 +30,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-35 build-tools;35.0.0 platform-tools
+
+      - name: Accept SDK licenses
+        run: yes | sdkmanager --licenses
 
       - name: Assemble debug APK and unit tests
         working-directory: android

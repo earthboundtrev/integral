@@ -25,10 +25,14 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            contentResolver.takePersistableUriPermission(
-                uri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            } catch (_: SecurityException) {
+                // One-shot read grant is enough for spike unlock.
+            }
             viewModel.onSyncFilePicked(uri)
         }
     }
@@ -53,8 +57,13 @@ class MainActivity : ComponentActivity() {
                                 error = s.error,
                                 unlocking = false,
                                 onUnlock = viewModel::unlock,
-                                onPickFile = if (s.pickedNewFile) null else {
-                                    { openSyncFile.launch(arrayOf("*/*")) }
+                                onPickFile = if (s.pickedNewFile && s.error == null) {
+                                    null
+                                } else {
+                                    {
+                                        viewModel.clearSelectedFile()
+                                        openSyncFile.launch(arrayOf("*/*"))
+                                    }
                                 },
                             )
 
@@ -80,7 +89,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations && !isFinishing) {
-            viewModel.lock()
+            viewModel.lockFromBackground()
         }
     }
 

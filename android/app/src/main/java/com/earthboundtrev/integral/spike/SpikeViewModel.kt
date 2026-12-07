@@ -111,6 +111,11 @@ class SpikeViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun lockFromBackground() {
+        if (_uiState.value !is UiState.Unlocked) return
+        lock()
+    }
+
     fun lock() {
         unlockJob?.cancel()
         unlockGeneration++
@@ -118,6 +123,10 @@ class SpikeViewModel(app: Application) : AndroidViewModel(app) {
             fileLabel = selectedUri?.lastPathSegment ?: "stored sync file",
             pickedNewFile = false,
         )
+    }
+
+    fun clearSelectedFile() {
+        selectedUri = null
     }
 
     private suspend fun resolveContainerBytes(): ContainerBytes = withContext(Dispatchers.IO) {
@@ -146,16 +155,18 @@ class SpikeViewModel(app: Application) : AndroidViewModel(app) {
         try {
             getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
                 val max = SyncFileReader.MAX_CONTAINER_BYTES
-                val buf = ByteArray(max.toInt() + 1)
-                var total = 0
+                val chunk = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0L
                 while (true) {
-                    val n = input.read(buf, total, buf.size - total)
+                    val n = input.read(chunk)
                     if (n < 0) break
                     total += n
                     if (total > max) return@withContext UriRead.TooLarge
+                    out.write(chunk, 0, n)
                 }
-                if (total == 0) return@withContext UriRead.Missing
-                UriRead.Ok(buf.copyOf(total))
+                if (total == 0L) return@withContext UriRead.Missing
+                UriRead.Ok(out.toByteArray())
             } ?: UriRead.Missing
         } catch (_: Exception) {
             UriRead.Missing
