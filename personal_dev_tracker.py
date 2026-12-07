@@ -1285,7 +1285,8 @@ class PersonalDevelopmentTracker:
                 else contextlib.nullcontext()
             )
             with fitness_ctx:
-                fitness_passphrase = self._vault_passphrase_for_fitness_io() or passphrase
+                fitness_io_pass = getattr(self, "_vault_passphrase_for_fitness_io", lambda: None)()
+                fitness_passphrase = fitness_io_pass or passphrase
                 fitness_path = get_fitness_db_path()
                 if encrypted and fitness_passphrase:
                     ensure_vault_fitness_on_disk_encrypted(fitness_path)
@@ -1314,7 +1315,8 @@ class PersonalDevelopmentTracker:
 
         def on_done(ok: bool, error: BaseException | None) -> None:
             try:
-                self._restore_flush_vault_passphrase = None
+                if hasattr(self, "_restore_flush_vault_passphrase"):
+                    self._restore_flush_vault_passphrase = None
                 self._invoke_save_callbacks(callbacks, ok, error)
                 if ok:
                     if self._pending_save_payload is payload:
