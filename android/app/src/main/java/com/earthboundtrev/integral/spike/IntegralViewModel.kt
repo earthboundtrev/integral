@@ -12,18 +12,24 @@ import com.earthboundtrev.integral.spike.sync.SyncBundleExporter
 import com.earthboundtrev.integral.spike.sync.SyncFileReader
 import com.earthboundtrev.integral.spike.telemetry.SpikeMetrics
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class IntegralViewModel(app: Application) : AndroidViewModel(app) {
+    companion object {
+        private val exitFlushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+
     private val vault = PhoneVaultStore(app)
     private val metrics = SpikeMetrics(app)
 
@@ -42,6 +48,8 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private var unlockGeneration = 0
     private var sessionGeneration = 0
     private var saveJob: Job? = null
+    private var lockJob: Job? = null
+    private var lockGeneration = 0
     private val saveMutex = Mutex()
     private var safPickerInFlight = 0
     private var pendingImportPassphrase: String? = null
@@ -148,6 +156,8 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun openUnlocked(state: PhoneLocalState, passphrase: String) {
+        lockJob?.cancel()
+        lockGeneration++
         sessionGeneration++
         saveJob?.cancel()
         saveJob = null
@@ -332,40 +342,73 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     fun stubPairingMessage(): String =
         "Device pairing (#387) is not on this build. Use Export / Import sync files for now."
 
+    fun flushPendingVaultForExit() {
+        if (isImportInProgress()) return
+        saveJob?.cancel()
+        saveJob = null
+        lockJob?.cancel()
+        val snapshot = localState?.frozenSnapshot() ?: return
+        val pass = activePassphrase
+        if (pass.isBlank()) return
+        val store = vault
+        val mutex = saveMutex
+        exitFlushScope.launch(NonCancellable) {
+            mutex.withLock {
+                try {
+                    store.saveState(snapshot, pass)
+                } catch (_: Exception) {
+                    // Best-effort; activity is finishing
+                }
+            }
+        }
+    }
+
     fun lockFromBackground() {
         if (safPickerInFlight > 0) return
         if (isImportInProgress()) return
         if (_uiState.value is UiState.Main) {
-            lock()
+            beginLockSession(showLockingUi = false)
         }
     }
 
     fun lock() {
+        beginLockSession(showLockingUi = true)
+    }
+
+    private fun beginLockSession(showLockingUi: Boolean) {
         if (isImportInProgress()) return
+        if (_uiState.value !is UiState.Main) return
+        lockJob?.cancel()
+        val lockGen = ++lockGeneration
         unlockJob?.cancel()
         unlockGeneration++
-
         saveJob?.cancel()
         saveJob = null
-
-        val state = localState
+        val snapshot = localState?.frozenSnapshot()
         val pass = activePassphrase
-        if (state != null && pass.isNotBlank()) {
-            runBlocking(Dispatchers.IO) {
-                saveMutex.withLock {
-                    try {
-                        vault.saveState(state, pass)
-                    } catch (_: Exception) {
-                        // Best-effort flush before session ends
+        if (showLockingUi) {
+            _uiState.value = UiState.Locking
+        }
+        lockJob = viewModelScope.launch {
+            if (snapshot != null && pass.isNotBlank()) {
+                withContext(Dispatchers.IO) {
+                    saveMutex.withLock {
+                        try {
+                            withContext(NonCancellable) {
+                                vault.saveState(snapshot, pass)
+                            }
+                        } catch (_: Exception) {
+                            // Best-effort flush before session ends
+                        }
                     }
                 }
             }
+            if (lockGen != lockGeneration) return@launch
+            sessionGeneration++
+            localState = null
+            activePassphrase = ""
+            _uiState.value = UiState.NeedPassphrase(null)
         }
-
-        sessionGeneration++
-        localState = null
-        activePassphrase = ""
-        _uiState.value = UiState.NeedPassphrase(null)
     }
 
     private fun mutate(block: (PhoneLocalState) -> Unit) {
@@ -389,7 +432,9 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
                     return@withLock
                 }
                 try {
-                    vault.saveState(snapshot, pass)
+                    withContext(NonCancellable) {
+                        vault.saveState(snapshot, pass)
+                    }
                 } catch (_: Exception) {
                     // Keep UI state; user can retry save via next action
                 }
@@ -448,6 +493,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         data class SetupPassphrase(val error: String? = null, val saving: Boolean = false) : UiState
         data class NeedPassphrase(val error: String?) : UiState
         data object Unlocking : UiState
+        data object Locking : UiState
         data class Main(
             val state: PhoneLocalState,
             val selectedTab: MainTab,

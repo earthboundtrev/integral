@@ -70,7 +70,8 @@ class MainActivity : ComponentActivity() {
                                 unlocking = false,
                                 onUnlock = viewModel::unlock,
                             )
-                            IntegralViewModel.UiState.Unlocking -> VaultUnlockScreen(
+                            IntegralViewModel.UiState.Unlocking,
+                            IntegralViewModel.UiState.Locking -> VaultUnlockScreen(
                                 error = null,
                                 unlocking = true,
                                 onUnlock = {},
@@ -118,7 +119,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations && !isFinishing) {
+        if (isChangingConfigurations) return
+        if (isFinishing) {
+            viewModel.flushPendingVaultForExit()
+        } else {
             viewModel.lockFromBackground()
         }
     }
