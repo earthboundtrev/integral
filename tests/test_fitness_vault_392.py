@@ -6,6 +6,7 @@ import gc
 import hashlib
 import json
 import os
+import sqlite3
 import sys
 import time
 
@@ -177,6 +178,29 @@ def test_backup_zip_carries_encrypted_fitness_blob(temp_app, tmp_path):
         raw = zf.read(arc)
     payload = json.loads(raw.decode("utf-8"))
     assert payload.get("integral_encrypted") is True
+
+
+def test_persist_on_commit_rolls_back_on_sql_error(temp_app):
+    profiles.set_active_profile("default")
+    db_path = get_fitness_db_path()
+    passphrase = _fake_passphrase()
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    _seed_fake_workout(db_path)
+    repo = FitnessRepository(db_path)
+    before = repo.get_user_progress("cc1_push_01")
+    assert before is not None
+    before_reps = before.best_reps
+
+    with pytest.raises(sqlite3.IntegrityError):
+        with repo.connect() as conn:
+            conn.execute(
+                "INSERT INTO user_exercise_progress (exercise_id, best_reps) VALUES (?, ?)",
+                ("cc1_push_01", 999),
+            )
+
+    after = repo.get_user_progress("cc1_push_01")
+    assert after is not None
+    assert after.best_reps == before_reps
 
 
 def test_persist_on_commit_keeps_shared_vault_connection_open(temp_app):

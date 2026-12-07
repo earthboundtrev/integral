@@ -576,9 +576,12 @@ class PersistOnCommitConnection:
         return self._conn
 
     def __exit__(self, exc_type, exc, tb) -> bool | None:
+        if exc_type is not None:
+            self._conn.rollback()
+            return False
+        self._conn.commit()
         if (
-            exc_type is None
-            and fitness_vault_active()
+            fitness_vault_active()
             and self._conn.total_changes > self._changes_before
         ):
             persist_vault_memory_connection(self._db_path)
