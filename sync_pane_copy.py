@@ -30,7 +30,10 @@ HOW_TO_RESTORE_BODY = (
     "More → Backup → Restore, pick the pre-sync copy. "
     "Restoring replaces what is on this computer now and asks first."
 )
-NEEDS_REVIEW_BANNER = "Some synced items need review on this computer — nothing was lost."
+def needs_review_banner_text(sync_conflicts: dict[str, Any] | None) -> str:
+    from sync_review_copy import needs_review_banner_text as _text
+
+    return _text(_needs_review_count(sync_conflicts))
 LAST_SYNC_NONE = "Last sync: none yet."
 SYNCING_LABEL = "Syncing…"
 SYNC_STOPPED_NOTHING_CHANGED = "Sync stopped before anything changed."

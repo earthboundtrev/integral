@@ -49,7 +49,7 @@ Known gaps vs funded competitors, tracked as intentional future work. Integral s
 - [ ] User-chosen **folder** backup via OS tools (Dropbox/iCloud/Google Drive) — user controls the cloud, Integral does not
 - [ ] Paired **LAN** sync (QR + long-string pairing) after file path ships
 - [ ] Native **Android companion** (Kotlin, sideloaded) sharing the same merge vectors as desktop
-- [ ] Desktop kept-both review UI for conflicts
+- [x] Desktop kept-both review UI for conflicts
 
 *Principle:* Local remains the source of truth. Sync is opt-in and off by default. **Cloud sync / online accounts remain non-goals.**
 
