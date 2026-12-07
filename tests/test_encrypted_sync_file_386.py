@@ -9,8 +9,6 @@ import os
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
-
 import pytest
 
 pytest.importorskip("cryptography", reason="cryptography required for vault tests")
