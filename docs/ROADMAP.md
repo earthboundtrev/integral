@@ -44,7 +44,7 @@ Known gaps vs funded competitors, tracked as intentional future work. Integral s
 
 **Goal:** Multi-device convenience for users who want it — never required, never a third-party account. Policy: [ADR-010](adr/010-private-device-sync.md). Specs: `docs/specs/sync-v1.md`, `docs/specs/sync-container-v1.md`. Epic: GitHub **#397**.
 
-- [ ] Encrypted **sync bundle** export/import (USB or any file copy) — v1 record merge, keep-both on real conflicts
+- [x] Encrypted **sync bundle** export/import (USB or any file copy) — v1 record merge, keep-both on real conflicts
 - [x] Full profile backup / restore (separate from sync bundle)
 - [ ] User-chosen **folder** backup via OS tools (Dropbox/iCloud/Google Drive) — user controls the cloud, Integral does not
 - [ ] Paired **LAN** sync (QR + long-string pairing) after file path ships
