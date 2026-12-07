@@ -27,6 +27,7 @@ class SpikeViewModel(app: Application) : AndroidViewModel(app) {
     private var selectedUri: Uri? = null
     private var unlockJob: Job? = null
     private var unlockGeneration: Int = 0
+    var isInteractive: () -> Boolean = { true }
 
     init {
         _uiState.value = if (store.hasStoredContainer()) {
@@ -103,6 +104,13 @@ class SpikeViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 is UnlockOutcome.Ok -> {
                     if (generation != unlockGeneration) return@launch
+                    if (!isInteractive()) {
+                        _uiState.value = UiState.NeedPassphrase(
+                            fileLabel = selectedUri?.lastPathSegment ?: "stored sync file",
+                            pickedNewFile = false,
+                        )
+                        return@launch
+                    }
                     val listStart = System.nanoTime()
                     _uiState.value = UiState.Unlocked(outcome.bundle)
                     metrics.recordUnlockToListMs((System.nanoTime() - listStart) / 1_000_000 + unlockMs)
@@ -112,17 +120,8 @@ class SpikeViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun lockFromBackground() {
-        when (_uiState.value) {
-            is UiState.Unlocked -> lock()
-            is UiState.Unlocking -> {
-                unlockJob?.cancel()
-                unlockGeneration++
-                _uiState.value = UiState.NeedPassphrase(
-                    fileLabel = selectedUri?.lastPathSegment ?: "stored sync file",
-                    pickedNewFile = false,
-                )
-            }
-            else -> Unit
+        if (_uiState.value is UiState.Unlocked) {
+            lock()
         }
     }
 
