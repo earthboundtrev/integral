@@ -240,3 +240,29 @@ def test_log_workout_stays_within_performance_budget(temp_app):
     assert fitness_vault_active()
     assert on_disk_fitness_is_encrypted(db_path)
     assert is_encrypted_file(db_path)
+
+
+def test_sweep_preserves_install_artifacts_when_live_fitness_db_missing(tmp_path):
+    from progression.fitness_store_io import (
+        _ENCRYPTED_STAGING_SUFFIX,
+        sweep_fitness_migrate_backups,
+    )
+
+    staging = tmp_path / f"fitness.db{_ENCRYPTED_STAGING_SUFFIX}"
+    staging.write_text("{}", encoding="utf-8")
+    migrate_backup = tmp_path / "fitness.db.pre-vault-migrate-20200101-120000"
+    migrate_backup.write_bytes(b"SQLite format 3\x00" + b"\x00" * 80 + b"backup")
+    sweep_fitness_migrate_backups(str(tmp_path))
+    assert staging.is_file()
+    assert migrate_backup.is_file()
+
+
+def test_sweep_restores_plain_fitness_db_from_install_hold(tmp_path):
+    from progression.fitness_store_io import sweep_fitness_migrate_backups
+
+    hold = tmp_path / "fitness.db.plain-install-hold-1"
+    hold.write_bytes(b"SQLite format 3\x00" + b"\x00" * 80 + b"recovery")
+    live = tmp_path / "fitness.db"
+    sweep_fitness_migrate_backups(str(tmp_path))
+    assert live.is_file()
+    assert b"recovery" in live.read_bytes()
