@@ -217,7 +217,12 @@ def prepare_plain_sqlite_for_encrypt_migration(db_path: str) -> None:
         time.sleep(0.1)
 
 
-def _install_encrypted_envelope_over_plain(dest: str, enc_src: str) -> None:
+def _install_encrypted_envelope_over_plain(
+    dest: str,
+    enc_src: str,
+    *,
+    assume_plain_dest: bool = False,
+) -> None:
     """Replace a plain on-disk SQLite file with an encrypted envelope (migrate / first encrypt)."""
     from progression.sessions import is_fitness_db_lock_error
 
@@ -230,7 +235,10 @@ def _install_encrypted_envelope_over_plain(dest: str, enc_src: str) -> None:
     for attempt in range(max_attempts):
         hold_moved = False
         try:
-            if os.path.isfile(dest) and is_plain_sqlite_file(dest):
+            dest_plain = assume_plain_dest or (
+                os.path.isfile(dest) and is_plain_sqlite_file(dest)
+            )
+            if dest_plain and os.path.isfile(dest):
                 if os.path.lexists(hold):
                     os.remove(hold)
                 os.replace(dest, hold)
@@ -464,7 +472,9 @@ def save_fitness_store_file(
                         _rotate_plain_fitness_file_aside(path, bak_path)
                     prior_removed = not os.path.exists(path)
             if overwrote_plain_sqlite:
-                _install_encrypted_envelope_over_plain(path, temp_path)
+                _install_encrypted_envelope_over_plain(
+                    path, temp_path, assume_plain_dest=True
+                )
             else:
                 os.replace(temp_path, path)
             _remove_fitness_sqlite_sidecars(path)
@@ -610,11 +620,34 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
             raise ValueError("Workout store backup verification failed; nothing was changed.")
 
         conn = _connection_from_plain_file(read_path, timeout=10.0)
+        closed = False
         try:
-            save_fitness_store_file(db_path, conn, encrypted=True, passphrase=passphrase)
+            salt = _existing_salt(db_path)
+            blob = _serialize_connection(conn)
+            conn.close()
+            closed = True
+            drop_memory_connection(db_path)
+            clear_all_memory_connections()
+            gc.collect()
+            to_write = _encrypt_fitness_blob(blob, passphrase, salt=salt)
+            enc_path = f"{db_path}{_ENCRYPTED_STAGING_SUFFIX}"
+            if os.path.lexists(enc_path):
+                os.remove(enc_path)
+            with open(enc_path, "w", encoding="utf-8") as handle:
+                json.dump(to_write, handle, indent=2, ensure_ascii=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            bak_path = f"{db_path}.bak"
+            if os.path.exists(bak_path):
+                os.remove(bak_path)
+            shutil.copy2(backup_path, bak_path)
+            _install_encrypted_envelope_over_plain(
+                db_path, enc_path, assume_plain_dest=True
+            )
             migrated_ok = True
         finally:
-            conn.close()
+            if not closed:
+                conn.close()
             drop_memory_connection(db_path)
             clear_all_memory_connections()
     except Exception:
