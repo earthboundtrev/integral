@@ -285,7 +285,9 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
                 getApplication<Application>().getString(R.string.invalid_sync_file)
             } finally {
                 if (!isInteractive()) {
-                    flushPendingVaultForExit()
+                    if (importExitSnapshot != null) {
+                        flushPendingVaultForExit()
+                    }
                     endUnlockedSessionForBackground()
                 }
                 importExitSnapshot = null
@@ -330,6 +332,8 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         if (!persisted || importGen != sessionGeneration) {
             return "Import could not be saved. Your captures were kept — try import again."
         }
+        importExitSnapshot = null
+        beginVaultSession()
         localState = working
         publishMain(working)
         return buildImportMessage(summary)
