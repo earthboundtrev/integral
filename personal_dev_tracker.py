@@ -2111,9 +2111,12 @@ class PersonalDevelopmentTracker:
         
         self._build_content(recompute=True)
         if getattr(self, "_shell_content_mode", "today") == "sync":
-            from sync_pane_ui import open_sync_pane
+            from sync_pane_ui import mount_sync_pane
 
-            open_sync_pane(self)
+            if self._content_pane is not None and self._content_pane.winfo_exists():
+                for child in self._content_pane.winfo_children():
+                    child.destroy()
+                mount_sync_pane(self._content_pane, self)
         self._dashboard_ready = True
     
     def _restore_content_focus(self) -> None:
