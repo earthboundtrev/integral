@@ -168,7 +168,7 @@ fun MainAppScreen(
     onLock: () -> Unit,
 ) {
     var workoutError by remember { mutableStateOf<String?>(null) }
-    val interactionsEnabled = !main.importInProgress
+    val interactionsEnabled = !main.importInProgress && !main.lockingInProgress
     Scaffold(
         bottomBar = {
             NavigationBar {
@@ -245,7 +245,7 @@ fun MainAppScreen(
                 )
             }
             }
-            if (main.importInProgress) {
+            if (main.importInProgress || main.lockingInProgress) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,

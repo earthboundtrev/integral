@@ -71,7 +71,7 @@ object Fernet {
         mac.init(SecretKeySpec(signingKey, "HmacSHA256"))
         val hmac = mac.doFinal(signed)
         val rawToken = signed + hmac
-        return Base64.getUrlEncoder().withoutPadding()
+        return Base64.getUrlEncoder()
             .encodeToString(rawToken)
             .toByteArray(Charsets.US_ASCII)
     }

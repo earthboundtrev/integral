@@ -169,12 +169,13 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             selectedTab = MainTab.Capture,
             syncMessage = null,
             importInProgress = false,
+            lockingInProgress = false,
         )
     }
 
     fun selectTab(tab: MainTab) {
         val current = _uiState.value
-        if (current is UiState.Main && !current.importInProgress) {
+        if (current is UiState.Main && !current.importInProgress && !current.lockingInProgress) {
             _uiState.value = current.copy(selectedTab = tab)
         }
     }
@@ -319,6 +320,14 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private fun isImportInProgress(): Boolean =
         (_uiState.value as? UiState.Main)?.importInProgress == true
 
+    private fun isLockingInProgress(): Boolean {
+        return when (val current = _uiState.value) {
+            is UiState.Locking -> true
+            is UiState.Main -> current.lockingInProgress
+            else -> false
+        }
+    }
+
     private fun buildImportMessage(summary: PhoneBundleMerge.MergeSummary): String {
         val parts = mutableListOf<String>()
         if (summary.dayEntriesAdded > 0) {
@@ -388,6 +397,11 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         val pass = activePassphrase
         if (showLockingUi) {
             _uiState.value = UiState.Locking
+        } else {
+            val current = _uiState.value
+            if (current is UiState.Main) {
+                _uiState.value = current.copy(lockingInProgress = true)
+            }
         }
         lockJob = viewModelScope.launch {
             if (snapshot != null && pass.isNotBlank()) {
@@ -412,7 +426,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun mutate(block: (PhoneLocalState) -> Unit) {
-        if (isImportInProgress()) return
+        if (isImportInProgress() || isLockingInProgress()) return
         val state = localState ?: return
         block(state)
         val snapshot = state.frozenSnapshot()
@@ -499,6 +513,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             val selectedTab: MainTab,
             val syncMessage: String?,
             val importInProgress: Boolean = false,
+            val lockingInProgress: Boolean = false,
         ) : UiState
     }
 }
