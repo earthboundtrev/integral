@@ -1,6 +1,6 @@
 # Data Model Reference
 
-**Device-to-device sync (v1):** record keys, merge rules, `sync_state`, and bundle shape are defined in [`docs/specs/sync-v1.md`](specs/sync-v1.md). Encrypted file wrapper: [`docs/specs/sync-container-v1.md`](specs/sync-container-v1.md).
+**Device-to-device sync (v1):** record keys, merge rules, `sync_state`, and bundle shape are defined in [`docs/specs/sync-v1.md`](specs/sync-v1.md). Encrypted file wrapper: [`docs/specs/sync-container-v1.md`](specs/sync-container-v1.md). Wi‑Fi pairing pins and desktop TLS keys live in machine-local `sync_pairing.json` (not in profile backup export).
 
 ## Life Domain Entry (Phase 1)
 

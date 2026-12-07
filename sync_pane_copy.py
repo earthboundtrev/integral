@@ -21,7 +21,42 @@ LISTENER_QUIET_LINE = (
     "Integral only listens for your phone while this screen is open. "
     "No internet and no account are used."
 )
-PAIRING_STUB_TOOLTIP = "Phone pairing arrives in a later update."
+PAIRING_CONNECT_TITLE = "Connect your phone"
+PAIRING_ONE_TIME = "one time only"
+PAIRING_STEP_WIFI = "1. Put your phone and this computer on the same Wi-Fi."
+PAIRING_STEP_PHONE = (
+    "2. On your phone: open Integral → Sync → Connect to your computer, then Scan QR."
+)
+PAIRING_STEP_QR = "3. Point your phone at this QR:"
+PAIRING_FALLBACK_LABEL = "Can't scan? Copy or type this on your phone:"
+PAIRING_INVITE_NOTE = (
+    "Works once, expires in about 2 minutes. A copy is cleared when you leave this screen."
+)
+PAIRING_WAITING_STATUS = "Waiting for your phone… This expires in about {seconds} seconds."
+PAIRING_WINDOWS_NOTE = (
+    "If Windows asks about network access, choose Private networks and Allow. "
+    "Integral only listens while this screen is open."
+)
+PAIRING_CONFIRM_TITLE = "Is this your phone?"
+PAIRING_CONFIRM_BODY = (
+    "A phone named {name} is trying to connect. Check that this match code is the same on "
+    "your phone. If you don't recognize the phone, or the codes don't match, choose No."
+)
+PAIRING_CONFIRM_YES = "Yes, connect it"
+PAIRING_CONFIRM_NO = "No, cancel"
+PAIRING_CONNECTED = (
+    "Connected to {name}. Match code {match_code}. You won't need to scan again."
+)
+UNPAIR_CONFIRM_TITLE = "Unpair this phone?"
+UNPAIR_CONFIRM_BODY = (
+    "Your data stays on both devices. They just stop syncing until you connect again."
+)
+UNPAIR_KEEP = "Keep connected"
+UNPAIR_ACTION = "Unpair phone"
+NOT_PAIRED_YET = "Not paired yet"
+CONNECT_PHONE_LABEL = "Connect a phone…"
+UNPAIR_ALL_LABEL = "Unpair all"
+LISTENER_COUNTDOWN = "Listening… {seconds}s remaining"
 SYNC_NOW_LABEL = "Sync now"
 EXPORT_FILE_LABEL = "Export file…"
 IMPORT_FILE_LABEL = "Import file…"
