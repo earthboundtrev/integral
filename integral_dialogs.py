@@ -454,18 +454,7 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             )
 
             unlock = old or prev_passphrase
-            tracker.vault_passphrase = new
-            if unlock:
-                configure_fitness_vault(encryption_enabled=True, passphrase=unlock)
-            save_err = _save_security_settings()
-            if save_err is not None:
-                tracker.vault_passphrase = prev_passphrase
-                configure_fitness_vault(
-                    encryption_enabled=True,
-                    passphrase=tracker.vault_passphrase or unlock,
-                )
-                messagebox.showerror("Failed", str(save_err))
-                return
+            fitness_rewrapped = False
             if unlock:
                 configure_fitness_vault(encryption_enabled=True, passphrase=unlock)
                 rewrap_fitness_envelope_passphrase(
@@ -473,7 +462,28 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                     old_passphrase=unlock,
                     new_passphrase=new,
                 )
+                fitness_rewrapped = True
+            tracker.vault_passphrase = new
             configure_fitness_vault(encryption_enabled=True, passphrase=new)
+            save_err = _save_security_settings()
+            if save_err is not None:
+                if fitness_rewrapped and unlock:
+                    try:
+                        configure_fitness_vault(encryption_enabled=True, passphrase=new)
+                        rewrap_fitness_envelope_passphrase(
+                            get_fitness_db_path(),
+                            old_passphrase=new,
+                            new_passphrase=unlock,
+                        )
+                    except Exception:
+                        pass
+                tracker.vault_passphrase = prev_passphrase
+                configure_fitness_vault(
+                    encryption_enabled=True,
+                    passphrase=tracker.vault_passphrase or unlock,
+                )
+                messagebox.showerror("Failed", str(save_err))
+                return
             messagebox.showinfo("Updated", "Passphrase changed.")
         except Exception as exc:  # noqa: BLE001
             tracker.vault_passphrase = prev_passphrase

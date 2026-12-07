@@ -162,7 +162,13 @@ def test_change_passphrase_failure_restores_old_passphrase(tk_root, request):
             ) as rewrap:
                 show_security_dialog(tracker)
                 _click_button(tk_root, "Change passphrase")
-                rewrap.assert_not_called()
+                assert rewrap.call_count == 2
+                forward = rewrap.call_args_list[0].kwargs
+                rollback = rewrap.call_args_list[1].kwargs
+                assert forward["old_passphrase"] == old_pass
+                assert forward["new_passphrase"] == "new-pass"
+                assert rollback["old_passphrase"] == "new-pass"
+                assert rollback["new_passphrase"] == old_pass
 
     assert tracker.vault_passphrase == old_pass
     load_data_file(data_path, old_pass)
@@ -186,6 +192,42 @@ def test_enable_success_persists_before_confirmation(tk_root, request):
     assert is_encrypted_file(data_path)
     load_data_file(data_path, passphrase)
     assert _had_showinfo_title(request, "Enabled")
+
+
+def test_change_passphrase_rewraps_fitness_before_journal_save(tk_root, request):
+    old_pass = "old-pass"
+    new_pass = "new-pass"
+    tracker = _load_tracker_encrypted(tk_root, old_pass)
+    tracker.vault_passphrase = old_pass
+    order: list[str] = []
+
+    import progression.fitness_store_io as fitness_store_io
+
+    _orig_rewrap = fitness_store_io.rewrap_fitness_envelope_passphrase
+    _orig_save = vault.save_data_file
+
+    def _track_rewrap(**kwargs):
+        order.append("rewrap")
+        return _orig_rewrap(**kwargs)
+
+    def _track_save(*args, **kwargs):
+        order.append("journal_save")
+        return _orig_save(*args, **kwargs)
+
+    with patch(
+        "integral_dialogs.simpledialog.askstring",
+        side_effect=[old_pass, new_pass, new_pass],
+    ):
+        with patch(
+            "progression.fitness_store_io.rewrap_fitness_envelope_passphrase",
+            side_effect=_track_rewrap,
+        ):
+            with patch("vault.save_data_file", side_effect=_track_save):
+                show_security_dialog(tracker)
+                _click_button(tk_root, "Change passphrase")
+
+    assert "rewrap" in order and "journal_save" in order
+    assert order.index("rewrap") < order.index("journal_save")
 
 
 def test_change_passphrase_success_persists_before_confirmation(tk_root, request):
