@@ -21,6 +21,7 @@ alwaysApply: true
 | 008 | Local multi-profile accounts (isolated data per profile) |
 | 009 | Standalone EXE — user data in `~/.personal_dev_tracker/`, not beside EXE |
 | 010 | Opt-in device-to-device sync + Android companion — see `docs/adr/010-private-device-sync.md`; no cloud |
+| 011 | Android Kotlin spike (#389): minSdk 26, BeeWare fallback only on blocker — `docs/adr/011-android-kotlin-companion-spike.md` |
 
 ## If Code Conflicts With Spec or ADR
 
