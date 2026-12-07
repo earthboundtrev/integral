@@ -52,6 +52,16 @@ def test_backup_note_copy():
     assert "Safety backups › pre-sync-20251207-1405" in note
 
 
+def test_latest_last_sync_at_from_peers():
+    state = {
+        "peers": {
+            "a": {"last_sync_at": "2025-12-01T10:00:00Z"},
+            "b": {"last_sync_at": "2025-12-02T10:00:00Z"},
+        }
+    }
+    assert copy.latest_last_sync_at(state) == "2025-12-02T10:00:00Z"
+
+
 @pytest.fixture
 def sync_pane_env():
     root = tk.Tk()

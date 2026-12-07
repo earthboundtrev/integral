@@ -187,6 +187,20 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     )
     state["indicator"] = indicator
 
+    def _show_sync_busy(label: str = copy.SYNCING_LABEL) -> None:
+        try:
+            busy_host.place(relx=0.5, rely=0.35, anchor=tk.CENTER)
+        except tk.TclError:
+            pass
+        indicator.start(label)
+
+    def _hide_sync_busy() -> None:
+        indicator.stop()
+        try:
+            busy_host.place_forget()
+        except tk.TclError:
+            pass
+
     def set_actions_enabled(enabled: bool) -> None:
         blocked = restore_operation_in_progress()
         sync_state = tk.NORMAL if enabled and not blocked else tk.DISABLED
@@ -217,7 +231,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
 
     def _finish_import_busy(*, replay_queued_saves: bool = False) -> None:
         state["import_busy"]["active"] = False
-        indicator.stop()
+        _hide_sync_busy()
         sync_status_var.set("")
         end_restore_operation(replay_queued_saves=replay_queued_saves)
         set_actions_enabled(True)
@@ -233,15 +247,11 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
             else:
                 _hide_backup_note()
         _set_result(copy.format_import_result_line(outcome))
-        exported_at = None
-        try:
-            bundle, _ = sync_file_io.read_sync_bundle_file(
-                import_path, getattr(tracker, "vault_passphrase", None) or ""
+        last_sync_var.set(
+            copy.format_last_sync_line(
+                copy.latest_last_sync_at(getattr(tracker, "sync_state", None))
             )
-            exported_at = str(bundle.get("exported_at") or "").strip() or None
-        except Exception:
-            exported_at = None
-        last_sync_var.set(copy.format_last_sync_line(exported_at))
+        )
         if copy.needs_review_banner_visible(getattr(tracker, "sync_conflicts", None)):
             if not review_banner.winfo_ismapped():
                 review_banner.pack(fill=tk.X, padx=20, pady=(0, 8))
@@ -340,7 +350,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
                         state["cancel_import"]["requested"] = False
                         begin_restore_operation(tracker)
                         set_actions_enabled(False)
-                        indicator.start(copy.SYNCING_LABEL)
+                        _show_sync_busy(copy.SYNCING_LABEL)
                         sync_status_var.set(copy.SYNCING_LABEL)
                         cancel_btn.configure(state=tk.NORMAL)
                         _run_import_worker(path, confirm_record_drop=True)
@@ -405,7 +415,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
         state["cancel_import"]["requested"] = False
         begin_restore_operation(tracker)
         set_actions_enabled(False)
-        indicator.start(copy.SYNCING_LABEL)
+        _show_sync_busy(copy.SYNCING_LABEL)
         sync_status_var.set(copy.SYNCING_LABEL)
         cancel_btn.configure(state=tk.NORMAL)
         _hide_backup_note()
@@ -452,7 +462,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
             return
         state["export_busy"]["active"] = True
         set_actions_enabled(False)
-        indicator.start(copy.SYNCING_LABEL)
+        _show_sync_busy(copy.SYNCING_LABEL)
         sync_status_var.set(copy.SYNCING_LABEL)
 
         def worker() -> None:
@@ -464,7 +474,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
 
         def on_export_done(exc: BaseException | None, dest_path: str) -> None:
             state["export_busy"]["active"] = False
-            indicator.stop()
+            _hide_sync_busy()
             sync_status_var.set("")
             set_actions_enabled(True)
             if exc is not None:
