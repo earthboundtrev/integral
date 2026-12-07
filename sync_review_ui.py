@@ -1,0 +1,371 @@
+"""In-pane kept-both review UI for More → Sync (#390)."""
+
+from __future__ import annotations
+
+import logging
+import tkinter as tk
+from tkinter import scrolledtext, ttk
+from typing import TYPE_CHECKING, Any, Callable
+
+import sync_conflict_resolve as resolve
+import sync_review_copy as review_copy
+from sync_merge import INCOMING_SOURCE_LABEL, LOCAL_SOURCE_LABEL
+
+if TYPE_CHECKING:
+    from personal_dev_tracker import PersonalDevelopmentTracker
+
+logger = logging.getLogger(__name__)
+
+
+def refresh_needs_review_banner(
+    *,
+    review_banner: ttk.Frame,
+    review_banner_lbl: ttk.Label,
+    review_btn: ttk.Button,
+    sync_conflicts: dict[str, Any] | None,
+) -> None:
+    items = resolve.needs_review_items(sync_conflicts)
+    count = len(items)
+    if count > 0:
+        review_banner_lbl.configure(text=review_copy.needs_review_banner_text(count))
+        review_btn.configure(state=tk.NORMAL)
+        if not review_banner.winfo_ismapped():
+            review_banner.pack(fill=tk.X, padx=20, pady=(0, 8))
+    else:
+        if review_banner.winfo_ismapped():
+            review_banner.pack_forget()
+
+
+def mount_sync_review(
+    parent: tk.Misc,
+    tracker: PersonalDevelopmentTracker,
+    *,
+    main_body: ttk.Frame,
+    pane_state: dict[str, Any],
+    on_queue_changed: Callable[[], None],
+) -> dict[str, Any]:
+    """Review pane stacked in the Sync screen (hidden until Review)."""
+    theme = tracker.theme
+    review_root = ttk.Frame(parent)
+    state: dict[str, Any] = {
+        "review_root": review_root,
+        "confirm_mode": None,
+        "current_item": None,
+        "rating_var": None,
+    }
+
+    header = ttk.Frame(review_root)
+    header.pack(fill=tk.X, padx=20, pady=(8, 4))
+    ttk.Label(header, text=review_copy.REVIEW_PANE_TITLE, style="Title.TLabel").pack(anchor="w")
+    ttk.Label(
+        header,
+        text=review_copy.REVIEW_PANE_SUBTITLE,
+        wraplength=560,
+    ).pack(anchor="w", pady=(4, 8))
+
+    queue_var = tk.StringVar(value="")
+    ttk.Label(header, textvariable=queue_var, style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
+
+    columns = ttk.Frame(review_root)
+    columns.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 8))
+    columns.columnconfigure(0, weight=1)
+    columns.columnconfigure(1, weight=1)
+
+    left_card = ttk.Labelframe(columns, text="")
+    left_card.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+    right_card = ttk.Labelframe(columns, text="")
+    right_card.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+
+    def _styled_notes(parent_card: ttk.Labelframe) -> scrolledtext.ScrolledText:
+        widget = scrolledtext.ScrolledText(parent_card, height=10, width=36, wrap=tk.WORD)
+        widget.configure(
+            font=theme.get("font", ("Segoe UI", 10)),
+            background=theme.get("card_bg", "#FFFFFF"),
+            foreground=theme.get("fg", "#1A1D21"),
+            relief=tk.FLAT,
+            borderwidth=1,
+            highlightthickness=1,
+            highlightbackground=theme.get("border", "#D1D5DB"),
+        )
+        widget.configure(state=tk.DISABLED)
+        return widget
+
+    left_notes = _styled_notes(left_card)
+    left_notes.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+    right_notes = _styled_notes(right_card)
+    right_notes.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+
+    rating_frame = ttk.Frame(review_root)
+    rating_lbl = ttk.Label(rating_frame, text=review_copy.RATING_PICKER_LABEL, wraplength=520)
+    rating_lbl.pack(anchor="w", padx=20, pady=(4, 2))
+    rating_var = tk.IntVar(value=0)
+    state["rating_var"] = rating_var
+    rating_row = ttk.Frame(rating_frame)
+    rating_row.pack(anchor="w", padx=20, pady=(0, 8))
+
+    confirm_frame = ttk.Frame(review_root)
+    confirm_title = ttk.Label(confirm_frame, text=review_copy.CONFIRM_KEEP_ONE_TITLE, style="Title.TLabel")
+    confirm_title.pack(anchor="w", padx=20, pady=(8, 4))
+    confirm_body = ttk.Label(confirm_frame, wraplength=560)
+    confirm_body.pack(anchor="w", padx=20, pady=(0, 12))
+
+    actions = ttk.Frame(review_root)
+    actions.pack(fill=tk.X, padx=20, pady=(8, 16))
+    btn_keep_both = ttk.Button(actions, text=review_copy.KEEP_BOTH_LABEL, style="Accent.TButton")
+    btn_keep_both.pack(side=tk.LEFT, padx=(0, 8))
+    btn_keep_computer = ttk.Button(actions, text=review_copy.KEEP_COMPUTER_LABEL)
+    btn_keep_computer.pack(side=tk.LEFT, padx=(0, 8))
+    btn_keep_phone = ttk.Button(actions, text=review_copy.KEEP_PHONE_LABEL)
+    btn_keep_phone.pack(side=tk.LEFT, padx=(0, 8))
+    btn_edit = ttk.Button(actions, text=review_copy.EDIT_BY_HAND_LABEL)
+    btn_edit.pack(side=tk.LEFT, padx=(0, 8))
+    btn_later = ttk.Button(actions, text=review_copy.DECIDE_LATER_LABEL)
+    btn_later.pack(side=tk.LEFT)
+
+    confirm_actions = ttk.Frame(confirm_frame)
+    confirm_keep_both = ttk.Button(
+        confirm_actions,
+        text=review_copy.CONFIRM_KEEP_BOTH_INSTEAD_LABEL,
+        style="Accent.TButton",
+    )
+    confirm_keep_both.pack(side=tk.LEFT, padx=(20, 8), pady=(0, 16))
+    confirm_proceed = ttk.Button(confirm_actions, text="Continue")
+    confirm_proceed.pack(side=tk.LEFT, pady=(0, 16))
+    confirm_cancel = ttk.Button(confirm_actions, text=review_copy.DECIDE_LATER_LABEL)
+    confirm_cancel.pack(side=tk.LEFT, padx=(8, 0), pady=(0, 16))
+
+    def _set_notes(widget: scrolledtext.ScrolledText, text: str) -> None:
+        widget.configure(state=tk.NORMAL)
+        widget.delete("1.0", tk.END)
+        widget.insert("1.0", text)
+        widget.configure(state=tk.DISABLED)
+
+    def _show_review_body() -> None:
+        confirm_frame.pack_forget()
+        columns.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 8))
+        rating_frame.pack(fill=tk.X)
+        actions.pack(fill=tk.X, padx=20, pady=(8, 16))
+        state["confirm_mode"] = None
+
+    def _show_confirm_body(*, side: str) -> None:
+        state["confirm_mode"] = side
+        columns.pack_forget()
+        rating_frame.pack_forget()
+        actions.pack_forget()
+        body = (
+            review_copy.CONFIRM_REMOVE_PHONE_BODY
+            if side == "computer"
+            else review_copy.CONFIRM_REMOVE_COMPUTER_BODY
+        )
+        if resolve.incoming_sync_bundle_retained():
+            body += review_copy.BACKUP_STILL_AVAILABLE
+        confirm_body.configure(text=body)
+        confirm_frame.pack(fill=tk.BOTH, expand=True)
+        confirm_actions.pack(fill=tk.X)
+
+    def _exit_review() -> None:
+        review_root.pack_forget()
+        main_body.pack(fill=tk.BOTH, expand=True)
+        _show_review_body()
+
+    def _after_journal_write() -> None:
+        if hasattr(tracker, "_invalidate_caches"):
+            try:
+                tracker._invalidate_caches()
+            except Exception:
+                pass
+
+    def _load_current_item() -> None:
+        items = resolve.needs_review_items(getattr(tracker, "sync_conflicts", None))
+        if not items:
+            _exit_review()
+            return
+        item = items[0]
+        state["current_item"] = item
+        summary = resolve.item_summary_label(item)
+        if len(items) > 1:
+            queue_var.set(f"Reviewing 1 of {len(items)} · {summary}")
+        else:
+            queue_var.set(summary)
+        sync_state = getattr(tracker, "sync_state", None)
+        left_card.configure(
+            text=resolve.side_heading(source=LOCAL_SOURCE_LABEL, sync_state=sync_state)
+        )
+        right_card.configure(
+            text=resolve.side_heading(source=INCOMING_SOURCE_LABEL, sync_state=sync_state)
+        )
+        local = resolve.version_payload(item, LOCAL_SOURCE_LABEL) or {}
+        incoming = resolve.version_payload(item, INCOMING_SOURCE_LABEL) or {}
+        left_text = str(local.get("notes") or "")
+        right_text = str(incoming.get("notes") or "")
+        if str(item.get("kind") or "") != "day_entry":
+            left_text = _format_generic_payload(local)
+            right_text = _format_generic_payload(incoming)
+        _set_notes(left_notes, left_text)
+        _set_notes(right_notes, right_text)
+        for child in rating_row.winfo_children():
+            child.destroy()
+        is_day = str(item.get("kind") or "") == "day_entry"
+        btn_keep_both.configure(state=tk.NORMAL if is_day else tk.DISABLED)
+        choice = resolve.rating_choice_for_item(item)
+        if choice is None:
+            rating_frame.pack_forget()
+        else:
+            if not rating_frame.winfo_ismapped():
+                rating_frame.pack(fill=tk.X, before=actions)
+            rating_var.set(choice.default_rating)
+            ttk.Radiobutton(
+                rating_row,
+                text=review_copy.format_rating_choice_line(
+                    computer=choice.computer,
+                    phone=choice.phone,
+                    default_label=choice.default_label,
+                ),
+                variable=rating_var,
+                value=choice.default_rating,
+            ).pack(side=tk.LEFT)
+            if choice.computer != choice.phone:
+                alt = choice.computer if choice.default_rating == choice.phone else choice.phone
+                ttk.Radiobutton(
+                    rating_row,
+                    text=str(alt),
+                    variable=rating_var,
+                    value=alt,
+                ).pack(side=tk.LEFT, padx=(12, 0))
+        _show_review_body()
+
+    def _open_review() -> None:
+        items = resolve.needs_review_items(getattr(tracker, "sync_conflicts", None))
+        if not items:
+            on_queue_changed()
+            return
+        main_body.pack_forget()
+        review_root.pack(fill=tk.BOTH, expand=True)
+        _load_current_item()
+        try:
+            btn_keep_both.focus_set()
+        except tk.TclError:
+            pass
+
+    def _apply_keep_both() -> None:
+        item = state.get("current_item")
+        if not isinstance(item, dict):
+            return
+        if str(item.get("kind") or "") != "day_entry":
+            return
+        rating = int(rating_var.get())
+        snapshot = resolve.TrackerUndoSnapshot.capture(tracker)
+        try:
+            resolve.resolve_keep_both_day(tracker, item, chosen_rating=rating)
+        except ValueError:
+            tracker.ensure_status_banner().show_error("This item could not be joined.")
+            return
+        try:
+            tracker.save_data(flush=True)
+        except OSError:
+            snapshot.restore(tracker)
+            tracker.ensure_status_banner().show_error("Could not save your choice.")
+            return
+        _after_journal_write()
+        on_queue_changed()
+        tracker.ensure_status_banner().show_success(
+            review_copy.kept_both_success_message(rating=rating),
+            undo_label="Undo",
+            undo_callback=lambda: _undo_keep(snapshot),
+            closable=True,
+            auto_hide_ms=0,
+        )
+        _show_review_body()
+        _load_current_item()
+
+    def _undo_keep(snap: resolve.TrackerUndoSnapshot) -> None:
+        snap.restore(tracker)
+        try:
+            tracker.save_data(flush=True)
+        except OSError:
+            tracker.ensure_status_banner().show_error("Undo could not save.")
+            return
+        _after_journal_write()
+        on_queue_changed()
+        _load_current_item()
+
+    def _apply_keep_one(*, side: str) -> None:
+        item = state.get("current_item")
+        if not isinstance(item, dict):
+            return
+        snapshot = resolve.TrackerUndoSnapshot.capture(tracker)
+        try:
+            resolve.resolve_keep_one_side(tracker, item, side=side)
+        except ValueError:
+            tracker.ensure_status_banner().show_error("This item could not be updated.")
+            return
+        try:
+            tracker.save_data(flush=True)
+        except OSError:
+            snapshot.restore(tracker)
+            tracker.ensure_status_banner().show_error("Could not save your choice.")
+            return
+        _after_journal_write()
+        on_queue_changed()
+        tracker.ensure_status_banner().show_success(
+            review_copy.kept_one_success_message(side=side),
+            undo_label="Undo",
+            undo_callback=lambda: _undo_keep(snapshot),
+            closable=True,
+            auto_hide_ms=0,
+        )
+        _show_review_body()
+        _load_current_item()
+
+    def on_keep_both(_event=None) -> str:
+        _apply_keep_both()
+        return "break"
+
+    def on_edit_hand() -> None:
+        item = state.get("current_item")
+        if not isinstance(item, dict):
+            return
+        parsed = resolve.parse_day_record_key(str(item.get("record_key") or ""))
+        if parsed is None:
+            tracker.ensure_status_banner().show_info("Open the record in its usual screen to edit.")
+            return
+        date, category = parsed
+        _exit_review()
+        tracker.open_log_dialog(category, date_str=date)
+
+    def on_confirm_escape(_event=None) -> str:
+        _apply_keep_both()
+        return "break"
+
+    def on_decide_later(_event=None) -> str:
+        if state.get("confirm_mode"):
+            _show_review_body()
+        else:
+            _exit_review()
+        return "break"
+
+    btn_keep_both.configure(command=on_keep_both)
+    btn_keep_computer.configure(command=lambda: _show_confirm_body(side="computer"))
+    btn_keep_phone.configure(command=lambda: _show_confirm_body(side="phone"))
+    btn_edit.configure(command=on_edit_hand)
+    btn_later.configure(command=on_decide_later)
+    confirm_keep_both.configure(command=on_keep_both)
+    confirm_proceed.configure(
+        command=lambda: _apply_keep_one(side=str(state.get("confirm_mode") or "computer"))
+    )
+    confirm_cancel.configure(command=on_decide_later)
+
+    review_root.bind("<Return>", on_keep_both)
+    review_root.bind("<Escape>", on_decide_later)
+    confirm_frame.bind("<Return>", on_keep_both)
+    confirm_frame.bind("<Escape>", on_confirm_escape)
+
+    state["open_review"] = _open_review
+    return state
+
+
+def _format_generic_payload(payload: dict[str, Any]) -> str:
+    lines: list[str] = []
+    for key in sorted(payload.keys()):
+        lines.append(f"{key}: {payload.get(key)}")
+    return "\n".join(lines)

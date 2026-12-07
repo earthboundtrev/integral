@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 import safety_backup
 import sync_file_io
 import sync_pane_copy as copy
+import sync_review_ui as review_ui
 import ui_scroll
 from backup_dialog_ui import (
     GENERIC_RESTORE_ERROR,
@@ -82,26 +83,51 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     )
     outer.pack(fill=tk.BOTH, expand=True)
 
-    ttk.Label(content, text=copy.SYNC_PANE_TITLE, style="Title.TLabel").pack(
+    main_body = ttk.Frame(content)
+    main_body.pack(fill=tk.BOTH, expand=True)
+
+    ttk.Label(main_body, text=copy.SYNC_PANE_TITLE, style="Title.TLabel").pack(
         anchor="w", padx=20, pady=(16, 4)
     )
-    ttk.Label(content, text=copy.SYNC_PANE_INTRO, wraplength=560).pack(
+    ttk.Label(main_body, text=copy.SYNC_PANE_INTRO, wraplength=560).pack(
         anchor="w", padx=20, pady=(0, 12)
     )
 
-    review_banner = ttk.Frame(content, style="Surface.TFrame")
+    review_banner = ttk.Frame(main_body, style="Surface.TFrame")
+    review_banner_row = ttk.Frame(review_banner)
+    review_banner_row.pack(fill=tk.X, padx=12, pady=8)
     review_lbl = ttk.Label(
-        review_banner,
-        text=copy.NEEDS_REVIEW_BANNER,
-        wraplength=540,
+        review_banner_row,
+        text=copy.needs_review_banner_text(getattr(tracker, "sync_conflicts", None)),
+        wraplength=480,
         foreground=theme.get("warning_fg", theme.get("accent", "#2F7A7B")),
     )
-    review_lbl.pack(anchor="w", padx=12, pady=8)
+    review_lbl.pack(side=tk.LEFT, anchor="w", fill=tk.X, expand=True)
+    review_btn = ttk.Button(review_banner_row, text="Review", style="Accent.TButton")
+    review_btn.pack(side=tk.RIGHT, padx=(8, 0))
     if copy.needs_review_banner_visible(getattr(tracker, "sync_conflicts", None)):
         review_banner.pack(fill=tk.X, padx=20, pady=(0, 8))
     state["review_banner"] = review_banner
 
-    phone_row = ttk.Frame(content)
+    def _on_review_queue_changed() -> None:
+        review_ui.refresh_needs_review_banner(
+            review_banner=review_banner,
+            review_banner_lbl=review_lbl,
+            review_btn=review_btn,
+            sync_conflicts=getattr(tracker, "sync_conflicts", None),
+        )
+
+    review_state = review_ui.mount_sync_review(
+        content,
+        tracker,
+        main_body=main_body,
+        pane_state=state,
+        on_queue_changed=_on_review_queue_changed,
+    )
+    review_btn.configure(command=review_state["open_review"])
+    state["review_state"] = review_state
+
+    phone_row = ttk.Frame(main_body)
     phone_row.pack(fill=tk.X, padx=20, pady=(4, 8))
     ttk.Label(phone_row, text="Phone", style="Muted.TLabel").pack(anchor="w")
     ttk.Label(
@@ -110,7 +136,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
         style="Muted.TLabel",
     ).pack(anchor="w", pady=(2, 0))
 
-    actions = ttk.Frame(content)
+    actions = ttk.Frame(main_body)
     actions.pack(fill=tk.X, padx=20, pady=(0, 8))
     sync_now_btn = ttk.Button(actions, text=copy.SYNC_NOW_LABEL, state=tk.DISABLED)
     sync_now_btn.pack(side=tk.LEFT, padx=(0, 8))
@@ -119,7 +145,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     import_btn = ttk.Button(actions, text=copy.IMPORT_FILE_LABEL)
     import_btn.pack(side=tk.LEFT)
 
-    fallback = ttk.Label(content, text=copy.NO_PHONE_FALLBACK, wraplength=560)
+    fallback = ttk.Label(main_body, text=copy.NO_PHONE_FALLBACK, wraplength=560)
     fallback.pack(anchor="w", padx=20, pady=(0, 12))
 
     last_sync_var = tk.StringVar(
@@ -127,15 +153,15 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
             copy.latest_last_sync_at(getattr(tracker, "sync_state", None))
         )
     )
-    ttk.Label(content, textvariable=last_sync_var, style="Muted.TLabel", wraplength=560).pack(
+    ttk.Label(main_body, textvariable=last_sync_var, style="Muted.TLabel", wraplength=560).pack(
         anchor="w", padx=20, pady=(0, 4)
     )
     result_var = tk.StringVar(value="")
-    result_lbl = ttk.Label(content, textvariable=result_var, wraplength=560)
+    result_lbl = ttk.Label(main_body, textvariable=result_var, wraplength=560)
     result_lbl.pack(anchor="w", padx=20, pady=(0, 8))
     state["result_var"] = result_var
 
-    backup_frame = ttk.Frame(content)
+    backup_frame = ttk.Frame(main_body)
     backup_note_var = tk.StringVar(value="")
     backup_note_lbl = ttk.Label(backup_frame, textvariable=backup_note_var, wraplength=560)
     backup_note_lbl.pack(side=tk.LEFT, anchor="w")
@@ -164,13 +190,13 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     restore_link.configure(command=tracker.show_backup)
 
     ttk.Label(
-        content,
+        main_body,
         text=copy.LISTENER_QUIET_LINE,
         style="Muted.TLabel",
         wraplength=560,
     ).pack(anchor="w", padx=20, pady=(8, 16))
 
-    status_row = ttk.Frame(content)
+    status_row = ttk.Frame(main_body)
     status_row.pack(fill=tk.X, padx=20, pady=(0, 8))
     sync_status_var = tk.StringVar(value="")
     sync_status_lbl = ttk.Label(status_row, textvariable=sync_status_var)
@@ -178,7 +204,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     cancel_btn = ttk.Button(status_row, text="Cancel", state=tk.DISABLED)
     cancel_btn.pack(side=tk.RIGHT)
 
-    busy_host = ttk.Frame(content)
+    busy_host = ttk.Frame(main_body)
     indicator = BusyIndicator(
         busy_host,
         label=copy.SYNCING_LABEL,
@@ -252,11 +278,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
                 copy.latest_last_sync_at(getattr(tracker, "sync_state", None))
             )
         )
-        if copy.needs_review_banner_visible(getattr(tracker, "sync_conflicts", None)):
-            if not review_banner.winfo_ismapped():
-                review_banner.pack(fill=tk.X, padx=20, pady=(0, 8))
-        elif review_banner.winfo_ismapped():
-            review_banner.pack_forget()
+        _on_review_queue_changed()
         if messagebox.askyesno(
             "Delete sync file?",
             "Import succeeded. Delete the sync file from disk? "
