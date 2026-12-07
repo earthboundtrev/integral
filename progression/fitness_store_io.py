@@ -9,7 +9,9 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import threading
+import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Iterator
 
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
 _SQLITE_HEADER = b"SQLite format 3\x00"
 _FITNESS_STORE_KIND = "integral_fitness_sqlite_v1"
 _MIGRATE_BACKUP_SUFFIX = ".pre-vault-migrate-"
+_ENCRYPTED_STAGING_SUFFIX = ".integral-enc-new"
 
 _plaintext_downgrade_allow = threading.local()
 _vault_encryption_enabled = False
@@ -146,14 +149,26 @@ def _remove_mismatched_fitness_backup(path: str, *, encrypted: bool) -> None:
         pass
 
 
+def _is_fitness_migrate_artifact_name(name: str) -> bool:
+    if not name.startswith("fitness.db"):
+        return False
+    markers = (
+        ".pre-vault-migrate-",
+        ".plain-install-hold-",
+        ".migrate-plain-src-",
+        _ENCRYPTED_STAGING_SUFFIX,
+    )
+    return any(marker in name for marker in markers)
+
+
 def sweep_fitness_migrate_backups(container_dir: str) -> None:
-    """Remove leftover pre-vault migrate copies in a profile folder."""
+    """Remove leftover pre-vault / encrypt migrate copies in a profile folder."""
     try:
         names = os.listdir(container_dir)
     except OSError:
         return
     for name in names:
-        if "fitness.db.pre-vault-migrate-" not in name:
+        if not _is_fitness_migrate_artifact_name(name):
             continue
         try:
             os.remove(os.path.join(container_dir, name))
@@ -169,6 +184,191 @@ def _remove_fitness_sqlite_sidecars(db_path: str) -> None:
                 os.remove(sidecar)
             except OSError:
                 pass
+
+
+def _release_plain_sqlite_disk_lock(db_path: str) -> None:
+    """Drop cached handles and checkpoint WAL before rotating a plain on-disk SQLite file."""
+    drop_memory_connection(db_path)
+    gc.collect()
+    if not os.path.isfile(db_path) or not is_plain_sqlite_file(db_path):
+        return
+    probe: sqlite3.Connection | None = None
+    try:
+        probe = sqlite3.connect(db_path, timeout=5.0)
+        with contextlib.suppress(sqlite3.Error):
+            probe.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.Error:
+        pass
+    finally:
+        if probe is not None:
+            with contextlib.suppress(sqlite3.Error):
+                probe.close()
+    gc.collect()
+    _remove_fitness_sqlite_sidecars(db_path)
+
+
+def prepare_plain_sqlite_for_encrypt_migration(db_path: str) -> None:
+    """Release handles on a plain on-disk fitness store before encrypting it."""
+    clear_all_memory_connections()
+    drop_memory_connection(db_path)
+    gc.collect()
+    _remove_fitness_sqlite_sidecars(db_path)
+    if sys.platform == "win32":
+        time.sleep(0.1)
+
+
+def _install_encrypted_envelope_over_plain(
+    dest: str,
+    enc_src: str,
+    *,
+    assume_plain_dest: bool = False,
+) -> None:
+    """Replace a plain on-disk SQLite file with an encrypted envelope (migrate / first encrypt)."""
+    from progression.sessions import is_fitness_db_lock_error
+
+    if not os.path.isfile(enc_src):
+        raise FileNotFoundError(enc_src)
+    prepare_plain_sqlite_for_encrypt_migration(dest)
+    hold = f"{dest}.plain-install-hold-{os.getpid()}"
+    max_attempts = 14 if sys.platform == "win32" else 4
+    last_exc: OSError | None = None
+    for attempt in range(max_attempts):
+        hold_moved = False
+        try:
+            dest_plain = assume_plain_dest or (
+                os.path.isfile(dest) and is_plain_sqlite_file(dest)
+            )
+            if dest_plain and os.path.isfile(dest):
+                if os.path.lexists(hold):
+                    os.remove(hold)
+                os.replace(dest, hold)
+                hold_moved = True
+                _remove_fitness_sqlite_sidecars(dest)
+            os.replace(enc_src, dest)
+            _remove_fitness_sqlite_sidecars(dest)
+            if hold_moved and os.path.isfile(hold):
+                with contextlib.suppress(ValueError, OSError):
+                    _remove_plain_install_hold(hold)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if enc_src not in (dest, "") and os.path.isfile(enc_src) and hold_moved:
+                with contextlib.suppress(OSError):
+                    if not os.path.lexists(dest) and os.path.isfile(hold):
+                        os.replace(hold, dest)
+            if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
+                break
+            gc.collect()
+            time.sleep(0.05 * (attempt + 1))
+    if (
+        last_exc is not None
+        and not os.path.lexists(dest)
+        and os.path.isfile(hold)
+        and is_plain_sqlite_file(hold)
+    ):
+        with contextlib.suppress(OSError):
+            os.replace(hold, dest)
+    raise FitnessStoreLockError(
+        "Could not install encrypted workout store because the plain database is still open elsewhere."
+    ) from last_exc
+
+
+def _remove_plain_install_hold(hold_path: str) -> None:
+    from progression.sessions import is_fitness_db_lock_error
+
+    if not hold_path or not os.path.isfile(hold_path):
+        return
+    max_attempts = 6 if sys.platform == "win32" else 2
+    for attempt in range(max_attempts):
+        try:
+            os.remove(hold_path)
+            _remove_fitness_sqlite_sidecars(hold_path)
+            return
+        except OSError as exc:
+            if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
+                raise ValueError(
+                    "Workout store plaintext hold file could not be removed after encrypting."
+                ) from exc
+            gc.collect()
+            time.sleep(0.02 * (attempt + 1))
+
+
+def _move_plain_sqlite_aside_for_install(path: str) -> str | None:
+    """Move a plain SQLite file aside so an encrypted envelope can replace the path (Windows)."""
+    from progression.sessions import is_fitness_db_lock_error
+
+    if not is_plain_sqlite_file(path):
+        return None
+    hold = f"{path}.plain-install-hold-{os.getpid()}"
+    max_attempts = 8 if sys.platform == "win32" else 3
+    last_exc: OSError | None = None
+    for attempt in range(max_attempts):
+        try:
+            if os.path.lexists(hold):
+                os.remove(hold)
+            os.replace(path, hold)
+            _remove_fitness_sqlite_sidecars(path)
+            return hold
+        except OSError as exc:
+            last_exc = exc
+            if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
+                break
+            _release_plain_sqlite_disk_lock(path)
+            time.sleep(0.02 * (attempt + 1))
+    if last_exc is not None and not is_fitness_db_lock_error(last_exc):
+        raise last_exc
+    return None
+
+
+def _remove_path_with_lock_retry(path: str) -> None:
+    from progression.sessions import is_fitness_db_lock_error
+
+    clear_all_memory_connections()
+    if is_plain_sqlite_file(path):
+        _release_plain_sqlite_disk_lock(path)
+    max_attempts = 12 if sys.platform == "win32" else 4
+    last_exc: OSError | None = None
+    for attempt in range(max_attempts):
+        try:
+            if os.path.lexists(path):
+                os.remove(path)
+            if is_plain_sqlite_file(path) or os.path.isfile(f"{path}-wal"):
+                _remove_fitness_sqlite_sidecars(path)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
+                raise
+            if is_plain_sqlite_file(path):
+                _release_plain_sqlite_disk_lock(path)
+            else:
+                clear_all_memory_connections()
+                gc.collect()
+            time.sleep(0.03 * (attempt + 1))
+    if last_exc is not None:
+        raise last_exc
+
+
+def _rotate_plain_fitness_file_aside(path: str, bak_path: str) -> None:
+    from progression.sessions import is_fitness_db_lock_error
+
+    if os.path.exists(bak_path):
+        os.remove(bak_path)
+    _release_plain_sqlite_disk_lock(path)
+    last_exc: OSError | None = None
+    max_attempts = 6 if sys.platform == "win32" else 3
+    for attempt in range(max_attempts):
+        try:
+            os.replace(path, bak_path)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
+                raise
+            _release_plain_sqlite_disk_lock(path)
+            time.sleep(0.03 * (attempt + 1))
+    if last_exc is not None:
+        raise last_exc
 
 
 def _connection_from_plain_file(path: str, *, timeout: float) -> sqlite3.Connection:
@@ -226,7 +426,6 @@ def _release_conn_after_snapshot(conn: sqlite3.Connection, path: str) -> None:
             conn.close()
         except sqlite3.Error:
             pass
-    gc.collect()
 
 
 def save_fitness_store_file(
@@ -251,10 +450,13 @@ def save_fitness_store_file(
             _remove_fitness_sqlite_sidecars(path)
             return
 
-        temp_path = f"{path}.tmp"
+        temp_path = f"{path}{_ENCRYPTED_STAGING_SUFFIX}"
         bak_path = f"{path}.bak"
-        rotated = False
+        prior_removed = False
+        overwrote_plain_sqlite = False
         try:
+            if os.path.lexists(temp_path):
+                os.remove(temp_path)
             with open(temp_path, "w", encoding="utf-8") as handle:
                 json.dump(to_write, handle, indent=2, ensure_ascii=False)
                 handle.flush()
@@ -262,20 +464,34 @@ def save_fitness_store_file(
             if os.path.exists(path):
                 if os.path.exists(bak_path):
                     os.remove(bak_path)
-                os.replace(path, bak_path)
-                rotated = True
-            os.replace(temp_path, path)
+                shutil.copy2(path, bak_path)
+                overwrote_plain_sqlite = is_plain_sqlite_file(path)
+                if not overwrote_plain_sqlite:
+                    with contextlib.suppress(OSError):
+                        os.remove(path)
+                    if os.path.exists(path):
+                        _rotate_plain_fitness_file_aside(path, bak_path)
+                    prior_removed = not os.path.exists(path)
+            if overwrote_plain_sqlite:
+                _install_encrypted_envelope_over_plain(
+                    path, temp_path, assume_plain_dest=True
+                )
+            else:
+                os.replace(temp_path, path)
             _remove_fitness_sqlite_sidecars(path)
             _remove_mismatched_fitness_backup(path, encrypted=True)
+            with contextlib.suppress(OSError):
+                if os.path.exists(bak_path):
+                    os.remove(bak_path)
         except Exception:
             if os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
                 except OSError:
                     pass
-            if rotated and os.path.exists(bak_path) and not os.path.exists(path):
+            if not os.path.lexists(path) and os.path.exists(bak_path):
                 try:
-                    os.replace(bak_path, path)
+                    shutil.copy2(bak_path, path)
                 except OSError:
                     pass
             raise
@@ -298,9 +514,7 @@ def _export_connection_to_plain_file(conn: sqlite3.Connection, dest_path: str) -
             out.close()
         _release_conn_after_snapshot(conn, dest_path)
         if os.path.exists(dest_path):
-            if os.path.exists(bak_path):
-                os.remove(bak_path)
-            os.replace(dest_path, bak_path)
+            _rotate_plain_fitness_file_aside(dest_path, bak_path)
             rotated = True
         os.replace(temp_path, dest_path)
         _remove_mismatched_fitness_backup(dest_path, encrypted=False)
@@ -383,10 +597,17 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
     if not CRYPTO_AVAILABLE:
         raise RuntimeError("Install cryptography: pip install cryptography")
 
+    clear_all_memory_connections()
+    gc.collect()
     backup_path = _verified_migrate_backup_path(db_path)
+    read_path = db_path
+    staging_path = f"{db_path}.migrate-plain-src-{os.getpid()}"
+    migrated_ok = False
     try:
         try:
             shutil.copy2(db_path, backup_path)
+            shutil.copy2(db_path, staging_path)
+            read_path = staging_path
         except OSError as exc:
             from progression.sessions import is_fitness_db_lock_error
 
@@ -399,11 +620,38 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
         if not _verify_plain_sqlite(backup_path):
             raise ValueError("Workout store backup verification failed; nothing was changed.")
 
-        conn = _connection_from_plain_file(db_path, timeout=10.0)
+        conn = _connection_from_plain_file(read_path, timeout=10.0)
+        closed = False
         try:
-            save_fitness_store_file(db_path, conn, encrypted=True, passphrase=passphrase)
-        finally:
+            salt = _existing_salt(db_path)
+            blob = _serialize_connection(conn)
             conn.close()
+            closed = True
+            drop_memory_connection(db_path)
+            clear_all_memory_connections()
+            gc.collect()
+            to_write = _encrypt_fitness_blob(blob, passphrase, salt=salt)
+            enc_path = f"{db_path}{_ENCRYPTED_STAGING_SUFFIX}"
+            if os.path.lexists(enc_path):
+                os.remove(enc_path)
+            with open(enc_path, "w", encoding="utf-8") as handle:
+                json.dump(to_write, handle, indent=2, ensure_ascii=False)
+                handle.flush()
+                os.fsync(handle.fileno())
+            bak_path = f"{db_path}.bak"
+            if os.path.exists(bak_path):
+                os.remove(bak_path)
+            shutil.copy2(backup_path, bak_path)
+            _install_encrypted_envelope_over_plain(
+                db_path, enc_path, assume_plain_dest=True
+            )
+            _remove_mismatched_fitness_backup(db_path, encrypted=True)
+            migrated_ok = True
+        finally:
+            if not closed:
+                conn.close()
+            drop_memory_connection(db_path)
+            clear_all_memory_connections()
     except Exception:
         if os.path.isfile(backup_path):
             try:
@@ -412,7 +660,10 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
                 pass
         raise
     finally:
-        if os.path.isfile(backup_path):
+        if os.path.isfile(staging_path) and staging_path != db_path:
+            with contextlib.suppress(OSError):
+                os.remove(staging_path)
+        if migrated_ok and os.path.isfile(backup_path):
             try:
                 os.remove(backup_path)
             except OSError as exc:

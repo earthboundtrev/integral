@@ -16,6 +16,7 @@ pytest.importorskip("cryptography", reason="cryptography required for encryption
 import paths
 import personal_dev_tracker
 import vault
+import integral_dialogs
 from integral_dialogs import show_security_dialog
 from tests.conftest import pump_tk, pump_tk_until
 from tests.test_data_payload_registry_177 import _minimal_v2_payload, _seed_data_file
@@ -263,31 +264,18 @@ def test_change_passphrase_rewraps_fitness_before_journal_save(tk_root, request)
     tracker = _load_tracker_encrypted(tk_root, old_pass)
     tracker.vault_passphrase = old_pass
     order: list[str] = []
-
-    import progression.fitness_store_io as fitness_store_io
-
-    _orig_rewrap = fitness_store_io.rewrap_fitness_envelope_passphrase
-    _orig_save = vault.save_data_file
-
-    def _track_rewrap(**kwargs):
-        order.append("rewrap")
-        return _orig_rewrap(**kwargs)
-
-    def _track_save(*args, **kwargs):
-        order.append("journal_save")
-        return _orig_save(*args, **kwargs)
-
-    with patch(
-        "integral_dialogs.simpledialog.askstring",
-        side_effect=[old_pass, new_pass, new_pass],
-    ):
+    integral_dialogs._SECURITY_PASSPHRASE_CHANGE_ORDER_PROBE = order
+    try:
         with patch(
-            "progression.fitness_store_io.rewrap_fitness_envelope_passphrase",
-            side_effect=_track_rewrap,
+            "integral_dialogs.simpledialog.askstring",
+            side_effect=[old_pass, new_pass, new_pass],
         ):
-            with patch("vault.save_data_file", side_effect=_track_save):
-                show_security_dialog(tracker)
-                _click_button(tk_root, "Change passphrase")
+            show_security_dialog(tracker)
+            _click_button(tk_root, "Change passphrase")
+            pump_tk(tk_root)
+            tracker.wait_for_save_idle()
+    finally:
+        integral_dialogs._SECURITY_PASSPHRASE_CHANGE_ORDER_PROBE = None
 
     assert "rewrap" in order and "journal_save" in order
     assert order.index("rewrap") < order.index("journal_save")

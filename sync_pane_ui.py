@@ -103,7 +103,7 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
         foreground=theme.get("warning_fg", theme.get("accent", "#2F7A7B")),
     )
     review_lbl.pack(side=tk.LEFT, anchor="w", fill=tk.X, expand=True)
-    review_btn = ttk.Button(review_banner_row, text="Review", style="Accent.TButton")
+    review_btn = ttk.Button(review_banner_row, text="Review")
     review_btn.pack(side=tk.RIGHT, padx=(8, 0))
     if copy.needs_review_banner_visible(getattr(tracker, "sync_conflicts", None)):
         review_banner.pack(fill=tk.X, padx=20, pady=(0, 8))

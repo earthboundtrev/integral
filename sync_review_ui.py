@@ -127,7 +127,6 @@ def mount_sync_review(
     confirm_keep_both = ttk.Button(
         confirm_actions,
         text=review_copy.CONFIRM_KEEP_BOTH_INSTEAD_LABEL,
-        style="Accent.TButton",
     )
     confirm_keep_both.pack(side=tk.LEFT, padx=(20, 8), pady=(0, 16))
     confirm_proceed = ttk.Button(confirm_actions, text="Continue")
