@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import sync_conflict_resolve as resolve
 import sync_review_copy as review_copy
 from sync_merge import INCOMING_SOURCE_LABEL, LOCAL_SOURCE_LABEL
+from sync_pane_ui import SHELL_CONTENT_SYNC
 
 if TYPE_CHECKING:
     from personal_dev_tracker import PersonalDevelopmentTracker
@@ -242,17 +243,22 @@ def mount_sync_review(
                 ).pack(side=tk.LEFT, padx=(12, 0))
         _show_review_body(show_rating=choice is not None)
 
-    def _review_key_return(_event=None) -> str | None:
+    def _review_keys_allowed() -> bool:
+        if getattr(tracker, "_shell_content_mode", "") != SHELL_CONTENT_SYNC:
+            return False
         if not state.get("review_active"):
+            return False
+        rr = state.get("review_root")
+        return rr is not None and rr.winfo_exists() and rr.winfo_ismapped()
+
+    def _review_key_return(_event=None) -> str | None:
+        if not _review_keys_allowed():
             return None
-        if state.get("confirm_mode"):
-            on_keep_both()
-        else:
-            on_keep_both()
+        on_keep_both()
         return "break"
 
     def _review_key_escape(_event=None) -> str | None:
-        if not state.get("review_active"):
+        if not _review_keys_allowed():
             return None
         if state.get("confirm_mode"):
             on_confirm_escape()
@@ -383,9 +389,15 @@ def mount_sync_review(
             tracker.ensure_status_banner().show_info("Open the record in its usual screen to edit.")
             return
         date, category = parsed
-        tracker._sync_review_hand_edit_key = str(item.get("record_key") or "")
+        record_key = str(item.get("record_key") or "")
+        tracker._sync_review_hand_edit_key = record_key
+
+        def _hand_edit_closed(saved: bool) -> None:
+            if not saved and getattr(tracker, "_sync_review_hand_edit_key", None) == record_key:
+                tracker._sync_review_hand_edit_key = None
+
         _exit_review()
-        tracker.open_log_dialog(category, date_str=date)
+        tracker.open_log_dialog(category, date_str=date, on_closed=_hand_edit_closed)
 
     def on_confirm_escape(_event=None) -> str:
         if state.get("confirm_mode"):

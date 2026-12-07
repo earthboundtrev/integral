@@ -3419,12 +3419,16 @@ class PersonalDevelopmentTracker:
                     if sync_conflict_resolve_mod.resolve_hand_edit_day_entry(
                         self, date_str, cat_name
                     ):
-                        try:
-                            self.save_data(flush=True)
-                        except OSError:
-                            self.ensure_status_banner().show_error(
-                                "Saved your edit, but review status could not be updated."
-                            )
+
+                        def _persist_review_cleared() -> None:
+                            try:
+                                self.save_data(flush=True)
+                            except OSError:
+                                self.ensure_status_banner().show_error(
+                                    "Saved your edit, but review status could not be updated."
+                                )
+
+                        self.root.after_idle(_persist_review_cleared)
             self.refresh_dashboard()
             banner = self.ensure_status_banner()
             if guidance_text:
