@@ -52,10 +52,11 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private val metrics = SpikeMetrics(app)
 
     private val _uiState = MutableStateFlow<UiState>(
-        if (vault.hasVault()) {
-            UiState.NeedPassphrase(error = null)
-        } else {
-            UiState.SetupPassphrase()
+        when {
+            vault.isVaultUnreadable() ->
+                UiState.NeedPassphrase(error = PhoneVaultStore.VAULT_UNREADABLE_MESSAGE)
+            vault.hasVault() -> UiState.NeedPassphrase(error = null)
+            else -> UiState.SetupPassphrase()
         },
     )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()

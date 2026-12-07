@@ -14,11 +14,17 @@ class PhoneVaultStore(context: android.content.Context) {
 
     fun hasVault(): Boolean = blobStore.hasStoredContainer()
 
+    /** Vault file exists but Keystore/wrapper decode failed (corrupt or wrong-format blob). */
+    fun isVaultUnreadable(): Boolean = hasVault() && blobStore.loadEncryptedContainer() == null
+
     fun clear() = blobStore.clear()
 
     fun loadState(passphrase: String): PhoneLocalState {
+        if (!hasVault()) {
+            throw VaultException("No local data found. Set a passphrase to begin.")
+        }
         val container = blobStore.loadEncryptedContainer()
-            ?: throw VaultException("No local data found. Set a passphrase to begin.")
+            ?: throw VaultException(VAULT_UNREADABLE_MESSAGE)
         val innerZip = try {
             IntgrbakContainer.unpackEncryptedBackup(container, passphrase)
         } catch (_: IntgrbakContainer.WrongPassphraseException) {
@@ -47,6 +53,10 @@ class PhoneVaultStore(context: android.content.Context) {
     class VaultException(message: String) : Exception(message)
 
     companion object {
+        const val VAULT_UNREADABLE_MESSAGE: String =
+            "Your vault file could not be read. Clear Integral app storage to set up again, " +
+                "or reinstall only if you have a sync export to restore."
+
         private const val PHONE_STATE_MEMBER = "phone_state.json"
         private const val KEY_ALIAS = "integral_phone_vault_key"
         private const val BLOB_NAME = "phone_vault.enc"

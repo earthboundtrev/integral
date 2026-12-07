@@ -383,10 +383,10 @@ data class PhoneLocalState(
         }
         lastSet?.let {
             lastWorkoutReps = it.reps
-            exercises.find { ex -> ex.id == it.exerciseId }?.let { ex ->
-                lastWorkoutExerciseId = ex.id
-                lastWorkoutExerciseName = ex.name
-            }
+            lastWorkoutExerciseId = it.exerciseId
+            val named = exercises.find { ex -> ex.id == it.exerciseId }
+            lastWorkoutExerciseName = named?.name
+                ?: it.exerciseId.ifBlank { lastWorkoutExerciseName }
         }
         return null
     }
