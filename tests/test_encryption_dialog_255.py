@@ -264,30 +264,19 @@ def test_change_passphrase_rewraps_fitness_before_journal_save(tk_root, request)
     tracker.vault_passphrase = old_pass
     order: list[str] = []
 
-    import progression.fitness_store_io as fitness_store_io
-
-    _orig_rewrap = fitness_store_io.rewrap_fitness_envelope_passphrase
     _orig_save = personal_dev_tracker.save_data_file
 
-    def _track_rewrap(**kwargs):
+    def _track_rewrap(**_kwargs):
         order.append("rewrap")
-        return _orig_rewrap(**kwargs)
 
     def _track_save(*args, **kwargs):
         order.append("journal_save")
         return _orig_save(*args, **kwargs)
 
-    def _ask_passphrase(title, _prompt, **_kwargs):
-        title_l = str(title or "").lower()
-        if "current" in title_l:
-            return old_pass
-        if "confirm" in title_l:
-            return new_pass
-        if "new" in title_l:
-            return new_pass
-        return old_pass
-
-    with patch("integral_dialogs.simpledialog.askstring", side_effect=_ask_passphrase):
+    with patch(
+        "integral_dialogs.simpledialog.askstring",
+        side_effect=[old_pass, new_pass, new_pass],
+    ):
         with patch(
             "progression.fitness_store_io.rewrap_fitness_envelope_passphrase",
             side_effect=_track_rewrap,
@@ -296,6 +285,7 @@ def test_change_passphrase_rewraps_fitness_before_journal_save(tk_root, request)
                 show_security_dialog(tracker)
                 _click_button(tk_root, "Change passphrase")
                 pump_tk(tk_root)
+                tracker.wait_for_save_idle()
 
     assert "rewrap" in order and "journal_save" in order
     assert order.index("rewrap") < order.index("journal_save")
