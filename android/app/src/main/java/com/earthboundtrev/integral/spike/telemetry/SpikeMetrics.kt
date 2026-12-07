@@ -9,8 +9,9 @@ import android.os.SystemClock
 class SpikeMetrics(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun recordColdStartMs(ms: Long) {
-        prefs.edit().putLong(KEY_COLD_START_MS, ms).apply()
+    fun recordColdStartMs(processStartElapsedRealtime: Long) {
+        val coldMs = (SystemClock.elapsedRealtime() - processStartElapsedRealtime).coerceAtLeast(0L)
+        prefs.edit().putLong(KEY_COLD_START_MS, coldMs).apply()
     }
 
     fun recordUnlockMs(ms: Long) {
@@ -33,7 +34,5 @@ class SpikeMetrics(context: Context) {
         const val KEY_UNLOCK_MS = "unlock_ms"
         const val KEY_UNLOCK_TO_LIST_MS = "unlock_to_list_ms"
 
-        fun coldStartSince(elapsedRealtimeAtCreate: Long): Long =
-            SystemClock.elapsedRealtime() - elapsedRealtimeAtCreate
     }
 }
