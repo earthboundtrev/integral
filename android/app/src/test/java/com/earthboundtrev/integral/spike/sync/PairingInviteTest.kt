@@ -32,6 +32,35 @@ class PairingInviteTest {
     }
 
     @Test
+    fun decode_rejectsWrongVersion() {
+        val inner = JSONObject()
+            .put("v", 2)
+            .put("h", "10.0.0.1")
+            .put("p", 1)
+            .put("f", "a".repeat(64))
+            .put("t", "t")
+            .put("e", 9_999_999_999L)
+        val b64 = Base64.getUrlEncoder().withoutPadding().encodeToString(inner.toString().toByteArray())
+        assertThrows(PairingInvite.InvalidInviteException::class.java) {
+            PairingInvite.decode("integral-pair-v1.$b64")
+        }
+    }
+
+    @Test
+    fun decode_acceptsExpiredForCallerToCheck() {
+        val inner = JSONObject()
+            .put("v", 1)
+            .put("h", "10.0.0.1")
+            .put("p", 44321)
+            .put("f", "a".repeat(64))
+            .put("t", "tok")
+            .put("e", 1L)
+        val b64 = Base64.getUrlEncoder().withoutPadding().encodeToString(inner.toString().toByteArray())
+        val invite = PairingInvite.decode("integral-pair-v1.$b64")
+        assert(invite.expiresAtUnix < System.currentTimeMillis() / 1000)
+    }
+
+    @Test
     fun matchCode_format() {
         val code = SyncNetCopy.pairingMatchCode(
             desktopFp = "a".repeat(64),

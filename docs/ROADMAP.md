@@ -47,7 +47,7 @@ Known gaps vs funded competitors, tracked as intentional future work. Integral s
 - [x] Encrypted **sync bundle** export/import (USB or any file copy) — v1 record merge, keep-both on real conflicts
 - [x] Full profile backup / restore (separate from sync bundle)
 - [ ] User-chosen **folder** backup via OS tools (Dropbox/iCloud/Google Drive) — user controls the cloud, Integral does not
-- [x] Paired **LAN** sync — desktop listener + long-string pairing (#387); phone QR scan UI still open
+- [x] Paired **LAN** sync — desktop listener + phone QR/long-string pairing (#387, #416)
 - [ ] Native **Android companion** (Kotlin, sideloaded) sharing the same merge vectors as desktop
 - [x] Desktop kept-both review UI for conflicts
 
