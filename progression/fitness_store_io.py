@@ -247,7 +247,8 @@ def _install_encrypted_envelope_over_plain(
             os.replace(enc_src, dest)
             _remove_fitness_sqlite_sidecars(dest)
             if hold_moved and os.path.isfile(hold):
-                _remove_plain_install_hold(hold)
+                with contextlib.suppress(ValueError, OSError):
+                    _remove_plain_install_hold(hold)
             return
         except OSError as exc:
             last_exc = exc
@@ -644,6 +645,7 @@ def migrate_plain_to_encrypted_if_needed(db_path: str, *, passphrase: str) -> bo
             _install_encrypted_envelope_over_plain(
                 db_path, enc_path, assume_plain_dest=True
             )
+            _remove_mismatched_fitness_backup(db_path, encrypted=True)
             migrated_ok = True
         finally:
             if not closed:
