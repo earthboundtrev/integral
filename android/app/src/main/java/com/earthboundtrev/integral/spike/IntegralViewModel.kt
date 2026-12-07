@@ -71,6 +71,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private var safPickerInFlight = 0
     private var pendingImportPassphrase: String? = null
     private var importExitSnapshot: Pair<PhoneLocalState, String>? = null
+    private var importMergePersisted: Boolean = false
     var isInteractive: () -> Boolean = { true }
 
     fun beginSafPicker() {
@@ -266,6 +267,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         if (isLockingInProgress()) return
         viewModelScope.launch {
             setImportInProgress(true)
+            importMergePersisted = false
             val snap = localState?.frozenSnapshot()
             val snapPass = activePassphrase
             if (snap != null && snapPass.isNotBlank()) {
@@ -293,8 +295,13 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
                 getApplication<Application>().getString(R.string.invalid_sync_file)
             } finally {
                 if (!isInteractive()) {
-                    if (importExitSnapshot != null) {
-                        flushPendingVaultForExit()
+                    if (!importMergePersisted) {
+                        val abortVault = importExitSnapshot
+                        if (abortVault != null) {
+                            scheduleExitVaultFlush(abortVault.first, abortVault.second)
+                        } else {
+                            flushPendingVaultForExit()
+                        }
                     }
                     endUnlockedSessionForBackground()
                 }
@@ -328,7 +335,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         }
         val summary = PhoneBundleMerge.applyIncoming(working, bundle)
         var persisted = false
-        withContext(Dispatchers.Default) {
+        withContext(Dispatchers.Default + NonCancellable) {
             vaultIoMutex.withLock {
                 if (importGen != sessionGeneration || activePassphrase != pass) {
                     return@withContext
@@ -337,6 +344,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
                 cancelExitFlushJob()
                 importExitSnapshot = null
                 beginVaultSession()
+                importMergePersisted = true
                 persisted = true
             }
         }
@@ -398,35 +406,26 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         "Device pairing (#387) is not on this build. Use Export / Import sync files for now."
 
     fun flushPendingVaultForExit() {
-        val snapshot: PhoneLocalState
-        val pass: String
-        val importAbortFlush = isImportInProgress()
-        if (importAbortFlush) {
-            val cached = importExitSnapshot
-            if (cached == null) {
-                return
-            }
-            snapshot = cached.first
-            pass = cached.second
-        } else {
-            saveJob?.cancel()
-            saveJob = null
-            lockJob?.cancel()
-            val live = localState?.frozenSnapshot() ?: return
-            val livePass = activePassphrase
-            if (livePass.isBlank()) return
-            snapshot = live
-            pass = livePass
+        if (isImportInProgress()) {
+            val cached = importExitSnapshot ?: return
+            scheduleExitVaultFlush(cached.first, cached.second)
+            return
         }
+        saveJob?.cancel()
+        saveJob = null
+        lockJob?.cancel()
+        val live = localState?.frozenSnapshot() ?: return
+        val livePass = activePassphrase
+        if (livePass.isBlank()) return
+        scheduleExitVaultFlush(live, livePass)
+    }
+
+    private fun scheduleExitVaultFlush(snapshot: PhoneLocalState, pass: String) {
         val epoch = vaultSessionEpoch
         val store = vault
-        cancelExitFlushJob()
         exitFlushJob = exitFlushScope.launch(NonCancellable) {
             vaultIoMutex.withLock {
                 if (epoch != vaultSessionEpoch) {
-                    return@launch
-                }
-                if (importAbortFlush && importExitSnapshot == null) {
                     return@launch
                 }
                 try {
