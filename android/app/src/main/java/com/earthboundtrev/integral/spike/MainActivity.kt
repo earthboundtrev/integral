@@ -21,9 +21,7 @@ import com.earthboundtrev.integral.spike.ui.SetupPassphraseScreen
 import com.earthboundtrev.integral.spike.ui.VaultUnlockScreen
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: IntegralViewModel by viewModels {
-        IntegralViewModelFactory(this, intent.extras, application)
-    }
+    private val viewModel: IntegralViewModel by viewModels()
 
     private val createExport = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
@@ -43,6 +41,8 @@ class MainActivity : ComponentActivity() {
             if (pass.isNotBlank()) {
                 viewModel.importSyncFrom(uri, pass)
             }
+        } else {
+            viewModel.clearPendingImportPassphrase()
         }
     }
 
@@ -102,6 +102,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        viewModel.clearPendingImportPassphrase()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

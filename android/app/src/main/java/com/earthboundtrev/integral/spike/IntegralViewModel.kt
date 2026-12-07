@@ -3,7 +3,6 @@ package com.earthboundtrev.integral.spike
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.earthboundtrev.integral.spike.local.PhoneLocalState
 import com.earthboundtrev.integral.spike.storage.PhoneVaultStore
@@ -23,10 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-class IntegralViewModel(
-    app: Application,
-    private val savedState: SavedStateHandle,
-) : AndroidViewModel(app) {
+class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private val vault = PhoneVaultStore(app)
     private val metrics = SpikeMetrics(app)
 
@@ -47,6 +43,7 @@ class IntegralViewModel(
     private var saveJob: Job? = null
     private val saveMutex = Mutex()
     private var safPickerInFlight = 0
+    private var pendingImportPassphrase: String? = null
     var isInteractive: () -> Boolean = { true }
 
     fun beginSafPicker() {
@@ -60,13 +57,17 @@ class IntegralViewModel(
     }
 
     fun stageImportPassphrase(passphrase: String) {
-        savedState[KEY_PENDING_IMPORT_PASS] = passphrase
+        pendingImportPassphrase = passphrase
     }
 
     fun consumePendingImportPassphrase(): String {
-        val pass = savedState.get<String>(KEY_PENDING_IMPORT_PASS).orEmpty()
-        savedState[KEY_PENDING_IMPORT_PASS] = ""
+        val pass = pendingImportPassphrase.orEmpty()
+        pendingImportPassphrase = null
         return pass
+    }
+
+    fun clearPendingImportPassphrase() {
+        pendingImportPassphrase = null
     }
 
     fun recordColdStart(processStartElapsedRealtime: Long) {
@@ -86,14 +87,19 @@ class IntegralViewModel(
         _uiState.value = UiState.SetupPassphrase(saving = true)
         viewModelScope.launch {
             val err = try {
-                withContext(Dispatchers.Default) {
+                val snapshot = withContext(Dispatchers.Default) {
                     saveMutex.withLock {
                         val state = PhoneLocalState.emptyNew()
                         vault.saveState(state, passphrase)
-                        openUnlocked(state.frozenSnapshot(), passphrase)
+                        state.frozenSnapshot()
                     }
-                    null
                 }
+                if (!isInteractive()) {
+                    _uiState.value = UiState.NeedPassphrase(null)
+                } else {
+                    openUnlocked(snapshot, passphrase)
+                }
+                null
             } catch (e: PhoneVaultStore.VaultException) {
                 e.message
             } catch (_: Exception) {
@@ -151,12 +157,13 @@ class IntegralViewModel(
             state = snapshot,
             selectedTab = MainTab.Capture,
             syncMessage = null,
+            importInProgress = false,
         )
     }
 
     fun selectTab(tab: MainTab) {
         val current = _uiState.value
-        if (current is UiState.Main) {
+        if (current is UiState.Main && !current.importInProgress) {
             _uiState.value = current.copy(selectedTab = tab)
         }
     }
@@ -222,6 +229,7 @@ class IntegralViewModel(
 
     fun importSyncFrom(uri: Uri, passphrase: String) {
         viewModelScope.launch {
+            setImportInProgress(true)
             val msg = try {
                 prepareImportBarrier()
                 val unlocked = withContext(Dispatchers.IO) {
@@ -240,6 +248,8 @@ class IntegralViewModel(
                 }
             } catch (_: Exception) {
                 getApplication<Application>().getString(R.string.invalid_sync_file)
+            } finally {
+                setImportInProgress(false)
             }
             publishSyncMessage(msg)
         }
@@ -261,21 +271,33 @@ class IntegralViewModel(
             localState!!.frozenSnapshot()
         }
         val summary = PhoneBundleMerge.applyIncoming(working, bundle)
+        var persisted = false
         withContext(Dispatchers.Default) {
             saveMutex.withLock {
                 if (importGen != sessionGeneration || activePassphrase != pass) {
                     return@withContext
                 }
                 vault.saveState(working, pass)
+                persisted = true
             }
         }
-        if (importGen != sessionGeneration) {
-            return buildImportMessage(summary)
+        if (!persisted || importGen != sessionGeneration) {
+            return "Import could not be saved. Your captures were kept — try import again."
         }
         localState = working
         publishMain(working)
         return buildImportMessage(summary)
     }
+
+    private fun setImportInProgress(active: Boolean) {
+        val current = _uiState.value
+        if (current is UiState.Main) {
+            _uiState.value = current.copy(importInProgress = active)
+        }
+    }
+
+    private fun isImportInProgress(): Boolean =
+        (_uiState.value as? UiState.Main)?.importInProgress == true
 
     private fun buildImportMessage(summary: PhoneBundleMerge.MergeSummary): String {
         val parts = mutableListOf<String>()
@@ -319,6 +341,7 @@ class IntegralViewModel(
     }
 
     private fun mutate(block: (PhoneLocalState) -> Unit) {
+        if (isImportInProgress()) return
         val state = localState ?: return
         block(state)
         val snapshot = state.frozenSnapshot()
@@ -401,10 +424,7 @@ class IntegralViewModel(
             val state: PhoneLocalState,
             val selectedTab: MainTab,
             val syncMessage: String?,
+            val importInProgress: Boolean = false,
         ) : UiState
-    }
-
-    companion object {
-        private const val KEY_PENDING_IMPORT_PASS = "pending_import_passphrase"
     }
 }
