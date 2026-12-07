@@ -42,6 +42,15 @@ import youtube_takeout
 if TYPE_CHECKING:
     from personal_dev_tracker import PersonalDevelopmentTracker
 
+# Optional step list for tests (e.g. #255 passphrase change ordering).
+_SECURITY_PASSPHRASE_CHANGE_ORDER_PROBE: list[str] | None = None
+
+
+def _security_passphrase_change_order_probe(step: str) -> None:
+    probe = _SECURITY_PASSPHRASE_CHANGE_ORDER_PROBE
+    if probe is not None:
+        probe.append(step)
+
 
 def wait_for_tracker_save_idle(tracker: PersonalDevelopmentTracker, *, timeout_s: float = 8.0) -> bool:
     """Wait until async journal writes finish without busy-spinning the UI thread."""
@@ -487,6 +496,7 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             unlock = old or prev_passphrase
             if unlock:
                 configure_fitness_vault(encryption_enabled=True, passphrase=unlock)
+                _security_passphrase_change_order_probe("rewrap")
                 rewrap_fitness_envelope_passphrase(
                     get_fitness_db_path(),
                     old_passphrase=unlock,
@@ -495,6 +505,7 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 fitness_rewrapped = True
             tracker.vault_passphrase = new
             configure_fitness_vault(encryption_enabled=True, passphrase=new)
+            _security_passphrase_change_order_probe("journal_save")
             save_err = _save_security_settings()
             if save_err is not None:
                 rollback_err = _restore_passphrase_after_failed_change()

@@ -764,6 +764,7 @@ def test_startup_defers_plain_snap_over_encrypted_fitness_without_unlock(tmp_pat
         configure_fitness_vault,
         is_encrypted_fitness_envelope,
         migrate_plain_to_encrypted_if_needed,
+        prepare_plain_sqlite_for_encrypt_migration,
     )
 
     data_file = tmp_path / "data.json"
@@ -771,6 +772,7 @@ def test_startup_defers_plain_snap_over_encrypted_fitness_without_unlock(tmp_pat
     snap_file = tmp_path / "fitness.db.pre-restore-snap"
     with sqlite3.connect(fitness_file) as conn:
         conn.execute("CREATE TABLE rollback_probe(x INTEGER)")
+    prepare_plain_sqlite_for_encrypt_migration(str(fitness_file))
     _write_sqlite_stub(snap_file, b"plaintext-snap-should-not-win")
 
     passphrase = "vault-pass-rollback-277"
@@ -799,6 +801,7 @@ def test_fitness_snap_sweep_after_vault_unlock_not_only_at_startup(tmp_path):
         clear_all_memory_connections,
         configure_fitness_vault,
         migrate_plain_to_encrypted_if_needed,
+        prepare_plain_sqlite_for_encrypt_migration,
     )
 
     data_file = tmp_path / "data.json"
@@ -806,6 +809,7 @@ def test_fitness_snap_sweep_after_vault_unlock_not_only_at_startup(tmp_path):
     snap_file = tmp_path / "fitness.db.pre-restore-snap"
     with sqlite3.connect(fitness_file) as conn:
         conn.execute("CREATE TABLE rollback_probe(x INTEGER)")
+    prepare_plain_sqlite_for_encrypt_migration(str(fitness_file))
     passphrase = "vault-pass-rollback-277c"
     configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
     assert migrate_plain_to_encrypted_if_needed(str(fitness_file), passphrase=passphrase)
@@ -842,6 +846,7 @@ def test_startup_restores_snap_when_encrypted_live_unopenable_and_unlocked(
         clear_all_memory_connections,
         configure_fitness_vault,
         migrate_plain_to_encrypted_if_needed,
+        prepare_plain_sqlite_for_encrypt_migration,
     )
 
     data_file = tmp_path / "data.json"
@@ -849,6 +854,7 @@ def test_startup_restores_snap_when_encrypted_live_unopenable_and_unlocked(
     snap_file = tmp_path / "fitness.db.pre-restore-snap"
     with sqlite3.connect(fitness_file) as conn:
         conn.execute("CREATE TABLE rollback_probe(x INTEGER)")
+    prepare_plain_sqlite_for_encrypt_migration(str(fitness_file))
     passphrase = "vault-pass-rollback-277d"
     configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
     assert migrate_plain_to_encrypted_if_needed(str(fitness_file), passphrase=passphrase)
@@ -882,6 +888,7 @@ def test_startup_restores_snap_when_encrypted_live_corrupt_and_unlocked(tmp_path
         clear_all_memory_connections,
         configure_fitness_vault,
         migrate_plain_to_encrypted_if_needed,
+        prepare_plain_sqlite_for_encrypt_migration,
     )
 
     data_file = tmp_path / "data.json"
@@ -889,6 +896,7 @@ def test_startup_restores_snap_when_encrypted_live_corrupt_and_unlocked(tmp_path
     snap_file = tmp_path / "fitness.db.pre-restore-snap"
     with sqlite3.connect(fitness_file) as conn:
         conn.execute("CREATE TABLE rollback_probe(x INTEGER)")
+    prepare_plain_sqlite_for_encrypt_migration(str(fitness_file))
     passphrase = "vault-pass-rollback-277b"
     configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
     assert migrate_plain_to_encrypted_if_needed(str(fitness_file), passphrase=passphrase)
