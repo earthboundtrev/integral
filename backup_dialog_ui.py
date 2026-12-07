@@ -579,11 +579,13 @@ def _sweep_fitness_pre_restore_snap(container_dir: str) -> None:
         if not fitness_vault_passphrase():
             _log_startup_restore_snap_deferred()
             return
-        if _live_fitness_db_complete(fitness_path) is True:
+        live_complete = _live_fitness_db_complete(fitness_path)
+        if live_complete is True:
             _remove_snapshot(snap)
             return
-        _log_startup_restore_snap_deferred()
-        return
+        if live_complete is None:
+            _log_startup_restore_snap_deferred()
+            return
     if _live_fitness_db_complete(fitness_path) is True:
         _remove_snapshot(snap)
         return

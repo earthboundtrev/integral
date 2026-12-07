@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
     private val createExport = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri ->
-        viewModel.endSafPicker()
+        viewModel.endSafPicker(aborted = uri == null)
         if (uri != null) {
             viewModel.exportSyncTo(uri)
         }
@@ -35,14 +35,15 @@ class MainActivity : ComponentActivity() {
     private val openImport = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        viewModel.endSafPicker()
-        if (uri != null) {
+        if (uri == null) {
+            viewModel.clearPendingImportPassphrase()
+            viewModel.endSafPicker(aborted = true)
+        } else {
+            viewModel.endSafPicker(aborted = false)
             val pass = viewModel.consumePendingImportPassphrase()
             if (pass.isNotBlank()) {
                 viewModel.importSyncFrom(uri, pass)
             }
-        } else {
-            viewModel.clearPendingImportPassphrase()
         }
     }
 

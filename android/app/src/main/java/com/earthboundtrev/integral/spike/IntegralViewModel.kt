@@ -79,9 +79,15 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         safPickerInFlight++
     }
 
-    fun endSafPicker() {
+    fun endSafPicker(aborted: Boolean = false) {
         if (safPickerInFlight > 0) {
             safPickerInFlight--
+        }
+        if (safPickerInFlight != 0) {
+            return
+        }
+        if (aborted && !isInteractive()) {
+            lockFromBackground()
         }
     }
 
