@@ -165,6 +165,55 @@ def test_vault_locked_refused(vault_on_profile):
         sync_file_io.assert_sync_vault_ready(tracker)
 
 
+def test_export_sync_file_vault_off_writes_nothing(vault_on_profile, tmp_path):
+    """#394: export path refuses before any sync file bytes are written."""
+    tracker, journal_path, db_path, repo = vault_on_profile
+    dest = tmp_path / "must-not-exist.enc"
+    before_journal = hashlib.sha256(open(journal_path, "rb").read()).hexdigest()
+    before_db = hashlib.sha256(open(db_path, "rb").read()).hexdigest()
+    tracker.settings["encryption_enabled"] = False
+    with pytest.raises(sync_file_io.SyncFileRefused, match="Data & Security") as raised:
+        sync_file_io.export_sync_file(str(dest), tracker, passphrase=_PASS, repo=repo)
+    assert raised.value.reason == "vault_off"
+    assert not dest.exists()
+    assert hashlib.sha256(open(journal_path, "rb").read()).hexdigest() == before_journal
+    assert hashlib.sha256(open(db_path, "rb").read()).hexdigest() == before_db
+
+
+def test_export_sync_file_vault_locked_writes_nothing(vault_on_profile, tmp_path):
+    tracker, journal_path, db_path, repo = vault_on_profile
+    dest = tmp_path / "locked-no-export.enc"
+    tracker.vault_passphrase = None
+    with pytest.raises(sync_file_io.SyncFileRefused, match="Unlock the vault") as raised:
+        sync_file_io.export_sync_file(str(dest), tracker, passphrase=_PASS, repo=repo)
+    assert raised.value.reason == "vault_locked"
+    assert not dest.exists()
+
+
+def test_import_sync_file_vault_off_leaves_journal_unchanged(vault_on_profile, tmp_path):
+    tracker, journal_path, db_path, repo = vault_on_profile
+    sync_path = str(tmp_path / "good.enc")
+    sync_file_io.export_sync_file(sync_path, tracker, passphrase=_PASS, repo=repo)
+    before_journal = hashlib.sha256(open(journal_path, "rb").read()).hexdigest()
+    before_db = hashlib.sha256(open(db_path, "rb").read()).hexdigest()
+    tracker.settings["encryption_enabled"] = False
+    with pytest.raises(sync_file_io.SyncFileRefused, match="Data & Security"):
+        sync_file_io.import_sync_file(tracker, sync_path, passphrase=_PASS, repo=repo)
+    assert hashlib.sha256(open(journal_path, "rb").read()).hexdigest() == before_journal
+    assert hashlib.sha256(open(db_path, "rb").read()).hexdigest() == before_db
+
+
+def test_import_sync_file_vault_locked_leaves_journal_unchanged(vault_on_profile, tmp_path):
+    tracker, journal_path, db_path, repo = vault_on_profile
+    sync_path = str(tmp_path / "good.enc")
+    sync_file_io.export_sync_file(sync_path, tracker, passphrase=_PASS, repo=repo)
+    before_journal = hashlib.sha256(open(journal_path, "rb").read()).hexdigest()
+    tracker.vault_passphrase = None
+    with pytest.raises(sync_file_io.SyncFileRefused, match="Unlock the vault"):
+        sync_file_io.import_sync_file(tracker, sync_path, passphrase=_PASS, repo=repo)
+    assert hashlib.sha256(open(journal_path, "rb").read()).hexdigest() == before_journal
+
+
 def test_two_data_dirs_export_import_merge(tmp_path, monkeypatch, vault_on_profile):
     tracker_a, journal_a, db_a, repo_a = vault_on_profile
     sync_path = str(tmp_path / "handoff.enc")
