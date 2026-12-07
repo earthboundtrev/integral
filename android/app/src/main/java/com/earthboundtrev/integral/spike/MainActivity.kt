@@ -1,14 +1,12 @@
 package com.earthboundtrev.integral.spike
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.lifecycle.Lifecycle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -17,28 +15,21 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import com.earthboundtrev.integral.spike.ui.NeedFileScreen
-import com.earthboundtrev.integral.spike.ui.UnlockScreen
-import com.earthboundtrev.integral.spike.ui.UnlockedScreen
+import androidx.lifecycle.Lifecycle
+import com.earthboundtrev.integral.spike.ui.MainAppScreen
+import com.earthboundtrev.integral.spike.ui.SetupPassphraseScreen
+import com.earthboundtrev.integral.spike.ui.VaultUnlockScreen
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: SpikeViewModel by viewModels()
+    private val viewModel: IntegralViewModel by viewModels()
 
-    private val openSyncFile = registerForActivityResult(
+    private val createExport = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri -> viewModel.onExportPickerResult(uri) }
+
+    private val openImport = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            try {
-                contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            } catch (_: SecurityException) {
-                // One-shot read grant is enough for spike unlock.
-            }
-            viewModel.onSyncFilePicked(uri)
-        }
-    }
+    ) { uri -> viewModel.onImportPickerResult(uri) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,9 +38,6 @@ class MainActivity : ComponentActivity() {
             lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         }
         viewModel.recordColdStart(android.os.Process.getStartElapsedRealtime())
-        if (savedInstanceState == null) {
-            handleViewIntent(intent)
-        }
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -57,32 +45,42 @@ class MainActivity : ComponentActivity() {
                     val state by viewModel.uiState.collectAsState()
                     Box(Modifier.fillMaxSize()) {
                         when (val s = state) {
-                            SpikeViewModel.UiState.NeedFile,
-                            SpikeViewModel.UiState.LoadingFile,
-                            -> NeedFileScreen { openSyncFile.launch(arrayOf("*/*")) }
-
-                            is SpikeViewModel.UiState.NeedPassphrase -> UnlockScreen(
-                                fileLabel = s.fileLabel,
+                            is IntegralViewModel.UiState.SetupPassphrase -> SetupPassphraseScreen(
+                                error = s.error,
+                                saving = s.saving,
+                                onComplete = { a, b -> viewModel.completeSetup(a, b) },
+                            )
+                            is IntegralViewModel.UiState.NeedPassphrase -> VaultUnlockScreen(
                                 error = s.error,
                                 unlocking = false,
                                 onUnlock = viewModel::unlock,
-                                onPickFile = if (s.pickedNewFile && s.error == null) {
-                                    null
-                                } else {
-                                    { openSyncFile.launch(arrayOf("*/*")) }
-                                },
                             )
-
-                            SpikeViewModel.UiState.Unlocking -> UnlockScreen(
-                                fileLabel = "…",
+                            IntegralViewModel.UiState.Unlocking,
+                            IntegralViewModel.UiState.Locking -> VaultUnlockScreen(
                                 error = null,
                                 unlocking = true,
                                 onUnlock = {},
-                                onPickFile = null,
                             )
-
-                            is SpikeViewModel.UiState.Unlocked -> UnlockedScreen(
-                                bundle = s.bundle,
+                            is IntegralViewModel.UiState.Main -> MainAppScreen(
+                                main = s,
+                                onTab = viewModel::selectTab,
+                                onAddCapture = viewModel::addCapture,
+                                onFinishTodo = viewModel::finishTodo,
+                                onFinishTodoWithCategory = viewModel::finishTodoWithCategory,
+                                onSaveRating = viewModel::saveDayRating,
+                                onRepDelta = viewModel::adjustWorkoutReps,
+                                onRepeatWorkout = viewModel::repeatLastWorkout,
+                                onSaveWorkout = viewModel::saveWorkout,
+                                onExport = {
+                                    viewModel.beginSafPicker()
+                                    createExport.launch("integral-sync-${System.currentTimeMillis()}.integral-sync.enc")
+                                },
+                                onImport = { pass ->
+                                    viewModel.stageImportPassphrase(pass)
+                                    viewModel.beginSafPicker()
+                                    openImport.launch(arrayOf("*/*"))
+                                },
+                                onPairStub = viewModel::stubPairingMessage,
                                 onLock = viewModel::lock,
                             )
                         }
@@ -92,23 +90,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        if (isFinishing) {
+            viewModel.clearPendingImportPassphrase()
+        }
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleViewIntent(intent)
-    }
-
-    private fun handleViewIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        val uri: Uri = intent.data ?: return
-        viewModel.onSyncFilePicked(uri)
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations && !isFinishing) {
+        if (isChangingConfigurations) return
+        if (isFinishing) {
+            viewModel.flushPendingVaultForExit()
+        } else {
             viewModel.lockFromBackground()
         }
     }
-
 }

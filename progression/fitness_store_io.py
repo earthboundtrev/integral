@@ -573,18 +573,19 @@ class PersistOnCommitConnection:
 
     def __enter__(self) -> sqlite3.Connection:
         self._changes_before = self._conn.total_changes
-        self._conn.__enter__()
         return self._conn
 
     def __exit__(self, exc_type, exc, tb) -> bool | None:
-        result = self._conn.__exit__(exc_type, exc, tb)
+        if exc_type is not None:
+            self._conn.rollback()
+            return False
+        self._conn.commit()
         if (
-            exc_type is None
-            and fitness_vault_active()
+            fitness_vault_active()
             and self._conn.total_changes > self._changes_before
         ):
             persist_vault_memory_connection(self._db_path)
-        return result
+        return False
 
     def close(self) -> None:
         """Shared in-memory connection must outlive short-lived UI holders."""

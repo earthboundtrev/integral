@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Integral Spike</string>
+    <string name="app_name">Integral</string>
     <string name="unlocking_data">Unlocking your data…</string>
     <string name="wrong_passphrase">That passphrase didn\'t work for this backup.</string>
     <string name="invalid_sync_file">This file isn\'t a valid Integral sync file.</string>
@@ -9,5 +9,5 @@
     <string name="day_entries">Day entries</string>
     <string name="todos">Todos</string>
     <string name="workouts">Workouts</string>
-    <string name="read_only_hint">Read-only prototype (#389). Data stays encrypted on device.</string>
+    <string name="sync_strength_note">Anyone who gets a sync file can try to open it. Its strength depends on your passphrase.</string>
 </resources>

@@ -952,6 +952,10 @@ class PersonalDevelopmentTracker:
                 passphrase=self.vault_passphrase,
             )
             self._remember_vault_passphrase()
+            if self.vault_passphrase:
+                from backup_dialog_ui import sweep_pre_restore_journal_snaps_at_startup
+
+                sweep_pre_restore_journal_snaps_at_startup()
 
             migration_dirty = False
             if self.sessions:

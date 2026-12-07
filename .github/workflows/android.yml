@@ -1,4 +1,4 @@
-name: Android spike
+name: Android companion
 
 on:
   pull_request:
