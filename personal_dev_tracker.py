@@ -3408,15 +3408,23 @@ class PersonalDevelopmentTracker:
                     dialog.destroy()
             if date_str == self.today_str() and self._reminder_scheduler is not None:
                 self._reminder_scheduler.notify_logged_today()
-            try:
+            pending_key = getattr(self, "_sync_review_hand_edit_key", None)
+            if pending_key:
+                import sync_hash
                 import sync_conflict_resolve as sync_conflict_resolve_mod
 
-                if sync_conflict_resolve_mod.resolve_hand_edit_day_entry(
-                    self, date_str, cat_name
-                ):
-                    self.save_data(flush=True)
-            except Exception:
-                pass
+                record_key = sync_hash.day_entry_record_key(date_str, cat_name)
+                if str(pending_key) == record_key:
+                    self._sync_review_hand_edit_key = None
+                    if sync_conflict_resolve_mod.resolve_hand_edit_day_entry(
+                        self, date_str, cat_name
+                    ):
+                        try:
+                            self.save_data(flush=True)
+                        except OSError:
+                            self.ensure_status_banner().show_error(
+                                "Saved your edit, but review status could not be updated."
+                            )
             self.refresh_dashboard()
             banner = self.ensure_status_banner()
             if guidance_text:

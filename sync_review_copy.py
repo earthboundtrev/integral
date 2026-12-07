@@ -15,6 +15,7 @@ KEEP_COMPUTER_LABEL = "Keep computer version"
 KEEP_PHONE_LABEL = "Keep phone version"
 EDIT_BY_HAND_LABEL = "Edit by hand"
 DECIDE_LATER_LABEL = "Decide later"
+BACK_TO_COMPARE_LABEL = "Back to comparison"
 BACK_TO_SYNC_LABEL = "Back to Sync"
 
 CONFIRM_KEEP_ONE_TITLE = "Keep one version?"

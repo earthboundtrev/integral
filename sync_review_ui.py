@@ -131,7 +131,7 @@ def mount_sync_review(
     confirm_keep_both.pack(side=tk.LEFT, padx=(20, 8), pady=(0, 16))
     confirm_proceed = ttk.Button(confirm_actions, text="Continue")
     confirm_proceed.pack(side=tk.LEFT, pady=(0, 16))
-    confirm_cancel = ttk.Button(confirm_actions, text=review_copy.DECIDE_LATER_LABEL)
+    confirm_cancel = ttk.Button(confirm_actions, text=review_copy.BACK_TO_COMPARE_LABEL)
     confirm_cancel.pack(side=tk.LEFT, padx=(8, 0), pady=(0, 16))
 
     def _set_notes(widget: scrolledtext.ScrolledText, text: str) -> None:
@@ -165,8 +165,13 @@ def mount_sync_review(
         confirm_body.configure(text=body)
         confirm_frame.pack(fill=tk.BOTH, expand=True)
         confirm_actions.pack(fill=tk.X)
+        try:
+            confirm_keep_both.focus_set()
+        except tk.TclError:
+            pass
 
     def _exit_review() -> None:
+        _unbind_review_keys()
         review_root.pack_forget()
         main_body.pack(fill=tk.BOTH, expand=True)
         _show_review_body(show_rating=False)
@@ -237,6 +242,35 @@ def mount_sync_review(
                 ).pack(side=tk.LEFT, padx=(12, 0))
         _show_review_body(show_rating=choice is not None)
 
+    def _review_key_return(_event=None) -> str | None:
+        if not state.get("review_active"):
+            return None
+        if state.get("confirm_mode"):
+            on_keep_both()
+        else:
+            on_keep_both()
+        return "break"
+
+    def _review_key_escape(_event=None) -> str | None:
+        if not state.get("review_active"):
+            return None
+        if state.get("confirm_mode"):
+            on_confirm_escape()
+        else:
+            on_decide_later()
+        return "break"
+
+    def _bind_review_keys() -> None:
+        state["review_active"] = True
+        top = tracker.root
+        if not state.get("_keys_bound"):
+            top.bind_all("<Return>", _review_key_return, add="+")
+            top.bind_all("<Escape>", _review_key_escape, add="+")
+            state["_keys_bound"] = True
+
+    def _unbind_review_keys() -> None:
+        state["review_active"] = False
+
     def _open_review() -> None:
         items = resolve.needs_review_items(getattr(tracker, "sync_conflicts", None))
         if not items:
@@ -244,6 +278,7 @@ def mount_sync_review(
             return
         main_body.pack_forget()
         review_root.pack(fill=tk.BOTH, expand=True)
+        _bind_review_keys()
         _load_current_item()
         try:
             btn_keep_both.focus_set()
@@ -348,16 +383,19 @@ def mount_sync_review(
             tracker.ensure_status_banner().show_info("Open the record in its usual screen to edit.")
             return
         date, category = parsed
+        tracker._sync_review_hand_edit_key = str(item.get("record_key") or "")
         _exit_review()
         tracker.open_log_dialog(category, date_str=date)
 
     def on_confirm_escape(_event=None) -> str:
-        item = state.get("current_item")
-        if isinstance(item, dict) and str(item.get("kind") or "") == "day_entry":
-            _apply_keep_both()
-        else:
-            _cancel_keep_one_confirm()
-        return "break"
+        if state.get("confirm_mode"):
+            item = state.get("current_item")
+            if isinstance(item, dict) and str(item.get("kind") or "") == "day_entry":
+                _apply_keep_both()
+            else:
+                _cancel_keep_one_confirm()
+            return "break"
+        return on_decide_later(_event)
 
     def on_decide_later(_event=None) -> str:
         if state.get("confirm_mode"):
@@ -376,11 +414,6 @@ def mount_sync_review(
         command=lambda: _apply_keep_one(side=str(state.get("confirm_mode") or "computer"))
     )
     confirm_cancel.configure(command=on_decide_later)
-
-    review_root.bind("<Return>", on_keep_both)
-    review_root.bind("<Escape>", on_decide_later)
-    confirm_frame.bind("<Return>", on_keep_both)
-    confirm_frame.bind("<Escape>", on_confirm_escape)
 
     state["open_review"] = _open_review
     return state

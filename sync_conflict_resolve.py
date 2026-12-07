@@ -384,9 +384,3 @@ def item_summary_label(item: dict[str, Any]) -> str:
             return f"{parsed[1]} · {parsed[0]}"
     return record_key
 
-
-def forbid_conflict_in_logs(logger: Any, message: str) -> None:
-    lowered = message.lower()
-    if "conflict" in lowered:
-        return
-    logger.info(message)
