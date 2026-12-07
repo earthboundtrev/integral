@@ -82,6 +82,7 @@ a = Analysis(
         "sync_state",
         "sync_workout_store",
         "sync_atomic_apply",
+        "sync_file_io",
         "external_edit",
         "youtube_takeout",
         "zip_import_safety",
