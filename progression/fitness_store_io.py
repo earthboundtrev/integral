@@ -161,14 +161,38 @@ def _is_fitness_migrate_artifact_name(name: str) -> bool:
     return any(marker in name for marker in markers)
 
 
+def _try_recover_fitness_db_from_install_hold(container_dir: str) -> None:
+    live_path = os.path.join(container_dir, "fitness.db")
+    if os.path.isfile(live_path):
+        return
+    try:
+        names = os.listdir(container_dir)
+    except OSError:
+        return
+    for name in names:
+        if ".plain-install-hold-" not in name:
+            continue
+        hold_path = os.path.join(container_dir, name)
+        if not is_plain_sqlite_file(hold_path):
+            continue
+        with contextlib.suppress(OSError):
+            os.replace(hold_path, live_path)
+        return
+
+
 def sweep_fitness_migrate_backups(container_dir: str) -> None:
     """Remove leftover pre-vault / encrypt migrate copies in a profile folder."""
+    _try_recover_fitness_db_from_install_hold(container_dir)
+    live_path = os.path.join(container_dir, "fitness.db")
+    live_encrypted = os.path.isfile(live_path) and is_encrypted_fitness_envelope(live_path)
     try:
         names = os.listdir(container_dir)
     except OSError:
         return
     for name in names:
         if not _is_fitness_migrate_artifact_name(name):
+            continue
+        if not live_encrypted:
             continue
         try:
             os.remove(os.path.join(container_dir, name))
@@ -230,10 +254,11 @@ def _install_encrypted_envelope_over_plain(
         raise FileNotFoundError(enc_src)
     prepare_plain_sqlite_for_encrypt_migration(dest)
     hold = f"{dest}.plain-install-hold-{os.getpid()}"
+    hold_file: str | None = None
     max_attempts = 14 if sys.platform == "win32" else 4
     last_exc: OSError | None = None
     for attempt in range(max_attempts):
-        hold_moved = False
+        hold_moved_this_attempt = False
         try:
             dest_plain = assume_plain_dest or (
                 os.path.isfile(dest) and is_plain_sqlite_file(dest)
@@ -242,20 +267,31 @@ def _install_encrypted_envelope_over_plain(
                 if os.path.lexists(hold):
                     os.remove(hold)
                 os.replace(dest, hold)
-                hold_moved = True
+                hold_moved_this_attempt = True
+                hold_file = hold
                 _remove_fitness_sqlite_sidecars(dest)
             os.replace(enc_src, dest)
             _remove_fitness_sqlite_sidecars(dest)
-            if hold_moved and os.path.isfile(hold):
+            if hold_file and os.path.isfile(hold_file):
                 with contextlib.suppress(ValueError, OSError):
-                    _remove_plain_install_hold(hold)
+                    _remove_plain_install_hold(hold_file)
             return
         except OSError as exc:
             last_exc = exc
-            if enc_src not in (dest, "") and os.path.isfile(enc_src) and hold_moved:
-                with contextlib.suppress(OSError):
-                    if not os.path.lexists(dest) and os.path.isfile(hold):
-                        os.replace(hold, dest)
+            if (
+                hold_moved_this_attempt
+                and os.path.isfile(enc_src)
+                and not os.path.lexists(dest)
+                and hold_file
+                and os.path.isfile(hold_file)
+            ):
+                try:
+                    os.replace(hold_file, dest)
+                except OSError:
+                    pass
+                else:
+                    if os.path.isfile(dest):
+                        hold_file = None
             if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
                 break
             gc.collect()
@@ -263,11 +299,12 @@ def _install_encrypted_envelope_over_plain(
     if (
         last_exc is not None
         and not os.path.lexists(dest)
-        and os.path.isfile(hold)
-        and is_plain_sqlite_file(hold)
+        and hold_file
+        and os.path.isfile(hold_file)
+        and is_plain_sqlite_file(hold_file)
     ):
         with contextlib.suppress(OSError):
-            os.replace(hold, dest)
+            os.replace(hold_file, dest)
     raise FitnessStoreLockError(
         "Could not install encrypted workout store because the plain database is still open elsewhere."
     ) from last_exc
