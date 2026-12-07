@@ -252,20 +252,38 @@ def atomic_apply_sync_merge(
 
     try:
         if not workouts_unchanged:
-            if os.path.isfile(fitness_path):
-                shutil.copy2(fitness_path, staged_fitness)
-            else:
+            from progression import fitness_store_io as fsi
+
+            prior_vault_on = fsi.fitness_vault_active()
+            prior_passphrase = fsi.fitness_vault_passphrase()
+            fsi.configure_fitness_vault(encryption_enabled=False, passphrase=None)
+            try:
+                if os.path.isfile(fitness_path):
+                    if fsi.is_encrypted_fitness_envelope(fitness_path):
+                        fsi.export_plain_sqlite_copy(
+                            fitness_path,
+                            staged_fitness,
+                            passphrase=passphrase if encrypted else None,
+                        )
+                    else:
+                        shutil.copy2(fitness_path, staged_fitness)
+                else:
+                    from progression.db import FitnessRepository
+
+                    FitnessRepository(db_path=staged_fitness).initialize()
                 from progression.db import FitnessRepository
 
-                FitnessRepository(db_path=staged_fitness).initialize()
-            from progression.db import FitnessRepository
-
-            staged_repo = FitnessRepository(db_path=staged_fitness)
-            staged_repo.initialize()
-            seed_all_fitness(staged_repo)
-            seed_ids = {ex.id for ex in staged_repo.list_exercises()}
-            apply_merged_workout_view(staged_repo, merged_workout, progress_seed_exercise_ids=seed_ids)
-            del staged_repo
+                staged_repo = FitnessRepository(db_path=staged_fitness)
+                staged_repo.initialize()
+                seed_all_fitness(staged_repo)
+                seed_ids = {ex.id for ex in staged_repo.list_exercises()}
+                apply_merged_workout_view(staged_repo, merged_workout, progress_seed_exercise_ids=seed_ids)
+                del staged_repo
+            finally:
+                fsi.configure_fitness_vault(
+                    encryption_enabled=prior_vault_on,
+                    passphrase=prior_passphrase,
+                )
 
         import profiles
 
@@ -279,6 +297,14 @@ def atomic_apply_sync_merge(
                 "live-replaced/fitness.db",
             )
             profiles._remove_writable_fitness_sidecars(fitness_path)  # noqa: SLF001
+            if encrypted and passphrase:
+                from progression import fitness_store_io
+
+                fitness_store_io.drop_memory_connection(fitness_path)
+                fitness_store_io.replace_plain_file_with_encrypted_envelope(
+                    fitness_path,
+                    passphrase=passphrase,
+                )
         backup._atomic_install_staged_file(  # noqa: SLF001
             staged_journal,
             journal_path,

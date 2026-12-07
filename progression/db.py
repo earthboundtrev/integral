@@ -31,7 +31,14 @@ class FitnessRepository:
         self._schema_ready = False
 
     def connect(self, timeout: float = 5.0) -> sqlite3.Connection:
+        from progression import fitness_store_io
+
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        if fitness_store_io.fitness_vault_active():
+            mem = fitness_store_io.get_vault_memory_connection(self.db_path, timeout=timeout)
+            return fitness_store_io.PersistOnCommitConnection(mem, self.db_path)
+        if fitness_store_io.is_encrypted_fitness_envelope(self.db_path):
+            raise fitness_store_io.FitnessStorePassphraseError("Unlock the vault first.")
         conn = sqlite3.connect(self.db_path, timeout=timeout)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")

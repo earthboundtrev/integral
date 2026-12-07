@@ -103,6 +103,12 @@ from data_payload_registry import (
     hydrate_registered_from_migrated,
     merge_extra_top_level_into_payload,
 )
+from progression.fitness_store_io import (
+    FitnessStoreLockError,
+    FitnessStorePassphraseError,
+    PlaintextFitnessDowngradeRefusedError,
+    configure_fitness_vault,
+)
 from vault import (
     PlaintextJournalDowngradeRefusedError,
     VaultPassphraseError,
@@ -179,6 +185,7 @@ class PersonalDevelopmentTracker:
         self.programs: dict = load_program_definitions()
         self.data_path = paths.data_file()
         self.vault_passphrase: str | None = None
+        self._last_known_vault_passphrase: str | None = None
         self.theme = get_theme(False)
         self._insights_cache = None
         self.insights: list = []
@@ -193,8 +200,10 @@ class PersonalDevelopmentTracker:
                 dict | None,
                 list[Callable[[bool, BaseException | None], None]],
                 bool,
+                str | None,
             ]
         ] = []
+        self._restore_flush_vault_passphrase: str | None = None
         self._save_write_in_progress = False
         self._save_idle_event = threading.Event()
         self._save_idle_event.set()
@@ -831,6 +840,31 @@ class PersonalDevelopmentTracker:
             self.save_data(categories=merged)
         return merged, changed
 
+    def _remember_vault_passphrase(self) -> None:
+        if self.vault_passphrase:
+            self._last_known_vault_passphrase = self.vault_passphrase
+
+    def _vault_passphrase_for_fitness_io(self) -> str | None:
+        return (
+            self.vault_passphrase
+            or self._restore_flush_vault_passphrase
+            or self._last_known_vault_passphrase
+        )
+
+    def _prepare_fitness_store_after_journal_load(self) -> None:
+        """Open or migrate the profile workout store when the vault covers it (#392)."""
+        from progression.db import FitnessRepository, get_fitness_db_path
+        from progression.fitness_store_io import fitness_vault_active
+
+        if not fitness_vault_active():
+            return
+        if not self.vault_passphrase:
+            return
+        try:
+            FitnessRepository(db_path=get_fitness_db_path()).initialize()
+        except (FitnessStorePassphraseError, FitnessStoreLockError, ValueError) as exc:
+            messagebox.showerror("Workout store", str(exc))
+
     def load_data(self) -> None:
         ensure_data_file()
         journal_path = paths.data_file()
@@ -913,6 +947,11 @@ class PersonalDevelopmentTracker:
             on_disk_encrypted = is_encrypted_file(journal_path)
             if on_disk_encrypted and not self.settings.get("encryption_enabled"):
                 self.settings["encryption_enabled"] = True
+            configure_fitness_vault(
+                encryption_enabled=bool(self.settings.get("encryption_enabled")),
+                passphrase=self.vault_passphrase,
+            )
+            self._remember_vault_passphrase()
 
             migration_dirty = False
             if self.sessions:
@@ -975,6 +1014,11 @@ class PersonalDevelopmentTracker:
                 )
                 dirty = True
             drop_mismatched_journal_backups_after_journal_open()
+            from progression.db import get_fitness_db_path
+            from progression.fitness_store_io import sweep_fitness_migrate_backups
+
+            sweep_fitness_migrate_backups(os.path.dirname(get_fitness_db_path()))
+            self._prepare_fitness_store_after_journal_load()
             self._journal_load_complete = True
             if both_corrupt_start_empty:
                 self.save_data(flush=True, allow_plaintext_downgrade=True)
@@ -1048,6 +1092,7 @@ class PersonalDevelopmentTracker:
                     self._pending_save_payload,
                     list(self._save_after_callbacks),
                     self._pending_save_allow_plaintext_downgrade,
+                    self._vault_passphrase_for_fitness_io(),
                 )
             )
         self._pending_save_payload = None
@@ -1056,17 +1101,18 @@ class PersonalDevelopmentTracker:
 
     def discard_deferred_saves_after_restore(self) -> None:
         """Drop saves queued during restore; notify waiters without writing disk."""
-        for _payload, callbacks, _allow in self._restore_deferred_saves:
+        for _payload, callbacks, _allow, _passphrase in self._restore_deferred_saves:
             self._invoke_save_callbacks(callbacks, False, None)
         self._restore_deferred_saves.clear()
 
     def flush_deferred_saves_after_restore(self) -> None:
         if not self._restore_deferred_saves:
             return
-        for payload, callbacks, allow_downgrade in self._restore_deferred_saves:
+        for payload, callbacks, allow_downgrade, deferred_passphrase in self._restore_deferred_saves:
             if payload is not None:
                 self._pending_save_payload = payload
             self._pending_save_allow_plaintext_downgrade = allow_downgrade
+            self._restore_flush_vault_passphrase = deferred_passphrase
             self._save_after_callbacks.extend(callbacks)
         self._restore_deferred_saves.clear()
         if self._pending_save_payload is not None:
@@ -1106,7 +1152,9 @@ class PersonalDevelopmentTracker:
             callbacks: list[Callable[[bool, BaseException | None], None]] = []
             if on_complete is not None:
                 callbacks.append(on_complete)
-            self._restore_deferred_saves.append((payload, callbacks, allow_plaintext_downgrade))
+            self._restore_deferred_saves.append(
+                (payload, callbacks, allow_plaintext_downgrade, self._vault_passphrase_for_fitness_io())
+            )
             return
         if categories is not None:
             self.categories = categories
@@ -1147,7 +1195,7 @@ class PersonalDevelopmentTracker:
         self._invoke_save_callbacks(callbacks, ok, error)
 
     def _show_save_error_banner(self, error: BaseException | None) -> None:
-        if isinstance(error, PlaintextJournalDowngradeRefusedError):
+        if isinstance(error, (PlaintextJournalDowngradeRefusedError, PlaintextFitnessDowngradeRefusedError)):
             logging.error("Save failed: journal write was refused")
             detail = str(error)
             file_label = None
@@ -1189,7 +1237,12 @@ class PersonalDevelopmentTracker:
         if restore_operation_in_progress():
             if pending_payload is not None or pending_callbacks:
                 self._restore_deferred_saves.append(
-                    (pending_payload, pending_callbacks, pending_allow)
+                    (
+                        pending_payload,
+                        pending_callbacks,
+                        pending_allow,
+                        self._vault_passphrase_for_fitness_io(),
+                    )
                 )
             return (False, None) if sync else None
         if self._save_write_in_progress:
@@ -1212,12 +1265,38 @@ class PersonalDevelopmentTracker:
         if allow_downgrade:
             encrypted = False
             passphrase = None
+        configure_fitness_vault(encryption_enabled=encrypted, passphrase=passphrase)
         path = paths.data_file()
         self.data_path = path
 
         app_data_dir = paths.user_data_dir()
 
-        def write() -> None:
+        def persist_fitness_store() -> None:
+            from progression.db import get_fitness_db_path
+            from progression.fitness_store_io import (
+                allow_plaintext_fitness_downgrade,
+                ensure_vault_fitness_on_disk_encrypted,
+                persist_active_profile_fitness_store,
+            )
+
+            fitness_ctx = (
+                allow_plaintext_fitness_downgrade()
+                if allow_downgrade
+                else contextlib.nullcontext()
+            )
+            with fitness_ctx:
+                fitness_io_pass = getattr(self, "_vault_passphrase_for_fitness_io", lambda: None)()
+                fitness_passphrase = fitness_io_pass or passphrase
+                fitness_path = get_fitness_db_path()
+                if encrypted and fitness_passphrase:
+                    ensure_vault_fitness_on_disk_encrypted(fitness_path)
+                persist_active_profile_fitness_store(
+                    fitness_path,
+                    encrypted=encrypted,
+                    passphrase=fitness_passphrase,
+                )
+
+        def write_journal() -> None:
             from sync_journal_intro import guard_sync_keys_introduction_write
 
             ctx = (
@@ -1236,6 +1315,8 @@ class PersonalDevelopmentTracker:
 
         def on_done(ok: bool, error: BaseException | None) -> None:
             try:
+                if hasattr(self, "_restore_flush_vault_passphrase"):
+                    self._restore_flush_vault_passphrase = None
                 self._invoke_save_callbacks(callbacks, ok, error)
                 if ok:
                     if self._pending_save_payload is payload:
@@ -1256,7 +1337,7 @@ class PersonalDevelopmentTracker:
             save_ok = False
             save_err: BaseException | None = None
             try:
-                write()
+                write_journal()
                 save_ok = True
             except Exception as exc:  # noqa: BLE001
                 save_err = exc
@@ -1275,9 +1356,14 @@ class PersonalDevelopmentTracker:
         idle = getattr(self, "_save_idle_event", None)
         if idle is not None:
             idle.clear()
+        try:
+            persist_fitness_store()
+        except Exception as exc:  # noqa: BLE001
+            on_done(False, exc)
+            return (False, exc) if sync else None
         if sync:
             try:
-                write()
+                write_journal()
             except Exception as exc:  # noqa: BLE001
                 on_done(False, exc)
                 return False, exc

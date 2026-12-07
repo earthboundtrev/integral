@@ -160,6 +160,17 @@ def _per_test_integral_data_dir(tmp_path, monkeypatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _reset_fitness_vault_module_state(_per_test_integral_data_dir: None) -> Iterator[None]:
+    from progression.fitness_store_io import clear_all_memory_connections, configure_fitness_vault
+
+    configure_fitness_vault(encryption_enabled=False, passphrase=None)
+    clear_all_memory_connections()
+    yield
+    configure_fitness_vault(encryption_enabled=False, passphrase=None)
+    clear_all_memory_connections()
+
+
+@pytest.fixture(autouse=True)
 def _drain_background_journal_saves(_per_test_integral_data_dir: None) -> Iterator[None]:
     """Prevent async journal saves from bleeding into the next test (#383 / #134)."""
     yield

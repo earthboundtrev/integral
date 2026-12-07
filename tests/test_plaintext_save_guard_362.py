@@ -268,8 +268,8 @@ def test_flush_deferred_allow_false_regression_fails_if_allow_forced_true(tk_roo
 
     def flush_with_forced_allow(self):
         self._restore_deferred_saves = [
-            (payload, callbacks, True)
-            for payload, callbacks, _allow in self._restore_deferred_saves
+            (payload, callbacks, True, tracker._last_known_vault_passphrase)
+            for payload, callbacks, _allow, _pass in self._restore_deferred_saves
         ]
         original_flush(self)
 

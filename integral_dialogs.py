@@ -367,13 +367,25 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             if save_err is not None:
                 tracker.settings["encryption_enabled"] = prev_enabled
                 tracker.vault_passphrase = prev_passphrase
+                from progression.fitness_store_io import configure_fitness_vault
+
+                configure_fitness_vault(
+                    encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
+                    passphrase=tracker.vault_passphrase,
+                )
                 messagebox.showerror("Failed", str(save_err))
                 return
             window.destroy()
-            messagebox.showinfo("Enabled", "Journal encryption is now enabled.")
+            messagebox.showinfo("Enabled", "Vault encryption is now enabled for your journal and workout store.")
         except Exception as exc:  # noqa: BLE001
             tracker.settings["encryption_enabled"] = prev_enabled
             tracker.vault_passphrase = prev_passphrase
+            from progression.fitness_store_io import configure_fitness_vault
+
+            configure_fitness_vault(
+                encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
+                passphrase=tracker.vault_passphrase,
+            )
             messagebox.showerror("Failed", str(exc))
 
     def disable_encryption() -> None:
@@ -386,18 +398,33 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             tracker.vault_passphrase = passphrase
         try:
             tracker.settings["encryption_enabled"] = False
-            tracker.vault_passphrase = None
             save_err = _save_security_settings(allow_plaintext_downgrade=True)
             if save_err is not None:
                 tracker.settings["encryption_enabled"] = prev_enabled
                 tracker.vault_passphrase = prev_passphrase
+                from progression.fitness_store_io import configure_fitness_vault
+
+                configure_fitness_vault(
+                    encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
+                    passphrase=tracker.vault_passphrase,
+                )
                 messagebox.showerror("Failed", str(save_err))
                 return
+            tracker.vault_passphrase = None
+            from progression.fitness_store_io import configure_fitness_vault
+
+            configure_fitness_vault(encryption_enabled=False, passphrase=None)
             window.destroy()
-            messagebox.showinfo("Disabled", "Journal saved as plain JSON.")
+            messagebox.showinfo("Disabled", "Vault is off. Journal and workout store saved without encryption.")
         except Exception as exc:  # noqa: BLE001
             tracker.settings["encryption_enabled"] = prev_enabled
             tracker.vault_passphrase = prev_passphrase
+            from progression.fitness_store_io import configure_fitness_vault
+
+            configure_fitness_vault(
+                encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
+                passphrase=tracker.vault_passphrase,
+            )
             messagebox.showerror("Failed", str(exc))
 
     def change_passphrase() -> None:
@@ -420,15 +447,42 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         try:
             payload = tracker._payload()
             encrypt_payload(payload, new)  # validate crypto works
+            from progression.db import get_fitness_db_path
+            from progression.fitness_store_io import (
+                configure_fitness_vault,
+                rewrap_fitness_envelope_passphrase,
+            )
+
+            unlock = old or prev_passphrase
+            if unlock:
+                configure_fitness_vault(encryption_enabled=True, passphrase=unlock)
+                rewrap_fitness_envelope_passphrase(
+                    get_fitness_db_path(),
+                    old_passphrase=unlock,
+                    new_passphrase=new,
+                )
             tracker.vault_passphrase = new
+            configure_fitness_vault(encryption_enabled=True, passphrase=new)
             save_err = _save_security_settings()
             if save_err is not None:
                 tracker.vault_passphrase = prev_passphrase
+                from progression.fitness_store_io import configure_fitness_vault
+
+                configure_fitness_vault(
+                    encryption_enabled=True,
+                    passphrase=tracker.vault_passphrase,
+                )
                 messagebox.showerror("Failed", str(save_err))
                 return
             messagebox.showinfo("Updated", "Passphrase changed.")
         except Exception as exc:  # noqa: BLE001
             tracker.vault_passphrase = prev_passphrase
+            from progression.fitness_store_io import configure_fitness_vault
+
+            configure_fitness_vault(
+                encryption_enabled=True,
+                passphrase=tracker.vault_passphrase,
+            )
             messagebox.showerror("Failed", str(exc))
 
     enc_buttons = ttk.Frame(inner)

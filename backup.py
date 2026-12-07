@@ -475,7 +475,12 @@ def _write_fitness_db_to_zip(
     snapshot: bool = False,
 ) -> None:
     """Write fitness.db into a backup zip (optional SQLite backup snapshot)."""
+    from progression.fitness_store_io import is_encrypted_fitness_envelope
+
     _assert_fitness_db_exportable(fitness_path)
+    if is_encrypted_fitness_envelope(fitness_path):
+        zf.write(fitness_path, arc_fitness)
+        return
     if not snapshot:
         zf.write(fitness_path, arc_fitness)
         return
