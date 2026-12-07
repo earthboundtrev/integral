@@ -248,9 +248,12 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportSyncTo(uri: Uri) {
         if (isImportInProgress() || isLockingInProgress()) return
-        val state = localState?.frozenSnapshot() ?: return
         val pass = activePassphrase
-        if (pass.isBlank()) return
+        if (pass.isBlank() || localState == null) {
+            publishSyncMessage("Unlock the app first.")
+            return
+        }
+        val state = localState!!.frozenSnapshot()
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
@@ -272,7 +275,14 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             publishSyncMessage("Import already in progress. Wait for it to finish.")
             return
         }
-        if (isLockingInProgress()) return
+        if (isLockingInProgress()) {
+            publishSyncMessage("Unlock the app first.")
+            return
+        }
+        if (passphrase.isBlank()) {
+            publishSyncMessage("Unlock the app first.")
+            return
+        }
         viewModelScope.launch {
             setImportInProgress(true)
             importMergePersisted = false
@@ -532,10 +542,29 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun onExportPickerResult(uri: Uri?) {
+        endSafPicker(aborted = uri == null)
+        if (uri != null) {
+            exportSyncTo(uri)
+        }
+    }
+
+    fun onImportPickerResult(uri: Uri?) {
+        if (uri == null) {
+            clearPendingImportPassphrase()
+            endSafPicker(aborted = true)
+            return
+        }
+        endSafPicker(aborted = false)
+        val pass = consumePendingImportPassphrase()
+        importSyncFrom(uri, pass)
+    }
+
     private fun publishSyncMessage(message: String) {
-        val current = _uiState.value
-        if (current is UiState.Main) {
-            _uiState.value = current.copy(syncMessage = message)
+        when (val current = _uiState.value) {
+            is UiState.Main -> _uiState.value = current.copy(syncMessage = message)
+            is UiState.NeedPassphrase -> _uiState.value = current.copy(error = message)
+            else -> Unit
         }
     }
 

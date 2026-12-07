@@ -449,7 +449,8 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
         def _restore_passphrase_after_failed_change() -> BaseException | None:
             rollback_err: BaseException | None = None
-            if fitness_rewrapped and unlock:
+            restore_pass = prev_passphrase or unlock
+            if fitness_rewrapped and restore_pass:
                 try:
                     from progression.db import get_fitness_db_path
                     from progression.fitness_store_io import (
@@ -461,7 +462,7 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                     rewrap_fitness_envelope_passphrase(
                         get_fitness_db_path(),
                         old_passphrase=new,
-                        new_passphrase=unlock,
+                        new_passphrase=restore_pass,
                     )
                 except Exception as exc:  # noqa: BLE001
                     rollback_err = exc
@@ -470,7 +471,7 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
             configure_fitness_vault(
                 encryption_enabled=True,
-                passphrase=tracker.vault_passphrase or unlock,
+                passphrase=tracker.vault_passphrase,
             )
             return rollback_err
 

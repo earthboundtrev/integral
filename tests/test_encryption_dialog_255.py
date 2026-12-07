@@ -213,6 +213,32 @@ def test_change_passphrase_exception_after_rewrap_rolls_back_fitness(tk_root, re
     assert not _had_showinfo_title(request, "Updated")
 
 
+def test_change_passphrase_rollback_rewraps_to_stored_passphrase_not_typo(tk_root, request):
+    old_pass = "old-pass"
+    wrong_typed = "wrong-old"
+    tracker = _load_tracker_encrypted(tk_root, old_pass)
+    tracker.vault_passphrase = old_pass
+
+    with patch(
+        "integral_dialogs.simpledialog.askstring",
+        side_effect=[wrong_typed, "new-pass", "new-pass"],
+    ):
+        with patch("personal_dev_tracker.save_data_file", side_effect=OSError("save blocked")):
+            with patch(
+                "progression.fitness_store_io.rewrap_fitness_envelope_passphrase",
+            ) as rewrap:
+                show_security_dialog(tracker)
+                _click_button(tk_root, "Change passphrase")
+                assert rewrap.call_count == 2
+                forward = rewrap.call_args_list[0].kwargs
+                rollback = rewrap.call_args_list[1].kwargs
+                assert forward["old_passphrase"] == wrong_typed
+                assert rollback["new_passphrase"] == old_pass
+
+    assert tracker.vault_passphrase == old_pass
+    assert _had_showerror(request)
+
+
 def test_enable_success_persists_before_confirmation(tk_root, request):
     data_path = _seed_data_file(_minimal_v2_payload())
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)

@@ -70,6 +70,13 @@ object SyncBundleParser {
 
     class InvalidBundleException(message: String) : Exception(message)
 
+    /** Android [JSONObject.optString] returns the literal `"null"` for JSON null values. */
+    private fun jsonStringField(o: JSONObject, key: String, fallback: String = ""): String {
+        if (o.isNull(key)) return fallback
+        val raw = o.optString(key, fallback)
+        return if (raw == "null") fallback else raw
+    }
+
     fun parseSyncInnerZip(zipBytes: ByteArray): SyncBundle {
         val entryBytes = SyncZipReader.readSingleMember(zipBytes, "sync_bundle.json")
         val root = try {
@@ -158,7 +165,7 @@ object SyncBundleParser {
                         notes = o.optString("notes", ""),
                         durationMinutes = o.optDouble("duration_minutes", 0.0),
                         bodyWeightKg = o.optDouble("body_weight_kg", 0.0),
-                        createdAt = o.optString("created_at", o.optString("date", "")),
+                        createdAt = jsonStringField(o, "created_at", jsonStringField(o, "date")),
                     ),
                 )
             }
@@ -188,7 +195,7 @@ object SyncBundleParser {
                         weightKg = o.optDouble("weight_kg", 0.0),
                         formQuality = o.optInt("form_quality", 0),
                         ordinal = o.optInt("ordinal", 0),
-                        createdAt = o.optString("created_at", ""),
+                        createdAt = jsonStringField(o, "created_at"),
                     ),
                 )
             }

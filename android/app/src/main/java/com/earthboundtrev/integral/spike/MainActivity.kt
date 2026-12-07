@@ -25,27 +25,11 @@ class MainActivity : ComponentActivity() {
 
     private val createExport = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
-    ) { uri ->
-        viewModel.endSafPicker(aborted = uri == null)
-        if (uri != null) {
-            viewModel.exportSyncTo(uri)
-        }
-    }
+    ) { uri -> viewModel.onExportPickerResult(uri) }
 
     private val openImport = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) {
-            viewModel.clearPendingImportPassphrase()
-            viewModel.endSafPicker(aborted = true)
-        } else {
-            viewModel.endSafPicker(aborted = false)
-            val pass = viewModel.consumePendingImportPassphrase()
-            if (pass.isNotBlank()) {
-                viewModel.importSyncFrom(uri, pass)
-            }
-        }
-    }
+    ) { uri -> viewModel.onImportPickerResult(uri) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
