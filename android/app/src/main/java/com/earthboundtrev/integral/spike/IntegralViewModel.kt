@@ -9,8 +9,13 @@ import com.earthboundtrev.integral.spike.storage.PhoneVaultStore
 import com.earthboundtrev.integral.spike.sync.MergeSummary
 import com.earthboundtrev.integral.spike.sync.PhoneBundleMerge
 import com.earthboundtrev.integral.spike.sync.SyncBundle
+import com.earthboundtrev.integral.spike.sync.PairingInvite
+import com.earthboundtrev.integral.spike.sync.PhonePairingStore
 import com.earthboundtrev.integral.spike.sync.SyncBundleExporter
 import com.earthboundtrev.integral.spike.sync.SyncFileReader
+import com.earthboundtrev.integral.spike.sync.SyncNetClient
+import com.earthboundtrev.integral.spike.sync.SyncNetCopy
+import com.earthboundtrev.integral.spike.sync.SyncNetException
 import com.earthboundtrev.integral.spike.telemetry.SpikeMetrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +54,11 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val vault = PhoneVaultStore(app)
+    private val pairingStore = PhonePairingStore(app)
     private val metrics = SpikeMetrics(app)
+    private var pendingPairServerCert: String? = null
+    private var pendingPairHost: String = ""
+    private var pendingPairDesktopFp: String = ""
 
     private val _uiState = MutableStateFlow<UiState>(
         when {
@@ -192,11 +201,18 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = state.frozenSnapshot()
         localState = snapshot
         activePassphrase = passphrase
+        val peers = pairingStore.listPinnedDesktops()
+        val peer = peers.firstOrNull()
         _uiState.value = UiState.Main(
             state = snapshot,
             selectedTab = MainTab.Capture,
             syncMessage = null,
             importInProgress = false,
+            pairedDesktopLabel = peer?.let { "${it.displayName} · ${SyncNetCopy.formatShortFingerprint(it.certFingerprint)}" },
+            syncHost = peer?.host.orEmpty(),
+            syncPort = "",
+            pairingMatchCode = null,
+            pairingBusy = false,
         )
     }
 
@@ -420,8 +436,199 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun stubPairingMessage(): String =
-        "Device pairing (#387) is not on this build. Use Export / Import sync files for now."
+    fun submitPairingInvite(inviteText: String) {
+        if (isImportInProgress() || isLockingInProgress()) return
+        val pass = activePassphrase
+        if (pass.isBlank()) {
+            publishSyncMessage("Unlock the app first.")
+            return
+        }
+        viewModelScope.launch {
+            setPairingBusy(true)
+            val msg = try {
+                withContext(Dispatchers.IO) {
+                    val invite = try {
+                        PairingInvite.decode(inviteText)
+                    } catch (e: PairingInvite.InvalidInviteException) {
+                        return@withContext e.message ?: "Invalid pairing code."
+                    }
+                    val deviceId = pairingStore.loadOrCreateDeviceId(pass)
+                    val identity = pairingStore.loadOrCreateClientIdentity(pass)
+                    val deviceName = android.os.Build.MODEL.ifBlank { "Phone" }
+                    val result = try {
+                        SyncNetClient.pairHello(invite, identity, deviceId, deviceName)
+                    } catch (e: SyncNetException) {
+                        return@withContext e.userMessage
+                    }
+                    when (result.type) {
+                        "pair_pending" -> {
+                            pendingPairServerCert = result.serverCertPem
+                            pendingPairHost = invite.host
+                            pendingPairDesktopFp = invite.desktopFingerprintHex
+                            val peerFp = com.earthboundtrev.integral.spike.sync.TlsIdentityFactory
+                                .certFingerprintHex(identity.certPem)
+                            val code = result.matchCode ?: SyncNetCopy.pairingMatchCode(
+                                invite.desktopFingerprintHex,
+                                peerFp,
+                                invite.token,
+                            )
+                            publishPairingMatch(code, invite.host)
+                            null
+                        }
+                        "pair_refused" -> result.message
+                            ?: SyncNetCopy.wrongTokenMessage(2)
+                        else -> SyncNetCopy.CANT_FIND_COMPUTER
+                    }
+                }
+            } catch (_: Exception) {
+                SyncNetCopy.CONNECTION_DROPPED
+            } finally {
+                setPairingBusy(false)
+            }
+            if (msg != null) {
+                publishSyncMessage(msg)
+            }
+        }
+    }
+
+    fun confirmPairingOnPhone() {
+        val pass = activePassphrase
+        val cert = pendingPairServerCert
+        if (pass.isBlank() || cert.isNullOrBlank() || pendingPairDesktopFp.isBlank()) {
+            publishSyncMessage("Start pairing again from your computer.")
+            return
+        }
+        viewModelScope.launch {
+            val desktop = withContext(Dispatchers.IO) {
+                val fp = com.earthboundtrev.integral.spike.sync.TlsIdentityFactory.certFingerprintHex(cert)
+                PhonePairingStore.PinnedDesktop(
+                    deviceId = pairingStore.loadOrCreateDeviceId(pass),
+                    displayName = "Computer",
+                    host = pendingPairHost,
+                    certFingerprint = fp,
+                    certPem = cert,
+                    pinnedAt = PhonePairingStore.utcNowIso(),
+                )
+            }
+            pairingStore.pinDesktop(pass, desktop)
+            pendingPairServerCert = null
+            pendingPairHost = ""
+            pendingPairDesktopFp = ""
+            val current = _uiState.value as? UiState.Main ?: return@launch
+            _uiState.value = current.copy(
+                pairedDesktopLabel = "Computer · ${SyncNetCopy.formatShortFingerprint(desktop.certFingerprint)}",
+                syncHost = desktop.host,
+                pairingMatchCode = null,
+                syncMessage = "Phone paired. On your computer, press Sync now, then tap Sync now here with the port shown.",
+            )
+        }
+    }
+
+    fun cancelPairingOnPhone() {
+        pendingPairServerCert = null
+        pendingPairHost = ""
+        pendingPairDesktopFp = ""
+        publishPairingMatch(null, null)
+    }
+
+    fun unpairPhone() {
+        val pass = activePassphrase
+        if (pass.isBlank()) {
+            publishSyncMessage("Unlock the app first.")
+            return
+        }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                pairingStore.unpairAll(pass)
+            }
+            val current = _uiState.value as? UiState.Main ?: return@launch
+            _uiState.value = current.copy(
+                pairedDesktopLabel = null,
+                syncHost = "",
+                pairingMatchCode = null,
+                syncMessage = "Phone unpaired from this computer.",
+            )
+        }
+    }
+
+    fun updateSyncEndpoint(host: String, port: String) {
+        val current = _uiState.value as? UiState.Main ?: return
+        _uiState.value = current.copy(syncHost = host.trim(), syncPort = port.trim())
+    }
+
+    fun wifiSyncNow() {
+        if (isImportInProgress() || isLockingInProgress()) return
+        val pass = activePassphrase
+        val state = localState
+        if (pass.isBlank() || state == null) {
+            publishSyncMessage("Unlock the app first.")
+            return
+        }
+        val main = _uiState.value as? UiState.Main
+        val peer = pairingStore.listPinnedDesktops().firstOrNull()
+        if (peer == null) {
+            publishSyncMessage("Pair this phone with your computer first, or use Export / Import files.")
+            return
+        }
+        val host = main?.syncHost?.ifBlank { peer.host }.orEmpty().ifBlank { peer.host }
+        val portText = main?.syncPort.orEmpty()
+        val port = portText.toIntOrNull()
+        if (host.isBlank() || port == null || port <= 0) {
+            publishSyncMessage(
+                "On your computer, open More → Sync and press Sync now. Enter the port shown there.",
+            )
+            return
+        }
+        viewModelScope.launch {
+            setPairingBusy(true)
+            val msg = try {
+                withContext(Dispatchers.IO) {
+                    val payload = SyncBundleExporter.exportEncryptedSyncFile(state.frozenSnapshot(), pass)
+                    val identity = pairingStore.loadOrCreateClientIdentity(pass)
+                    val response = try {
+                        SyncNetClient.pushSyncPayload(
+                            host = host,
+                            port = port,
+                            serverFingerprint = peer.certFingerprint,
+                            trustedServerCertPem = peer.certPem,
+                            clientIdentity = identity,
+                            payload = payload,
+                        )
+                    } catch (e: SyncNetException) {
+                        return@withContext e.userMessage
+                    }
+                    when (response.optString("type")) {
+                        "sync_ok" -> {
+                            if (response.optBoolean("replay")) {
+                                "Already applied — nothing changed on either device."
+                            } else {
+                                "Synced over Wi-Fi. Your computer merged the update."
+                            }
+                        }
+                        else -> response.optString("message", SyncNetCopy.CONNECTION_DROPPED)
+                    }
+                }
+            } catch (_: Exception) {
+                SyncNetCopy.CONNECTION_DROPPED
+            } finally {
+                setPairingBusy(false)
+            }
+            publishSyncMessage(msg)
+        }
+    }
+
+    private fun setPairingBusy(busy: Boolean) {
+        val current = _uiState.value as? UiState.Main ?: return
+        _uiState.value = current.copy(pairingBusy = busy)
+    }
+
+    private fun publishPairingMatch(code: String?, host: String?) {
+        val current = _uiState.value as? UiState.Main ?: return
+        _uiState.value = current.copy(
+            pairingMatchCode = code,
+            syncHost = host ?: current.syncHost,
+        )
+    }
 
     fun flushPendingVaultForExit() {
         if (isImportInProgress()) {
@@ -611,6 +818,11 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             val selectedTab: MainTab,
             val syncMessage: String?,
             val importInProgress: Boolean = false,
+            val pairedDesktopLabel: String? = null,
+            val syncHost: String = "",
+            val syncPort: String = "",
+            val pairingMatchCode: String? = null,
+            val pairingBusy: Boolean = false,
         ) : UiState
     }
 }

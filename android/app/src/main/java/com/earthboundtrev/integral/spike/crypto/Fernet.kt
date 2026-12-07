@@ -90,10 +90,18 @@ object BackupKeyDerivation {
     private const val KDF_ITERATIONS_MIN = 600_000
     private const val KDF_ITERATIONS_MAX = 2_000_000
 
+    /** Desktop pairing sidecar (#387) uses 390k iterations. */
+    fun deriveFernetKeyPairingStore(passphrase: String, salt: ByteArray): ByteArray =
+        deriveFernetKeyInternal(passphrase, salt, 390_000)
+
     fun deriveFernetKey(passphrase: String, salt: ByteArray, iterations: Int): ByteArray {
         require(iterations in KDF_ITERATIONS_MIN..KDF_ITERATIONS_MAX) {
             "Encrypted backup uses unsupported KDF parameters."
         }
+        return deriveFernetKeyInternal(passphrase, salt, iterations)
+    }
+
+    private fun deriveFernetKeyInternal(passphrase: String, salt: ByteArray, iterations: Int): ByteArray {
         val key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
             .generateSecret(PBEKeySpec(passphrase.toCharArray(), salt, iterations, 32 * 8))
             .encoded
