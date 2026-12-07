@@ -176,6 +176,43 @@ def test_change_passphrase_failure_restores_old_passphrase(tk_root, request):
     assert not _had_showinfo_title(request, "Updated")
 
 
+def test_change_passphrase_exception_after_rewrap_rolls_back_fitness(tk_root, request):
+    old_pass = "old-pass"
+    tracker = _load_tracker_encrypted(tk_root, old_pass)
+    tracker.vault_passphrase = old_pass
+    orig_save = personal_dev_tracker.PersonalDevelopmentTracker.save_data
+    calls = {"n": 0}
+
+    def save_raises_on_flush(self, *args, **kwargs):
+        if kwargs.get("flush"):
+            calls["n"] += 1
+            raise RuntimeError("save exploded")
+        return orig_save(self, *args, **kwargs)
+
+    with patch(
+        "integral_dialogs.simpledialog.askstring",
+        side_effect=[old_pass, "new-pass", "new-pass"],
+    ):
+        with patch(
+            "personal_dev_tracker.PersonalDevelopmentTracker.save_data",
+            save_raises_on_flush,
+        ):
+            with patch(
+                "progression.fitness_store_io.rewrap_fitness_envelope_passphrase",
+            ) as rewrap:
+                show_security_dialog(tracker)
+                _click_button(tk_root, "Change passphrase")
+                assert calls["n"] >= 1
+                assert rewrap.call_count == 2
+                rollback = rewrap.call_args_list[1].kwargs
+                assert rollback["old_passphrase"] == "new-pass"
+                assert rollback["new_passphrase"] == old_pass
+
+    assert tracker.vault_passphrase == old_pass
+    assert _had_showerror(request)
+    assert not _had_showinfo_title(request, "Updated")
+
+
 def test_enable_success_persists_before_confirmation(tk_root, request):
     data_path = _seed_data_file(_minimal_v2_payload())
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
