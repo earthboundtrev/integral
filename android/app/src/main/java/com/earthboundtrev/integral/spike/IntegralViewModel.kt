@@ -27,7 +27,15 @@ import kotlinx.coroutines.withContext
 
 class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
+        private val vaultIoMutex = Mutex()
         private val exitFlushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        @Volatile
+        private var vaultSessionEpoch: Int = 0
+
+        private fun beginVaultSession() {
+            vaultSessionEpoch++
+        }
     }
 
     private val vault = PhoneVaultStore(app)
@@ -53,6 +61,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private val saveMutex = Mutex()
     private var safPickerInFlight = 0
     private var pendingImportPassphrase: String? = null
+    private var importExitSnapshot: Pair<PhoneLocalState, String>? = null
     var isInteractive: () -> Boolean = { true }
 
     fun beginSafPicker() {
@@ -97,11 +106,11 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val err = try {
                 val snapshot = withContext(Dispatchers.Default) {
-                    saveMutex.withLock {
-                        val state = PhoneLocalState.emptyNew()
+                    val state = PhoneLocalState.emptyNew()
+                    vaultIoMutex.withLock {
                         vault.saveState(state, passphrase)
-                        state.frozenSnapshot()
                     }
+                    state.frozenSnapshot()
                 }
                 if (!isInteractive()) {
                     _uiState.value = UiState.NeedPassphrase(null)
@@ -128,7 +137,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             val unlockStart = System.nanoTime()
             val outcome = try {
                 withContext(Dispatchers.Default) {
-                    val state = saveMutex.withLock {
+                    val state = vaultIoMutex.withLock {
                         vault.loadState(passphrase)
                     }
                     UnlockOutcome.Ok(state)
@@ -156,6 +165,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun openUnlocked(state: PhoneLocalState, passphrase: String) {
+        beginVaultSession()
         lockJob?.cancel()
         lockGeneration++
         sessionGeneration++
@@ -220,7 +230,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun exportSyncTo(uri: Uri) {
-        if (isImportInProgress()) return
+        if (isImportInProgress() || isLockingInProgress()) return
         val state = localState?.frozenSnapshot() ?: return
         val pass = activePassphrase
         if (pass.isBlank()) return
@@ -245,8 +255,14 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             publishSyncMessage("Import already in progress. Wait for it to finish.")
             return
         }
+        if (isLockingInProgress()) return
         viewModelScope.launch {
             setImportInProgress(true)
+            val snap = localState?.frozenSnapshot()
+            val snapPass = activePassphrase
+            if (snap != null && snapPass.isNotBlank()) {
+                importExitSnapshot = snap to snapPass
+            }
             val msg = try {
                 prepareImportBarrier()
                 val unlocked = withContext(Dispatchers.IO) {
@@ -266,6 +282,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) {
                 getApplication<Application>().getString(R.string.invalid_sync_file)
             } finally {
+                importExitSnapshot = null
                 setImportInProgress(false)
             }
             if (!isInteractive()) {
@@ -294,7 +311,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         val summary = PhoneBundleMerge.applyIncoming(working, bundle)
         var persisted = false
         withContext(Dispatchers.Default) {
-            saveMutex.withLock {
+            vaultIoMutex.withLock {
                 if (importGen != sessionGeneration || activePassphrase != pass) {
                     return@withContext
                 }
@@ -352,17 +369,32 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         "Device pairing (#387) is not on this build. Use Export / Import sync files for now."
 
     fun flushPendingVaultForExit() {
-        if (isImportInProgress()) return
-        saveJob?.cancel()
-        saveJob = null
-        lockJob?.cancel()
-        val snapshot = localState?.frozenSnapshot() ?: return
-        val pass = activePassphrase
-        if (pass.isBlank()) return
+        val snapshot: PhoneLocalState
+        val pass: String
+        if (isImportInProgress()) {
+            val cached = importExitSnapshot
+            if (cached == null) {
+                return
+            }
+            snapshot = cached.first
+            pass = cached.second
+        } else {
+            saveJob?.cancel()
+            saveJob = null
+            lockJob?.cancel()
+            val live = localState?.frozenSnapshot() ?: return
+            val livePass = activePassphrase
+            if (livePass.isBlank()) return
+            snapshot = live
+            pass = livePass
+        }
+        val epoch = vaultSessionEpoch
         val store = vault
-        val mutex = saveMutex
         exitFlushScope.launch(NonCancellable) {
-            mutex.withLock {
+            vaultIoMutex.withLock {
+                if (epoch != vaultSessionEpoch) {
+                    return@launch
+                }
                 try {
                     store.saveState(snapshot, pass)
                 } catch (_: Exception) {
@@ -406,7 +438,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         lockJob = viewModelScope.launch {
             if (snapshot != null && pass.isNotBlank()) {
                 withContext(Dispatchers.IO) {
-                    saveMutex.withLock {
+                    vaultIoMutex.withLock {
                         try {
                             withContext(NonCancellable) {
                                 vault.saveState(snapshot, pass)
@@ -441,7 +473,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         if (pass.isBlank()) return
         saveJob?.cancel()
         saveJob = viewModelScope.launch(Dispatchers.IO) {
-            saveMutex.withLock {
+            vaultIoMutex.withLock {
                 if (gen != sessionGeneration || activePassphrase != pass || activePassphrase.isBlank()) {
                     return@withLock
                 }
