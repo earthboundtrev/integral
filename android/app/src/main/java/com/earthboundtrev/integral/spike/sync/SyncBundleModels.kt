@@ -1,0 +1,170 @@
+package com.earthboundtrev.integral.spike.sync
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class SyncBundle(
+    val bundleFormatVersion: Int,
+    val bundleKind: String,
+    val exporterDeviceId: String,
+    val exportedAt: String,
+    val dayEntries: List<DayEntry>,
+    val todos: List<TodoItem>,
+    val workoutSessions: List<WorkoutSession>,
+    val workoutSets: List<WorkoutSetGroup>,
+    val exercises: List<Exercise>,
+)
+
+data class DayEntry(
+    val date: String,
+    val category: String,
+    val rating: Int,
+    val notes: String,
+)
+
+data class TodoItem(
+    val id: String,
+    val title: String,
+    val completed: Boolean,
+)
+
+data class WorkoutSession(
+    val id: String,
+    val startedAt: String,
+    val label: String,
+)
+
+data class WorkoutSetGroup(
+    val sessionId: String,
+    val exerciseId: String,
+    val setCount: Int,
+)
+
+data class Exercise(
+    val id: String,
+    val name: String,
+)
+
+object SyncBundleParser {
+    private const val BUNDLE_KIND = "integral_sync_v1"
+
+    class InvalidBundleException(message: String) : Exception(message)
+
+    fun parseSyncInnerZip(zipBytes: ByteArray): SyncBundle {
+        val entryBytes = SyncZipReader.readSingleMember(zipBytes, "sync_bundle.json")
+        val root = try {
+            JSONObject(String(entryBytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            throw InvalidBundleException("This file isn't a valid Integral sync file.")
+        }
+        return parseBundleJson(root)
+    }
+
+    fun parseBundleJson(root: JSONObject): SyncBundle {
+        validateBundle(root)
+        return SyncBundle(
+            bundleFormatVersion = root.getInt("bundle_format_version"),
+            bundleKind = root.getString("bundle_kind"),
+            exporterDeviceId = root.getString("exporter_device_id"),
+            exportedAt = root.getString("exported_at"),
+            dayEntries = parseDayEntries(root.optJSONArray("day_entries")),
+            todos = parseTodos(root.optJSONArray("todos")),
+            workoutSessions = parseSessions(root.optJSONArray("workout_sessions")),
+            workoutSets = parseSetGroups(root.optJSONArray("workout_sets")),
+            exercises = parseExercises(root.optJSONArray("exercises")),
+        )
+    }
+
+    private fun validateBundle(root: JSONObject) {
+        if (root.optInt("bundle_format_version") != 1) {
+            throw InvalidBundleException("Unsupported sync bundle version.")
+        }
+        if (root.optString("bundle_kind") != BUNDLE_KIND) {
+            throw InvalidBundleException("This file isn't a valid Integral sync file.")
+        }
+        if (!root.has("exporter_device_id") || root.optString("exporter_device_id").isBlank()) {
+            throw InvalidBundleException("This file isn't a valid Integral sync file.")
+        }
+    }
+
+    private fun parseDayEntries(arr: JSONArray?): List<DayEntry> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    DayEntry(
+                        date = o.getString("date"),
+                        category = o.getString("category"),
+                        rating = o.optInt("rating", 0),
+                        notes = o.optString("notes", ""),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseTodos(arr: JSONArray?): List<TodoItem> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    TodoItem(
+                        id = o.optString("id", "todo-$i"),
+                        title = o.optString("text", o.optString("title", "")),
+                        completed = o.optBoolean("done", o.optBoolean("completed", false)),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseSessions(arr: JSONArray?): List<WorkoutSession> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    WorkoutSession(
+                        id = o.optString("id", "session-$i"),
+                        startedAt = o.optString("started_at", o.optString("date", "")),
+                        label = o.optString("program_id", o.optString("label", "Workout")),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseSetGroups(arr: JSONArray?): List<WorkoutSetGroup> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val sets = o.optJSONArray("sets")
+                add(
+                    WorkoutSetGroup(
+                        sessionId = o.optString("session_id", ""),
+                        exerciseId = o.optString("exercise_id", ""),
+                        setCount = sets?.length() ?: o.optInt("set_count", 0),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseExercises(arr: JSONArray?): List<Exercise> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    Exercise(
+                        id = o.optString("id", "ex-$i"),
+                        name = o.optString("name", ""),
+                    ),
+                )
+            }
+        }
+    }
+}

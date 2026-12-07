@@ -1,0 +1,89 @@
+package com.earthboundtrev.integral.spike
+
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import com.earthboundtrev.integral.spike.ui.NeedFileScreen
+import com.earthboundtrev.integral.spike.ui.UnlockScreen
+import com.earthboundtrev.integral.spike.ui.UnlockedScreen
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: SpikeViewModel by viewModels()
+
+    private val openSyncFile = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+            viewModel.onSyncFilePicked(uri)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        val sinceProcessStart =
+            android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()
+        viewModel.recordColdStart(sinceProcessStart)
+
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    val state by viewModel.uiState.collectAsState()
+                    Box(Modifier.fillMaxSize()) {
+                        when (val s = state) {
+                            SpikeViewModel.UiState.NeedFile,
+                            SpikeViewModel.UiState.LoadingFile,
+                            -> NeedFileScreen { openSyncFile.launch(arrayOf("*/*")) }
+
+                            is SpikeViewModel.UiState.NeedPassphrase -> UnlockScreen(
+                                fileLabel = s.fileLabel,
+                                error = s.error,
+                                unlocking = false,
+                                onUnlock = viewModel::unlock,
+                                onPickFile = if (s.pickedNewFile) null else {
+                                    { openSyncFile.launch(arrayOf("*/*")) }
+                                },
+                            )
+
+                            SpikeViewModel.UiState.Unlocking -> UnlockScreen(
+                                fileLabel = "…",
+                                error = null,
+                                unlocking = true,
+                                onUnlock = {},
+                                onPickFile = null,
+                            )
+
+                            is SpikeViewModel.UiState.Unlocked -> UnlockedScreen(
+                                bundle = s.bundle,
+                                onLock = viewModel::lock,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !isFinishing) {
+            viewModel.lock()
+        }
+    }
+
+}
