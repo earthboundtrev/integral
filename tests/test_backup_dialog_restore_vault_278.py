@@ -81,6 +81,29 @@ def _day_notes(payload: dict, day: str = "2099-01-01") -> str:
     return payload["entries"][day]["Emotional Wellbeing"]["notes"]
 
 
+def _find_button_when_ready(
+    root: tk.Misc,
+    dialog: tk.Misc,
+    substring: str,
+    *,
+    exclude: str | None = None,
+    timeout_s: float = 5.0,
+):
+    found: list[tk.Misc] = []
+
+    def ready() -> bool:
+        try:
+            found.clear()
+            found.append(_find_button(dialog, substring, exclude=exclude))
+            return True
+        except AssertionError:
+            pump_tk(root, 2)
+            return False
+
+    pump_tk_until(root, ready, timeout_s=timeout_s)
+    return found[0]
+
+
 def _payload_with_marker(marker: str, *, day: str = "2099-01-01") -> dict:
     payload = _minimal_v2_payload()
     payload["entries"][day] = {
@@ -305,9 +328,9 @@ def test_plaintext_vault_unlock_matching_confirm_restores_and_encrypts(
 
     tracker.vault_passphrase = passphrase
     with patch("backup_dialog_ui.filedialog.askopenfilename", return_value=plain_zip):
-        _find_button(dialog, "Restore from").invoke()
+        _find_button_when_ready(tk_root, dialog, "Restore from").invoke()
         pump_tk(tk_root, 15)
-    _find_button(dialog, "Restore", exclude="from").invoke()
+    _find_button_when_ready(tk_root, dialog, "Restore", exclude="from").invoke()
     pump_tk(tk_root, 30)
 
     pump_tk_until(tk_root, lambda: is_encrypted_file(data_path), timeout_s=5.0)

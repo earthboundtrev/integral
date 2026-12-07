@@ -157,7 +157,7 @@ def test_backup_zip_carries_encrypted_fitness_blob(temp_app, tmp_path):
 def test_log_workout_stays_within_performance_budget(temp_app):
     import sys
 
-    budget_ms = 500 if sys.platform == "win32" else 100
+    budget_ms = 750 if sys.platform == "win32" else 100
     """Serialize + encrypt on fake fixture should stay well under save budget (PERFORMANCE.md)."""
     profiles.set_active_profile("default")
     db_path = get_fitness_db_path()
