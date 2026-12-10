@@ -41,9 +41,10 @@ class IntgrbakContainerTest {
         val result = SyncFileReader.unlockContainer(packed, "wrong-passphrase")
         assertTrue(result is SyncFileReader.UnlockResult.Error)
         assertEquals(
-            IntgrbakContainer.WRONG_PASSPHRASE_MESSAGE,
+            SyncFileReader.WRONG_SYNC_PASSPHRASE_MESSAGE,
             (result as SyncFileReader.UnlockResult.Error).message,
         )
+        assertTrue(IntgrbakContainer.WRONG_PASSPHRASE_MESSAGE.contains("backup"))
     }
 
     private fun readResource(name: String): String {
