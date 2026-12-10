@@ -1,6 +1,6 @@
 # Integral Android companion (#396, #416, #395)
 
-Local-first **Integral** phone app: Capture, Workout, Today's log, and Sync. Encrypted on-device vault; export/import `.integral-sync.enc` files compatible with desktop (#386); optional Wi-Fi sync with QR/long-string pairing (#387 / #416).
+Local-first **Integral** phone app: Capture, Workout, Today's log, and Sync. Encrypted on-device vault; export/import `.integral-sync.enc` files compatible with desktop (#386); optional Wi-Fi sync after one-time pairing by pasting the long pairing string from the desktop Sync pane (desktop QR display not built yet; #387 / #416).
 
 ## Requirements
 
