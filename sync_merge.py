@@ -435,6 +435,41 @@ def _peer_bundle_import_is_stale(
     return False, None
 
 
+def _peer_bundle_is_at_export_high_water(
+    incoming_bundle: dict[str, Any],
+    existing_sync_state: dict[str, Any] | None,
+    peer_id: str,
+) -> bool:
+    """True when incoming matches the peer's current export seq or legacy epoch HWM."""
+    state = existing_sync_state or {}
+    incoming_seq = bundle_export_seq(incoming_bundle)
+    max_seq = sync_state.peer_max_applied_export_seq(state, peer_id)
+    if incoming_seq is not None and max_seq is not None:
+        return incoming_seq == max_seq
+    incoming_epoch = bundle_export_epoch_seconds(incoming_bundle)
+    max_epoch = _peer_legacy_export_epoch_high_water(state, peer_id)
+    if incoming_epoch is not None and max_epoch is not None:
+        return incoming_epoch == max_epoch
+    return False
+
+
+def _peer_bundle_is_strictly_older_than_export_high_water(
+    incoming_bundle: dict[str, Any],
+    existing_sync_state: dict[str, Any] | None,
+    peer_id: str,
+) -> bool:
+    state = existing_sync_state or {}
+    incoming_seq = bundle_export_seq(incoming_bundle)
+    max_seq = sync_state.peer_max_applied_export_seq(state, peer_id)
+    if incoming_seq is not None and max_seq is not None:
+        return incoming_seq < max_seq
+    incoming_epoch = bundle_export_epoch_seconds(incoming_bundle)
+    max_epoch = _peer_legacy_export_epoch_high_water(state, peer_id)
+    if incoming_epoch is not None and max_epoch is not None:
+        return incoming_epoch < max_epoch
+    return False
+
+
 def _peer_bundle_import_gate(
     incoming_bundle: dict[str, Any],
     *,
@@ -455,7 +490,12 @@ def _peer_bundle_import_gate(
         return False, None
     digest = bundle_digest(incoming_bundle)
     seen = sync_state.peer_applied_bundle_digests(existing_sync_state or {}, peer_id)
-    if digest in seen:
+    at_hwm = _peer_bundle_is_at_export_high_water(incoming_bundle, existing_sync_state, peer_id)
+    if at_hwm and digest in seen:
+        return False, None
+    if digest in seen and _peer_bundle_is_strictly_older_than_export_high_water(
+        incoming_bundle, existing_sync_state, peer_id
+    ):
         return False, MergeResult(
             result="refused",
             reason="older_bundle",
@@ -1475,6 +1515,9 @@ def merge_sync_bundle(
     prior = sync_state.normalize_sync_conflicts(existing_sync_conflicts)
     prior_ids = {str(it.get("conflict_id")) for it in prior.get("items", []) if isinstance(it, dict)}
     added = [c for c in new_conflicts if str(c.get("conflict_id")) not in prior_ids]
+    if stale_peer_bundle:
+        for conflict in added:
+            conflict["review_context"] = "stale_older_bundle"
     all_items = list(prior.get("items", [])) + added
     merged_conflicts = {"items": all_items}
 
@@ -1495,17 +1538,27 @@ def merge_sync_bundle(
         }
     )
     state_in = existing_sync_state or sync_state.empty_sync_state()
-    next_state = sync_state.with_peer_hashes(
-        state_in,
-        peer_id,
-        merged_hashes,
-        record_snapshots=merged_snapshots,
-        last_incoming_record_hashes=incoming_hashes,
-        last_sync_at=canonical_exported_at_iso(incoming_bundle),
-        applied_bundle_digest=bundle_digest(incoming_bundle),
-        applied_export_seq=bundle_export_seq(incoming_bundle),
-        applied_export_epoch=bundle_export_epoch_seconds(incoming_bundle),
-    )
+    if stale_peer_bundle:
+        prior_last_incoming = sync_state.peer_last_incoming_hashes(state_in, peer_id)
+        next_state = sync_state.with_peer_hashes(
+            state_in,
+            peer_id,
+            merged_hashes,
+            record_snapshots=merged_snapshots,
+            last_incoming_record_hashes=prior_last_incoming or None,
+        )
+    else:
+        next_state = sync_state.with_peer_hashes(
+            state_in,
+            peer_id,
+            merged_hashes,
+            record_snapshots=merged_snapshots,
+            last_incoming_record_hashes=incoming_hashes,
+            last_sync_at=canonical_exported_at_iso(incoming_bundle),
+            applied_bundle_digest=bundle_digest(incoming_bundle),
+            applied_export_seq=bundle_export_seq(incoming_bundle),
+            applied_export_epoch=bundle_export_epoch_seconds(incoming_bundle),
+        )
 
     noop = (
         merged_entries == local_entries

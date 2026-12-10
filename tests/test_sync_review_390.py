@@ -51,6 +51,25 @@ def test_needs_review_banner_copy_single():
     assert "conflict" not in text.lower()
 
 
+def test_stale_older_review_copy_and_headings():
+    item = _day_conflict(computer_notes="keep", phone_notes="older", computer_rating=5, phone_rating=6)
+    item["review_context"] = review_copy.REVIEW_CONTEXT_STALE_OLDER
+    assert "older than one you already applied" in review_copy.review_pane_subtitle(item)
+    assert review_copy.review_pane_title(item) == review_copy.REVIEW_PANE_TITLE_STALE_OLDER
+    banner = review_copy.needs_review_banner_text(1, items=[item])
+    assert "older than one already applied" in banner
+    assert "both devices" not in banner
+    heading = resolve.side_heading(
+        source=INCOMING_SOURCE_LABEL,
+        sync_state=None,
+        item=item,
+    )
+    assert review_copy.SIDE_OLDER_SYNC_FILE_PREFIX in heading
+    choice = resolve.rating_choice_for_item(item)
+    assert choice is not None
+    assert choice.default_label == "from sync file"
+
+
 def test_join_notes_keep_both_source_lines():
     joined = resolve.join_notes_keep_both(computer_notes="alpha", phone_notes="beta")
     assert review_copy.SOURCE_LINE_COMPUTER in joined
@@ -65,7 +84,7 @@ def test_rating_choice_defaults_to_phone_when_different():
     choice = resolve.rating_choice_for_item(item)
     assert choice is not None
     assert choice.default_rating == 8
-    assert "newer" in choice.default_label
+    assert choice.default_label == "newer"
 
 
 class _TrackerStub:

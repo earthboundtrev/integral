@@ -128,6 +128,28 @@ def _merge(local: dict, incoming: dict, *, sync_state_in: dict | None = None) ->
     )
 
 
+def test_f2_then_f1_stale_then_f2_reimport_noops_not_older_refused():
+    f2 = _bundle(exported_at="2026-06-10T12:00:02Z", notes="seq-two", export_seq=2)
+    first = _merge(_empty_local(), f2)
+    f1 = _bundle(exported_at="2026-06-10T12:00:00Z", notes="seq-one", export_seq=1)
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        f1,
+        sync_state_in=first.sync_state,
+    )
+    assert second.stale_peer_bundle is True
+    assert second.entries[DATE][CAT]["notes"] == "seq-two"
+    third = _merge(
+        {"entries": second.entries, "todos": second.todos},
+        f2,
+        sync_state_in=second.sync_state,
+    )
+    assert third.result == "merged"
+    assert third.reason != "older_bundle"
+    assert third.noop is True
+    assert third.entries[DATE][CAT]["notes"] == "seq-two"
+
+
 def test_newest_first_with_export_seq_keeps_newer_text():
     """F-1: newer export imported first; older seq must not overwrite silently."""
     newer = _bundle(exported_at="2026-06-10T12:00:02Z", notes="A newer", export_seq=2)
