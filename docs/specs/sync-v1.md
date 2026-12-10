@@ -254,3 +254,4 @@ Line-based three-way merge of `notes` against base:
 | 2026-12-10 | #428: same-device older-bundle guard; peer `applied_bundle_digests`; `last_sync_at` is max peer export time |
 | 2026-12-10 | #428 F-1: `export_seq` / `max_applied_export_seq`; stale out-of-order imports → keep-both review, not silent overwrite |
 | 2026-12-10 | #428: canonical `exported_at`; `max_applied_export_epoch` HWM; digest cap auxiliary only; stale blocks record-drop bypass |
+| 2026-12-10 | #428: incoming `export_seq` with peer missing max seq falls back to legacy epoch / `last_sync_at` HWM |

@@ -314,6 +314,27 @@ def test_apply_refusal_leaves_encrypted_journal_unchanged(tmp_path, monkeypatch)
     assert data["entries"][DATE][CAT]["notes"] == "A newer"
 
 
+def test_export_seq_stale_when_peer_lacks_max_seq_uses_legacy_hwm():
+    """Post-upgrade peer has last_sync_at/epoch but no max_applied_export_seq yet."""
+    newer_legacy = _bundle(exported_at="2026-06-10T12:00:02Z", notes="newer")
+    first = _merge(_empty_local(), newer_legacy)
+    assert sync_state.peer_max_applied_export_seq(first.sync_state, DEVICE_A) is None
+    assert sync_state.peer_last_sync_at(first.sync_state, DEVICE_A) is not None
+
+    older_with_seq = _bundle(
+        exported_at="2026-06-10T12:00:00Z",
+        notes="older",
+        export_seq=1,
+    )
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        older_with_seq,
+        sync_state_in=first.sync_state,
+    )
+    assert second.stale_peer_bundle is True
+    assert second.entries[DATE][CAT]["notes"] == "newer"
+
+
 def test_case_a_never_applied_older_seq_flags_stale_review():
     newer = _merge(_empty_local(), _bundle(exported_at="2026-06-10T12:00:02Z", notes="keep", export_seq=2))
     older = _merge(

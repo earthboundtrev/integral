@@ -285,6 +285,20 @@ def _normalized_hash_map(raw: dict[str, str] | None) -> dict[str, str]:
     return {str(k): str(v).lower() for k, v in (raw or {}).items()}
 
 
+def _peer_legacy_export_epoch_high_water(
+    existing_sync_state: dict[str, Any] | None,
+    peer_id: str,
+) -> int | None:
+    state = existing_sync_state or {}
+    max_epoch = sync_state.peer_max_applied_export_epoch(state, peer_id)
+    if max_epoch is not None:
+        return max_epoch
+    last_sync_at = sync_state.peer_last_sync_at(state, peer_id)
+    if not last_sync_at:
+        return None
+    return bundle_export_epoch_seconds({"exported_at": last_sync_at})
+
+
 def _peer_bundle_import_is_stale(
     incoming_bundle: dict[str, Any],
     *,
@@ -297,10 +311,22 @@ def _peer_bundle_import_is_stale(
     if incoming_seq is not None and max_seq is not None:
         return incoming_seq <= max_seq, None
     if incoming_seq is not None:
+        max_epoch = _peer_legacy_export_epoch_high_water(existing_sync_state, peer_id)
+        if max_epoch is None:
+            return False, None
+        incoming_epoch = bundle_export_epoch_seconds(incoming_bundle)
+        if incoming_epoch is None:
+            return False, MergeResult(
+                result="refused",
+                reason="older_bundle",
+                user_message=OLDER_PEER_BUNDLE_MSG,
+            )
+        if incoming_epoch < max_epoch:
+            return True, None
         return False, None
 
     incoming_epoch = bundle_export_epoch_seconds(incoming_bundle)
-    max_epoch = sync_state.peer_max_applied_export_epoch(existing_sync_state or {}, peer_id)
+    max_epoch = _peer_legacy_export_epoch_high_water(existing_sync_state, peer_id)
     if max_epoch is None:
         return False, None
     if incoming_epoch is None:
