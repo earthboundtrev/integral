@@ -24,6 +24,8 @@ SAFETY_BACKUP_MAX_KEPT = 5
 PRE_SYNC_BACKUP_MAX_KEPT = 5
 PRE_SYNC_INCOMING_BASENAME = "incoming-sync-bundle.json"
 PRE_SYNC_INCOMING_ENC_SUFFIX = ".incoming.enc"
+PRE_SYNC_APPLIED_MARKER = "sync-apply-succeeded.marker"
+PRE_SYNC_LAST_GOOD_RECORD = "last-good-pre-sync.txt"
 
 UNLOCK_VAULT_FIRST_MSG = "Unlock the vault first, then restore."
 SAFETY_COPY_FAILED_BANNER = (
@@ -114,9 +116,82 @@ def _pre_sync_backup_dirs() -> list[str]:
         return []
     out: list[str] = []
     for name in names:
-        if name.startswith(PRE_SYNC_BACKUP_DIR_PREFIX):
-            out.append(os.path.join(directory, name))
+        if not name.startswith(PRE_SYNC_BACKUP_DIR_PREFIX):
+            continue
+        full = os.path.join(directory, name)
+        if os.path.isdir(full):
+            out.append(full)
     return out
+
+
+def _is_pre_sync_folder_good(folder: str) -> bool:
+    return os.path.isfile(os.path.join(folder, PRE_SYNC_APPLIED_MARKER))
+
+
+def _pre_sync_last_good_record_path() -> str:
+    return os.path.join(safety_backups_dir(), PRE_SYNC_LAST_GOOD_RECORD)
+
+
+def _folder_from_last_good_record() -> str | None:
+    record_path = _pre_sync_last_good_record_path()
+    try:
+        with open(record_path, encoding="utf-8") as handle:
+            basename = handle.read().strip()
+    except OSError:
+        return None
+    if not basename:
+        return None
+    folder = os.path.join(safety_backups_dir(), basename)
+    if os.path.isdir(folder):
+        return folder
+    return None
+
+
+def _last_good_pre_sync_folder() -> str | None:
+    best_mtime = -1.0
+    best_path: str | None = None
+    for folder in _pre_sync_backup_dirs():
+        if not _is_pre_sync_folder_good(folder):
+            continue
+        try:
+            mtime = os.path.getmtime(folder)
+        except OSError:
+            continue
+        if mtime > best_mtime:
+            best_mtime = mtime
+            best_path = folder
+    if best_path:
+        return best_path
+    return _folder_from_last_good_record()
+
+
+def _write_pre_sync_last_good_record(folder: str) -> None:
+    basename = os.path.basename(folder)
+    record_path = _pre_sync_last_good_record_path()
+    partial = record_path + ".partial"
+    with open(partial, "w", encoding="utf-8") as handle:
+        handle.write(f"{basename}\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(partial, record_path)
+
+
+def mark_pre_sync_backup_good(folder: str) -> None:
+    """Mark a pre-sync folder as a completed sync apply (#430)."""
+    if not folder or not os.path.isdir(folder):
+        return
+    marker = os.path.join(folder, PRE_SYNC_APPLIED_MARKER)
+    try:
+        with open(marker, "w", encoding="utf-8") as handle:
+            handle.write("1\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError:
+        pass
+    try:
+        _write_pre_sync_last_good_record(folder)
+    except OSError:
+        pass
 
 
 def prune_pre_sync_backups(*, keep: int = PRE_SYNC_BACKUP_MAX_KEPT) -> None:
@@ -126,12 +201,26 @@ def prune_pre_sync_backups(*, keep: int = PRE_SYNC_BACKUP_MAX_KEPT) -> None:
             paths.append((os.path.getmtime(folder), folder))
         except OSError:
             continue
+    if not paths:
+        return
     paths.sort(key=lambda item: item[0], reverse=True)
-    for _mtime, folder in paths[keep:]:
-        try:
-            shutil.rmtree(folder)
-        except OSError:
-            pass
+    newest = paths[0][1]
+    last_good = _last_good_pre_sync_folder()
+    keep_set = {newest}
+    if last_good:
+        keep_set.add(last_good)
+    for _mtime, folder in paths:
+        if folder in keep_set:
+            continue
+        keep_set.add(folder)
+        if len(keep_set) >= keep:
+            break
+    for _mtime, folder in paths:
+        if folder not in keep_set:
+            try:
+                shutil.rmtree(folder)
+            except OSError:
+                pass
 
 
 def _reserve_pre_sync_folder(moment: datetime | None = None) -> str:

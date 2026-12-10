@@ -189,8 +189,9 @@ def atomic_apply_sync_merge(
     incoming_bytes = incoming_sync_bytes if incoming_sync_bytes is not None else _bundle_on_disk_bytes(
         incoming_bundle
     )
+    pre_sync_folder = ""
     try:
-        safety_backup.write_pre_sync_safety_backup(
+        pre_sync_folder = safety_backup.write_pre_sync_safety_backup(
             tracker=tracker,
             vault_on=encrypted,
             passphrase=passphrase if encrypted else None,
@@ -339,6 +340,7 @@ def atomic_apply_sync_merge(
             ledger.commit()
         except Exception:
             if ledger.is_finished():
+                safety_backup.mark_pre_sync_backup_good(pre_sync_folder)
                 _apply_outcome_to_tracker(tracker, outcome)
                 _refresh_tracker_after_workout_apply(tracker, outcome)
                 return outcome
@@ -348,6 +350,7 @@ def atomic_apply_sync_merge(
                 reason="install_failed",
                 user_message="Sync could not finish. Your data was not changed.",
             )
+        safety_backup.mark_pre_sync_backup_good(pre_sync_folder)
         _apply_outcome_to_tracker(tracker, outcome)
         _refresh_tracker_after_workout_apply(tracker, outcome)
         return outcome
