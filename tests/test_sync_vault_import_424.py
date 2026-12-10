@@ -28,6 +28,7 @@ from progression.fitness_store_io import (
     is_encrypted_fitness_envelope,
     is_plain_sqlite_file,
 )
+from progression.engine import record_performance
 from progression.seed_loader import seed_all_fitness
 from sync_workout_store import read_workout_sync_view
 from tests.test_first_sync_393 import (
@@ -187,6 +188,12 @@ def test_vault_on_end_to_end_sync_import_stays_encrypted(tmp_path, monkeypatch):
     """Smoke: encrypted sync file import keeps on-disk workout store encrypted."""
     tracker_a, _journal_a, _db_a, repo_a = _fresh_device_tree(
         monkeypatch, tmp_path, "device-a-424", entries={}, todos={"items": []}
+    )
+    record_performance(
+        repo_a,
+        "cc1_push_01",
+        {"sets": 1, "reps": 7},
+        session_id="sync-e2e-424-session",
     )
     sync_path = str(tmp_path / "handoff-424.enc")
     sync_file_io.export_sync_file(sync_path, tracker_a, passphrase=_PASS, repo=repo_a)
