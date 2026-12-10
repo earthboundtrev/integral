@@ -65,6 +65,37 @@ def _bundle(
     return bundle
 
 
+def _bundle_unvalidated(
+    *,
+    exported_at: str = "2026-06-10T12:00:00Z",
+    notes: str = "x",
+    export_seq: object | None = None,
+) -> dict:
+    bundle = {
+        "bundle_format_version": 1,
+        "bundle_kind": "integral_sync_v1",
+        "exporter_device_id": DEVICE_A,
+        "exported_at": exported_at,
+        "day_entries": [
+            {
+                "date": DATE,
+                "category": CAT,
+                "rating": 7,
+                "checklist": {},
+                "metrics": {},
+                "notes": notes,
+            }
+        ],
+        "todos": [],
+        "workout_sessions": [],
+        "workout_sets": [],
+        "exercises": [],
+    }
+    if export_seq is not None:
+        bundle["export_seq"] = export_seq
+    return bundle
+
+
 def _empty_local() -> dict:
     return {
         "entries": {},
@@ -197,7 +228,9 @@ def test_same_second_identical_noop_different_merges():
     )
     assert merged.result == "merged"
     assert merged.noop is False
-    assert merged.entries[DATE][CAT]["notes"] == "alpha beta"
+    assert merged.stale_peer_bundle is True
+    assert merged.entries[DATE][CAT]["notes"] == "alpha"
+    assert merged.sync_conflicts_new >= 1
 
 
 def test_same_hash_reexport_later_then_middle_replay_refused():
@@ -246,7 +279,7 @@ def test_prefix_replay_of_longer_older_export_refused():
     assert third.reason == "older_bundle"
 
 
-def test_same_utc_second_merges_different_content():
+def test_same_utc_second_routes_different_content_to_stale_review():
     ts = "2026-06-10T12:00:00Z"
     first = _merge(_empty_local(), _bundle(exported_at=ts, notes="one"))
     second = _merge(
@@ -255,7 +288,9 @@ def test_same_utc_second_merges_different_content():
         sync_state_in=first.sync_state,
     )
     assert second.result == "merged"
-    assert second.entries[DATE][CAT]["notes"] == "one two"
+    assert second.stale_peer_bundle is True
+    assert second.entries[DATE][CAT]["notes"] == "one"
+    assert second.sync_conflicts_new >= 1
 
 
 def test_backward_clock_newer_bundle_still_merges():
@@ -312,6 +347,65 @@ def test_apply_refusal_leaves_encrypted_journal_unchanged(tmp_path, monkeypatch)
     assert after == before
     data = vault.load_data_file(journal_path, _PASS)
     assert data["entries"][DATE][CAT]["notes"] == "A newer"
+
+
+def test_malformed_export_seq_bool_refused():
+    with pytest.raises(sync_merge.SyncMergeRefused) as exc:
+        sync_merge.validate_incoming_bundle(_bundle_unvalidated(export_seq=True))
+    assert exc.value.reason == "malformed_bundle"
+
+
+def test_malformed_export_seq_float_inf_refused():
+    with pytest.raises(sync_merge.SyncMergeRefused) as exc:
+        sync_merge.validate_incoming_bundle(_bundle_unvalidated(export_seq=float("inf")))
+    assert exc.value.reason == "malformed_bundle"
+
+
+def test_malformed_export_seq_out_of_range_refused():
+    with pytest.raises(sync_merge.SyncMergeRefused) as exc:
+        sync_merge.validate_incoming_bundle(
+            _bundle_unvalidated(export_seq=sync_merge.MAX_EXPORT_SEQ)
+        )
+    assert exc.value.reason == "malformed_bundle"
+
+
+def test_malformed_exported_at_timestamp_overflow_refused(monkeypatch):
+    def _overflow(_dt):
+        raise OverflowError
+
+    monkeypatch.setattr(sync_merge, "_sync_instant_seconds", _overflow)
+    with pytest.raises(sync_merge.SyncMergeRefused) as exc:
+        sync_merge.validate_incoming_bundle(_bundle_unvalidated(exported_at="2026-06-10T12:00:00Z"))
+    assert exc.value.reason == "malformed_bundle"
+
+
+def test_damaged_peer_missing_hwm_routes_to_review_not_overwrite():
+    local = _local_from_notes("local wins")
+    damaged = sync_state.with_peer_hashes(
+        sync_state.empty_sync_state(),
+        DEVICE_A,
+        sync_state.build_day_entry_hash_map(local["entries"]),
+        record_snapshots=sync_state.build_record_snapshots_from_journal(local),
+    )
+    assert sync_state.peer_max_applied_export_seq(damaged, DEVICE_A) is None
+    assert sync_state.peer_last_sync_at(damaged, DEVICE_A) is None
+    older = _bundle(exported_at="2026-06-10T12:00:00Z", notes="peer older", export_seq=1)
+    out = _merge(local, older, sync_state_in=damaged)
+    assert out.stale_peer_bundle is True
+    assert out.entries[DATE][CAT]["notes"] == "local wins"
+    assert out.sync_conflicts_new >= 1
+
+
+def test_legacy_equal_export_epoch_treated_as_stale_review():
+    first = _merge(_empty_local(), _bundle(exported_at="2026-06-10T12:00:00Z", notes="first"))
+    same_time = _bundle(exported_at="2026-06-10T12:00:00Z", notes="same second different")
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        same_time,
+        sync_state_in=first.sync_state,
+    )
+    assert second.stale_peer_bundle is True
+    assert second.entries[DATE][CAT]["notes"] == "first"
 
 
 def test_export_seq_stale_when_peer_lacks_max_seq_uses_legacy_hwm():

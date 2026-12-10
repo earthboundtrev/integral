@@ -175,7 +175,7 @@ Registered top-level keys (implemented in #383):
 6. **Both-sided edit:** see notes rule and field rules below.
 7. **Deletes:** **absence-from-base** only — record present in base, missing from one side’s current view. Apply delete to todos/workouts **only if** the other side still matches base. **Never auto-delete a day entry** in v1 (missing day entry on one side is **not** a delete on the other).
 8. **No tombstones** in journal or bundle.
-9. **Replay:** applying the same bundle twice → no-op (idempotent). Each export includes monotonic **`export_seq`**; importers store **`max_applied_export_seq`** and **`max_applied_export_epoch`** (canonical UTC second of `exported_at`) per peer as the **high-water mark**. Stale when `export_seq` ≤ max seq **or** (legacy, no `export_seq`) when canonical export epoch ≤ max epoch — never silently overwrite newer data: **keep-both** review for differing records, local kept in the main slot; absence-from-base deletes are blocked on stale imports. If stale **and** canonical bundle digest is in `applied_bundle_digests` (64-entry cache, not authoritative), refuse `older_bundle`. `exported_at` is normalized to UTC `Z` for compare/digest. `export_seq` **greater** than max merges normally. Record-drop confirmation does not bypass stale/older guards. `last_sync_at` stores canonical max export time seen.
+9. **Replay:** applying the same bundle twice → no-op (idempotent). Each export includes monotonic **`export_seq`**; importers store **`max_applied_export_seq`** and **`max_applied_export_epoch`** (canonical UTC second of `exported_at`) per peer as the **high-water mark**. Stale when `export_seq` ≤ max seq **or** (legacy, no `export_seq`) when canonical export epoch ≤ max epoch (ties included). If the peer has prior sync artifacts but **no usable** high-water mark (damaged state), treat imports as stale review rather than allowing silent overwrite. Never silently overwrite newer data: **keep-both** review for differing records, local kept in the main slot; absence-from-base deletes are blocked on stale imports. If stale **and** canonical bundle digest is in `applied_bundle_digests` (64-entry cache, not authoritative), refuse `older_bundle`. `exported_at` is normalized to UTC `Z` for compare/digest. `export_seq` **greater** than max merges normally. Record-drop confirmation does not bypass stale/older guards. `last_sync_at` stores canonical max export time seen.
 10. **Symmetry:** `merge(A,B)` and `merge(B,A)` yield the same record set and conflict ids (given symmetric base handling).
 11. **Clock skew:** `created_at` and merge winners never use wall clock. `last_sync_at` is also for sync UI display, **except** the same-device bundle-level `older_bundle` guard in rule 9 (scoped to `exporter_device_id`, not cross-peer winner picking). A backward exporter clock must not refuse a genuinely newer bundle from that device.
 12. **Unknown fields** in bundle records: phone **ignores** on read and **preserves** on next export (forward-compatible).
@@ -212,6 +212,7 @@ Line-based three-way merge of `notes` against base:
 ```
 
 - Strict JSON; max bundle size **16 MiB** uncompressed (implementations refuse larger).
+- Optional **`export_seq`**: plain integer, `1 ≤ export_seq < 2**53` (reject bool, float, and out-of-range). **`exported_at`** must canonicalize to a finite UTC instant; overflow or unparseable time → refuse malformed bundle.
 - No file paths in bundle.
 - Same `bundle_kind` inside zip after decrypt; container spec in `sync-container-v1.md`.
 
@@ -255,3 +256,4 @@ Line-based three-way merge of `notes` against base:
 | 2026-12-10 | #428 F-1: `export_seq` / `max_applied_export_seq`; stale out-of-order imports → keep-both review, not silent overwrite |
 | 2026-12-10 | #428: canonical `exported_at`; `max_applied_export_epoch` HWM; digest cap auxiliary only; stale blocks record-drop bypass |
 | 2026-12-10 | #428: incoming `export_seq` with peer missing max seq falls back to legacy epoch / `last_sync_at` HWM |
+| 2026-12-10 | #428: `export_seq` must be int in `[1, 2**53)`; malformed counters/timestamps refused; damaged peer HWM → keep-both |

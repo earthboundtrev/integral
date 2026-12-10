@@ -39,6 +39,9 @@ BUNDLE_REQUIRED_KEYS = frozenset(
         "exercises",
     }
 )
+MAX_EXPORT_SEQ = 1 << 53
+_INVALID_EXPORT_COUNTER_MSG = "Sync bundle export counter is invalid."
+_INVALID_EXPORT_TIME_MSG = "Sync bundle export time is invalid."
 
 
 class SyncMergeRefused(Exception):
@@ -150,14 +153,9 @@ def validate_incoming_bundle(bundle: Any) -> None:
         raise SyncMergeRefused("unknown_bundle_format_version", "Sync bundle version is not supported.")
     if _bundle_byte_size(bundle) > MAX_BUNDLE_BYTES:
         raise SyncMergeRefused("bundle_too_large", "Sync bundle is too large.")
-    raw_seq = bundle.get("export_seq")
-    if raw_seq is not None:
-        try:
-            seq = int(raw_seq)
-        except (TypeError, ValueError):
-            raise SyncMergeRefused("malformed_bundle", "Sync bundle export counter is invalid.")
-        if seq < 1:
-            raise SyncMergeRefused("malformed_bundle", "Sync bundle export counter is invalid.")
+    _validate_exported_at_field(bundle)
+    if bundle.get("export_seq") is not None:
+        parse_bundle_export_seq(bundle, malformed=True)
     _check_duplicate_ids(bundle)
 
 
@@ -233,6 +231,46 @@ def _sync_instant_seconds(value: datetime) -> int:
     return int(value.timestamp())
 
 
+def _malformed_export_counter() -> SyncMergeRefused:
+    return SyncMergeRefused("malformed_bundle", _INVALID_EXPORT_COUNTER_MSG)
+
+
+def _malformed_export_time() -> SyncMergeRefused:
+    return SyncMergeRefused("malformed_bundle", _INVALID_EXPORT_TIME_MSG)
+
+
+def parse_bundle_export_seq(bundle: dict[str, Any], *, malformed: bool = False) -> int | None:
+    """Return validated export_seq or None when absent; refuse malformed when flagged."""
+    raw = bundle.get("export_seq")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or isinstance(raw, float):
+        if malformed:
+            raise _malformed_export_counter()
+        return None
+    if not isinstance(raw, int):
+        if malformed:
+            raise _malformed_export_counter()
+        return None
+    if raw < 1 or raw >= MAX_EXPORT_SEQ:
+        if malformed:
+            raise _malformed_export_counter()
+        return None
+    return raw
+
+
+def _validate_exported_at_field(bundle: dict[str, Any]) -> None:
+    raw = bundle.get("exported_at")
+    if not isinstance(raw, str) or not str(raw).strip():
+        raise _malformed_export_time()
+    try:
+        epoch = bundle_export_epoch_seconds(bundle)
+    except OverflowError:
+        raise _malformed_export_time() from None
+    if epoch is None:
+        raise _malformed_export_time()
+
+
 def canonical_exported_at_iso(bundle: dict[str, Any]) -> str:
     raw = str(bundle.get("exported_at") or "").strip()
     if not raw:
@@ -267,22 +305,60 @@ def bundle_export_epoch_seconds(bundle: dict[str, Any]) -> int | None:
     dt = _parse_sync_timestamp(canonical_exported_at_iso(bundle))
     if dt is None:
         return None
-    return _sync_instant_seconds(dt)
+    try:
+        return _sync_instant_seconds(dt)
+    except OverflowError:
+        raise
 
 
 def bundle_export_seq(bundle: dict[str, Any]) -> int | None:
-    raw = bundle.get("export_seq")
-    if raw is None:
-        return None
-    try:
-        seq = int(raw)
-    except (TypeError, ValueError):
-        return None
-    return seq if seq >= 1 else None
+    return parse_bundle_export_seq(bundle, malformed=False)
 
 
 def _normalized_hash_map(raw: dict[str, str] | None) -> dict[str, str]:
     return {str(k): str(v).lower() for k, v in (raw or {}).items()}
+
+
+def _peer_sync_blob(
+    existing_sync_state: dict[str, Any] | None,
+    peer_id: str,
+) -> dict[str, Any] | None:
+    state = sync_state.normalize_sync_state(existing_sync_state or {})
+    peer = state.get("peers", {}).get(peer_id)
+    return peer if isinstance(peer, dict) else None
+
+
+def _peer_has_prior_sync_artifacts(existing_sync_state: dict[str, Any] | None, peer_id: str) -> bool:
+    peer = _peer_sync_blob(existing_sync_state, peer_id)
+    if not peer:
+        return False
+    if peer.get("record_hashes"):
+        return True
+    if peer.get("record_snapshots"):
+        return True
+    if peer.get("last_sync_at"):
+        return True
+    if peer.get("applied_bundle_digests"):
+        return True
+    if peer.get("max_applied_export_seq") is not None:
+        return True
+    if peer.get("max_applied_export_epoch") is not None:
+        return True
+    return False
+
+
+def _peer_usable_export_high_water(existing_sync_state: dict[str, Any] | None, peer_id: str) -> bool:
+    state = existing_sync_state or {}
+    if sync_state.peer_max_applied_export_seq(state, peer_id) is not None:
+        return True
+    return _peer_legacy_export_epoch_high_water(state, peer_id) is not None
+
+
+def _peer_import_fail_safe_stale(existing_sync_state: dict[str, Any] | None, peer_id: str) -> bool:
+    """Damaged peer: sync history present but no comparable high-water mark."""
+    return _peer_has_prior_sync_artifacts(existing_sync_state, peer_id) and not _peer_usable_export_high_water(
+        existing_sync_state, peer_id
+    )
 
 
 def _peer_legacy_export_epoch_high_water(
@@ -313,21 +389,32 @@ def _peer_bundle_import_is_stale(
     if incoming_seq is not None:
         max_epoch = _peer_legacy_export_epoch_high_water(existing_sync_state, peer_id)
         if max_epoch is None:
+            if _peer_import_fail_safe_stale(existing_sync_state, peer_id):
+                return True, None
             return False, None
-        incoming_epoch = bundle_export_epoch_seconds(incoming_bundle)
+        try:
+            incoming_epoch = bundle_export_epoch_seconds(incoming_bundle)
+        except OverflowError:
+            return False, MergeResult(
+                result="refused",
+                reason="malformed_bundle",
+                user_message=_INVALID_EXPORT_TIME_MSG,
+            )
         if incoming_epoch is None:
             return False, MergeResult(
                 result="refused",
                 reason="older_bundle",
                 user_message=OLDER_PEER_BUNDLE_MSG,
             )
-        if incoming_epoch < max_epoch:
+        if incoming_epoch <= max_epoch:
             return True, None
         return False, None
 
     incoming_epoch = bundle_export_epoch_seconds(incoming_bundle)
     max_epoch = _peer_legacy_export_epoch_high_water(existing_sync_state, peer_id)
     if max_epoch is None:
+        if _peer_import_fail_safe_stale(existing_sync_state, peer_id):
+            return True, None
         return False, None
     if incoming_epoch is None:
         return False, MergeResult(
@@ -335,7 +422,7 @@ def _peer_bundle_import_is_stale(
             reason="older_bundle",
             user_message=OLDER_PEER_BUNDLE_MSG,
         )
-    if incoming_epoch < max_epoch:
+    if incoming_epoch <= max_epoch:
         return True, None
     return False, None
 
