@@ -42,6 +42,7 @@ BUNDLE_REQUIRED_KEYS = frozenset(
 MAX_EXPORT_SEQ = 1 << 53
 _INVALID_EXPORT_COUNTER_MSG = "Sync bundle export counter is invalid."
 _INVALID_EXPORT_TIME_MSG = "Sync bundle export time is invalid."
+_INVALID_EXPORTER_DEVICE_MSG = "Sync bundle device identity is invalid."
 
 
 class SyncMergeRefused(Exception):
@@ -153,10 +154,17 @@ def validate_incoming_bundle(bundle: Any) -> None:
         raise SyncMergeRefused("unknown_bundle_format_version", "Sync bundle version is not supported.")
     if _bundle_byte_size(bundle) > MAX_BUNDLE_BYTES:
         raise SyncMergeRefused("bundle_too_large", "Sync bundle is too large.")
+    _validate_exporter_device_id_field(bundle)
     _validate_exported_at_field(bundle)
     if bundle.get("export_seq") is not None:
         parse_bundle_export_seq(bundle, malformed=True)
     _check_duplicate_ids(bundle)
+
+
+def _validate_exporter_device_id_field(bundle: dict[str, Any]) -> None:
+    raw = bundle.get("exporter_device_id")
+    if not isinstance(raw, str) or not raw.strip():
+        raise SyncMergeRefused("malformed_bundle", _INVALID_EXPORTER_DEVICE_MSG)
 
 
 def _check_duplicate_ids(bundle: dict[str, Any]) -> None:

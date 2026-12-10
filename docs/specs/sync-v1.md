@@ -212,6 +212,7 @@ Line-based three-way merge of `notes` against base:
 ```
 
 - Strict JSON; max bundle size **16 MiB** uncompressed (implementations refuse larger).
+- **`exporter_device_id`**: non-empty string after trim; blank/whitespace → refuse malformed bundle (must not skip same-device replay guards).
 - Optional **`export_seq`**: plain integer, `1 ≤ export_seq < 2**53` (reject bool, float, and out-of-range). **`exported_at`** must canonicalize to a finite UTC instant; overflow or unparseable time → refuse malformed bundle.
 - No file paths in bundle.
 - Same `bundle_kind` inside zip after decrypt; container spec in `sync-container-v1.md`.

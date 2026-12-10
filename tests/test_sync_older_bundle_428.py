@@ -70,11 +70,12 @@ def _bundle_unvalidated(
     exported_at: str = "2026-06-10T12:00:00Z",
     notes: str = "x",
     export_seq: object | None = None,
+    exporter_device_id: str = DEVICE_A,
 ) -> dict:
     bundle = {
         "bundle_format_version": 1,
         "bundle_kind": "integral_sync_v1",
-        "exporter_device_id": DEVICE_A,
+        "exporter_device_id": exporter_device_id,
         "exported_at": exported_at,
         "day_entries": [
             {
@@ -347,6 +348,30 @@ def test_apply_refusal_leaves_encrypted_journal_unchanged(tmp_path, monkeypatch)
     assert after == before
     data = vault.load_data_file(journal_path, _PASS)
     assert data["entries"][DATE][CAT]["notes"] == "A newer"
+
+
+def test_blank_exporter_device_id_refused_as_malformed():
+    with pytest.raises(sync_merge.SyncMergeRefused) as exc:
+        sync_merge.validate_incoming_bundle(_bundle_unvalidated(exporter_device_id="   "))
+    assert exc.value.reason == "malformed_bundle"
+
+
+def test_whitespace_exporter_device_id_merge_refused_not_older_bypass():
+    newer = _merge(_empty_local(), _bundle(exported_at="2026-06-10T12:00:02Z", notes="keep", export_seq=2))
+    older_bad_id = _bundle_unvalidated(
+        exported_at="2026-06-10T12:00:00Z",
+        notes="overwrite attempt",
+        export_seq=1,
+        exporter_device_id="\t",
+    )
+    out = _merge(
+        {"entries": newer.entries, "todos": newer.todos},
+        older_bad_id,
+        sync_state_in=newer.sync_state,
+    )
+    assert out.result == "refused"
+    assert out.reason == "malformed_bundle"
+    assert newer.entries[DATE][CAT]["notes"] == "keep"
 
 
 def test_malformed_export_seq_bool_refused():
