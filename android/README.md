@@ -31,7 +31,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 1. First launch: choose a **passphrase** (encrypts local data).
 2. After unlock, app opens on **Capture** (four bottom tabs).
-3. **Sync** → pair once with desktop (**Scan QR** or paste the long code from **More → Sync** on Windows), confirm the **match code**, then **Sync now (Wi-Fi)** using the port shown on the computer. **Export / Import** encrypted sync files still works without the network.
+3. **Sync** → pair once with desktop by pasting the **long pairing string** from **More → Sync** on Windows (the desktop QR box is placeholder text only; the phone **Scan QR** button has nothing to scan for now), confirm the **match code**, then for Wi-Fi sync press **Sync now** on the desktop, enter the **IP:port** it shows on the phone, and tap **Sync now (Wi-Fi)**. **Export / Import** encrypted sync files still works without the network.
 4. Kill and reopen → passphrase again; slow unlock shows **Unlocking your data…**
 
 ## Permissions
@@ -39,7 +39,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | Permission | Why |
 |------------|-----|
 | `INTERNET` | User-initiated pairing and Wi-Fi sync only (no background network) |
-| `CAMERA` | Scan desktop pairing QR (optional; paste works without camera) |
+| `CAMERA` | Reserved for future desktop QR pairing; today pairing uses paste only (Scan QR has no code to read until the desktop shows a real QR) |
 
 ## Tests
 
