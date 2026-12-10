@@ -130,7 +130,11 @@ Registered top-level keys (implemented in #383):
     "<peer_device_uuid>": {
       "record_hashes": { "<record_key>": "<content_hash>", … },
       "record_snapshots": { "<record_key>": { …canonical object… }, … },
-      "last_sync_at": "display-only ISO-8601"
+      "last_incoming_record_hashes": { "<record_key>": "<content_hash>", … },
+      "last_sync_at": "ISO-8601 max exported_at seen from this peer (UTC second precision; see merge rule 9)",
+      "max_applied_export_seq": 42,
+      "max_applied_export_epoch": 1730000000,
+      "applied_bundle_digests": ["<sha256 of canonical bundle JSON>", "… up to 64 recent"]
     }
   }
 }
@@ -171,9 +175,9 @@ Registered top-level keys (implemented in #383):
 6. **Both-sided edit:** see notes rule and field rules below.
 7. **Deletes:** **absence-from-base** only — record present in base, missing from one side’s current view. Apply delete to todos/workouts **only if** the other side still matches base. **Never auto-delete a day entry** in v1 (missing day entry on one side is **not** a delete on the other).
 8. **No tombstones** in journal or bundle.
-9. **Replay:** applying the same bundle twice → no-op (idempotent).
+9. **Replay:** applying the same bundle twice → no-op (idempotent). Each export includes monotonic **`export_seq`**; importers store **`max_applied_export_seq`** and **`max_applied_export_epoch`** (canonical UTC second of `exported_at`) per peer as the **high-water mark**. **Paired devices** are trusted for ordering: only a device that holds the profile passphrase can produce a valid encrypted sync file, so an unusually large **`export_seq` jump** is accepted (no max-delta cap); any later bundle with a **lower** seq from that peer goes to keep-both review, never a silent overwrite. A **per-device counter reset** policy is follow-up work, not v1. Stale when `export_seq` ≤ max seq **or** (legacy, no `export_seq`) when canonical export epoch ≤ max epoch (ties included). If the peer has prior sync artifacts but **no usable** high-water mark (damaged state), treat imports as stale review rather than allowing silent overwrite. Never silently overwrite newer data: **keep-both** review for differing records, local kept in the main slot; absence-from-base deletes are blocked on stale imports. **`older_bundle` refuse** applies only to bundles **strictly older** than the peer HWM whose digest was already applied. Re-importing the bundle at the current HWM (same max seq or max legacy epoch) no-ops or merges normally — never `older_bundle`. A stale/keep-both apply must **not** overwrite the peer’s `last_incoming_record_hashes` or raise the HWM from the stale bundle. If stale **and** strictly older **and** digest already in `applied_bundle_digests` (64-entry cache, not authoritative), refuse `older_bundle`. `exported_at` is normalized to UTC `Z` for compare/digest. `export_seq` **greater** than max merges normally. Record-drop confirmation does not bypass stale/older guards. `last_sync_at` stores canonical max export time seen (UI may display local time).
 10. **Symmetry:** `merge(A,B)` and `merge(B,A)` yield the same record set and conflict ids (given symmetric base handling).
-11. **Clock skew:** `created_at` / `last_sync_at` are display-only; never pick winners by wall clock.
+11. **Clock skew:** `created_at` and merge winners never use wall clock. `last_sync_at` is also for sync UI display, **except** the same-device bundle-level `older_bundle` guard in rule 9 (scoped to `exporter_device_id`, not cross-peer winner picking). A backward exporter clock must not refuse a genuinely newer bundle from that device.
 12. **Unknown fields** in bundle records: phone **ignores** on read and **preserves** on next export (forward-compatible).
 13. **`user_exercise_progress`:** not synced; recompute after merge on each device.
 
@@ -198,6 +202,7 @@ Line-based three-way merge of `notes` against base:
   "bundle_kind": "integral_sync_v1",
   "exporter_device_id": "uuid",
   "exported_at": "2026-06-01T12:00:00Z",
+  "export_seq": 42,
   "day_entries": [ { "date": "…", "category": "…", "rating": 1, … } ],
   "todos": [ { "id": "…", … } ],
   "workout_sessions": [ … ],
@@ -207,6 +212,8 @@ Line-based three-way merge of `notes` against base:
 ```
 
 - Strict JSON; max bundle size **16 MiB** uncompressed (implementations refuse larger).
+- **`exporter_device_id`**: non-empty string after trim; blank/whitespace → refuse malformed bundle (must not skip same-device replay guards).
+- Optional **`export_seq`**: plain integer, `1 ≤ export_seq < 2**53` (reject bool, float, and out-of-range). **`exported_at`** must canonicalize to a finite UTC instant; overflow or unparseable time → refuse malformed bundle.
 - No file paths in bundle.
 - Same `bundle_kind` inside zip after decrypt; container spec in `sync-container-v1.md`.
 
@@ -246,3 +253,9 @@ Line-based three-way merge of `notes` against base:
 | 2026-12-06 | Initial approved spec for #380 |
 | 2026-12-06 | Add `record_snapshots`; clarify empty bundle vs omission; `sync_hash.py` |
 | 2026-12-06 | Expand merge fixture catalog (workout/symmetric pairs deferred to #384) |
+| 2026-12-10 | #428: same-device older-bundle guard; peer `applied_bundle_digests`; `last_sync_at` is max peer export time |
+| 2026-12-10 | #428 F-1: `export_seq` / `max_applied_export_seq`; stale out-of-order imports → keep-both review, not silent overwrite |
+| 2026-12-10 | #428: canonical `exported_at`; `max_applied_export_epoch` HWM; digest cap auxiliary only; stale blocks record-drop bypass |
+| 2026-12-10 | #428: incoming `export_seq` with peer missing max seq falls back to legacy epoch / `last_sync_at` HWM |
+| 2026-12-10 | #428: `export_seq` must be int in `[1, 2**53)`; malformed counters/timestamps refused; damaged peer HWM → keep-both |
+| 2026-12-10 | #428: stale apply preserves HWM/last_incoming; re-import at HWM never `older_bundle`; paired-device seq jump trusted |

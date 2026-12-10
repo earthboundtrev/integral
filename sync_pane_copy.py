@@ -68,7 +68,12 @@ HOW_TO_RESTORE_BODY = (
 def needs_review_banner_text(sync_conflicts: dict[str, Any] | None) -> str:
     from sync_review_copy import needs_review_banner_text as _text
 
-    return _text(_needs_review_count(sync_conflicts))
+    items = [
+        dict(item)
+        for item in (sync_conflicts or {}).get("items") or []
+        if isinstance(item, dict) and str(item.get("status") or "") == "needs_review"
+    ]
+    return _text(_needs_review_count(sync_conflicts), items=items)
 LAST_SYNC_NONE = "Last sync: none yet."
 SYNCING_LABEL = "Syncing…"
 SYNC_STOPPED_NOTHING_CHANGED = "Sync stopped before anything changed."
@@ -135,9 +140,18 @@ def latest_last_sync_at(sync_state: dict[str, Any] | None) -> str | None:
     return best
 
 
+def format_sync_instant_for_display(iso_text: str | None) -> str | None:
+    from sync_time_display import format_sync_instant_local
+
+    return format_sync_instant_local(iso_text)
+
+
 def format_last_sync_line(exported_at_iso: str | None) -> str:
     if not exported_at_iso:
         return LAST_SYNC_NONE
+    local = format_sync_instant_for_display(str(exported_at_iso).strip())
+    if local:
+        return f"Last sync: {local}"
     text = str(exported_at_iso).strip()
     if not text:
         return LAST_SYNC_NONE

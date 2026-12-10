@@ -28,7 +28,7 @@ def refresh_needs_review_banner(
     items = resolve.needs_review_items(sync_conflicts)
     count = len(items)
     if count > 0:
-        review_banner_lbl.configure(text=review_copy.needs_review_banner_text(count))
+        review_banner_lbl.configure(text=review_copy.needs_review_banner_text(count, items=items))
         review_btn.configure(state=tk.NORMAL)
         if not review_banner.winfo_ismapped():
             review_banner.pack(fill=tk.X, padx=20, pady=(0, 8))
@@ -57,15 +57,16 @@ def mount_sync_review(
 
     header = ttk.Frame(review_root)
     header.pack(fill=tk.X, padx=20, pady=(8, 4))
-    ttk.Label(header, text=review_copy.REVIEW_PANE_TITLE, style="Title.TLabel").pack(anchor="w")
-    ttk.Label(
-        header,
-        text=review_copy.REVIEW_PANE_SUBTITLE,
-        wraplength=560,
-    ).pack(anchor="w", pady=(4, 8))
+    title_lbl = ttk.Label(header, text=review_copy.REVIEW_PANE_TITLE, style="Title.TLabel")
+    title_lbl.pack(anchor="w")
+    subtitle_lbl = ttk.Label(header, text=review_copy.REVIEW_PANE_SUBTITLE, wraplength=640)
+    subtitle_lbl.pack(anchor="w", pady=(4, 8))
+    state["title_lbl"] = title_lbl
+    state["subtitle_lbl"] = subtitle_lbl
 
     queue_var = tk.StringVar(value="")
-    ttk.Label(header, textvariable=queue_var, style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
+    queue_lbl = ttk.Label(header, textvariable=queue_var, style="Muted.TLabel", wraplength=640)
+    queue_lbl.pack(anchor="w", pady=(0, 4))
 
     columns = ttk.Frame(review_root)
     columns.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 8))
@@ -78,7 +79,7 @@ def mount_sync_review(
     right_card.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
 
     def _styled_notes(parent_card: ttk.Labelframe) -> scrolledtext.ScrolledText:
-        widget = scrolledtext.ScrolledText(parent_card, height=10, width=36, wrap=tk.WORD)
+        widget = scrolledtext.ScrolledText(parent_card, height=14, width=1, wrap=tk.WORD)
         widget.configure(
             font=theme.get("font", ("Segoe UI", 10)),
             background=theme.get("card_bg", "#FFFFFF"),
@@ -190,17 +191,23 @@ def mount_sync_review(
             return
         item = items[0]
         state["current_item"] = item
+        title_lbl = state.get("title_lbl")
+        subtitle_lbl = state.get("subtitle_lbl")
+        if isinstance(title_lbl, ttk.Label):
+            title_lbl.configure(text=review_copy.review_pane_title(item))
+        if isinstance(subtitle_lbl, ttk.Label):
+            subtitle_lbl.configure(text=review_copy.review_pane_subtitle(item))
         summary = resolve.item_summary_label(item)
         if len(items) > 1:
-            queue_var.set(f"Reviewing 1 of {len(items)} · {summary}")
+            queue_var.set(f"Reviewing 1 of {len(items)} — {summary}")
         else:
             queue_var.set(summary)
         sync_state = getattr(tracker, "sync_state", None)
         left_card.configure(
-            text=resolve.side_heading(source=LOCAL_SOURCE_LABEL, sync_state=sync_state)
+            text=resolve.side_heading(source=LOCAL_SOURCE_LABEL, sync_state=sync_state, item=item)
         )
         right_card.configure(
-            text=resolve.side_heading(source=INCOMING_SOURCE_LABEL, sync_state=sync_state)
+            text=resolve.side_heading(source=INCOMING_SOURCE_LABEL, sync_state=sync_state, item=item)
         )
         local = resolve.version_payload(item, LOCAL_SOURCE_LABEL) or {}
         incoming = resolve.version_payload(item, INCOMING_SOURCE_LABEL) or {}

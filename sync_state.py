@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 import sync_hash
@@ -61,6 +62,23 @@ def normalize_sync_state(stored: dict[str, Any] | None) -> dict[str, Any]:
             peer_out["last_incoming_record_hashes"] = last_incoming
         if isinstance(last_sync_at, str) and last_sync_at.strip():
             peer_out["last_sync_at"] = last_sync_at.strip()
+        max_seq = peer_blob.get("max_applied_export_seq")
+        if max_seq is not None:
+            try:
+                peer_out["max_applied_export_seq"] = int(max_seq)
+            except (TypeError, ValueError):
+                pass
+        max_epoch = peer_blob.get("max_applied_export_epoch")
+        if max_epoch is not None:
+            try:
+                peer_out["max_applied_export_epoch"] = int(max_epoch)
+            except (TypeError, ValueError):
+                pass
+        digests_in = peer_blob.get("applied_bundle_digests")
+        if isinstance(digests_in, list):
+            digests_out = [str(d).lower() for d in digests_in if str(d).strip()]
+            if digests_out:
+                peer_out["applied_bundle_digests"] = digests_out[-64:]
         peers_out[peer_key] = peer_out
     fmt = stored.get("format_version", SYNC_STATE_FORMAT_VERSION)
     try:
@@ -161,9 +179,14 @@ def with_peer_hashes(
     record_snapshots: dict[str, dict[str, Any]] | None = None,
     last_incoming_record_hashes: dict[str, str] | None = None,
     last_sync_at: str | None = None,
+    applied_bundle_digest: str | None = None,
+    applied_export_seq: int | None = None,
+    applied_export_epoch: int | None = None,
 ) -> dict[str, Any]:
     state = normalize_sync_state(sync_state)
     peers = dict(state.get("peers") or {})
+    prior = peers.get(str(peer_id))
+    prior = prior if isinstance(prior, dict) else {}
     peer_body: dict[str, Any] = {"record_hashes": dict(record_hashes)}
     if record_snapshots:
         peer_body["record_snapshots"] = {k: dict(v) for k, v in record_snapshots.items()}
@@ -171,10 +194,133 @@ def with_peer_hashes(
         peer_body["last_incoming_record_hashes"] = {
             k: v.lower() for k, v in last_incoming_record_hashes.items()
         }
-    if last_sync_at:
-        peer_body["last_sync_at"] = last_sync_at
+    prior_sync_at = prior.get("last_sync_at") if isinstance(prior.get("last_sync_at"), str) else None
+    chosen_sync_at = _max_sync_timestamp_iso(prior_sync_at, last_sync_at)
+    if chosen_sync_at:
+        peer_body["last_sync_at"] = chosen_sync_at
+    digests: list[str] = []
+    raw_digests = prior.get("applied_bundle_digests")
+    if isinstance(raw_digests, list):
+        digests.extend(str(d).lower() for d in raw_digests if str(d).strip())
+    digest = str(applied_bundle_digest or "").strip().lower()
+    if digest:
+        if digest not in digests:
+            digests.append(digest)
+        peer_body["applied_bundle_digests"] = digests[-64:]
+    elif digests:
+        peer_body["applied_bundle_digests"] = digests[-64:]
+    prior_max_raw = prior.get("max_applied_export_seq")
+    try:
+        prior_max = int(prior_max_raw) if prior_max_raw is not None else 0
+    except (TypeError, ValueError):
+        prior_max = 0
+    if applied_export_seq is not None:
+        try:
+            seq_val = int(applied_export_seq)
+        except (TypeError, ValueError):
+            seq_val = 0
+        if seq_val >= 1:
+            peer_body["max_applied_export_seq"] = max(prior_max, seq_val)
+    elif prior_max >= 1:
+        peer_body["max_applied_export_seq"] = prior_max
+    prior_epoch_raw = prior.get("max_applied_export_epoch")
+    try:
+        prior_epoch = int(prior_epoch_raw) if prior_epoch_raw is not None else 0
+    except (TypeError, ValueError):
+        prior_epoch = 0
+    if applied_export_epoch is not None:
+        peer_body["max_applied_export_epoch"] = max(prior_epoch, int(applied_export_epoch))
+    elif prior_epoch >= 1:
+        peer_body["max_applied_export_epoch"] = prior_epoch
     peers[str(peer_id)] = peer_body
     return {"format_version": SYNC_STATE_FORMAT_VERSION, "peers": peers}
+
+
+def _parse_sync_timestamp(value: str) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = f"{text[:-1]}+00:00"
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _sync_instant_seconds(value: datetime) -> int:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return int(value.timestamp())
+
+
+def _max_sync_timestamp_iso(existing: str | None, incoming: str | None) -> str | None:
+    best: str | None = None
+    best_secs: int | None = None
+    for raw in (existing, incoming):
+        if not raw:
+            continue
+        parsed = _parse_sync_timestamp(raw)
+        if parsed is None:
+            continue
+        secs = _sync_instant_seconds(parsed)
+        if best_secs is None or secs > best_secs:
+            best_secs = secs
+            best = str(raw).strip()
+    return best
+
+
+def peer_max_applied_export_epoch(sync_state: dict[str, Any], peer_id: str) -> int | None:
+    state = normalize_sync_state(sync_state)
+    peer = state.get("peers", {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return None
+    raw = peer.get("max_applied_export_epoch")
+    if raw is None:
+        return None
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val >= 0 else None
+
+
+def peer_max_applied_export_seq(sync_state: dict[str, Any], peer_id: str) -> int | None:
+    state = normalize_sync_state(sync_state)
+    peer = state.get("peers", {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return None
+    raw = peer.get("max_applied_export_seq")
+    if raw is None:
+        return None
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val >= 1 else None
+
+
+def peer_applied_bundle_digests(sync_state: dict[str, Any], peer_id: str) -> set[str]:
+    state = normalize_sync_state(sync_state)
+    peer = state.get("peers", {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return set()
+    raw = peer.get("applied_bundle_digests")
+    if not isinstance(raw, list):
+        return set()
+    return {str(d).lower() for d in raw if str(d).strip()}
+
+
+def peer_last_sync_at(sync_state: dict[str, Any], peer_id: str) -> str | None:
+    state = normalize_sync_state(sync_state)
+    peer = state.get("peers", {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return None
+    raw = peer.get("last_sync_at")
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    return text or None
 
 
 def peer_last_incoming_hashes(sync_state: dict[str, Any], peer_id: str) -> dict[str, str]:

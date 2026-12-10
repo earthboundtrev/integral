@@ -62,21 +62,34 @@ def parse_todo_record_key(record_key: str) -> str | None:
     return match.group("todo_id")
 
 
-def display_edited_suffix(*, source: str, sync_state: dict[str, Any] | None) -> str:
+def display_edited_suffix(
+    *,
+    source: str,
+    sync_state: dict[str, Any] | None,
+    item: dict[str, Any] | None = None,
+) -> str:
     if source == INCOMING_SOURCE_LABEL:
+        if review_copy.item_is_stale_older_review(item):
+            return "older sync file"
         ts = sync_pane_copy.latest_last_sync_at(sync_state)
         if ts:
-            return f"edited {ts}"
+            local = sync_pane_copy.format_sync_instant_for_display(ts)
+            if local:
+                return f"synced {local}"
     return review_copy.EDITED_DURING_SYNC
 
 
-def side_heading(*, source: str, sync_state: dict[str, Any] | None) -> str:
-    prefix = (
-        review_copy.SIDE_COMPUTER_PREFIX
-        if source == LOCAL_SOURCE_LABEL
-        else review_copy.SIDE_PHONE_PREFIX
-    )
-    edited = display_edited_suffix(source=source, sync_state=sync_state)
+def side_heading(
+    *,
+    source: str,
+    sync_state: dict[str, Any] | None,
+    item: dict[str, Any] | None = None,
+) -> str:
+    if source == LOCAL_SOURCE_LABEL:
+        prefix = review_copy.SIDE_COMPUTER_PREFIX
+    else:
+        prefix = review_copy.incoming_side_prefix(item)
+    edited = display_edited_suffix(source=source, sync_state=sync_state, item=item)
     return f"{prefix} · {edited}"
 
 
@@ -143,11 +156,12 @@ def rating_choice_for_item(item: dict[str, Any]) -> RatingChoice | None:
         )
     # Display-only default label: phone/incoming wins when ratings disagree.
     default = phone
+    default_label = "from sync file" if review_copy.item_is_stale_older_review(item) else "newer"
     return RatingChoice(
         computer=computer,
         phone=phone,
         default_rating=default,
-        default_label="newer",
+        default_label=default_label,
     )
 
 

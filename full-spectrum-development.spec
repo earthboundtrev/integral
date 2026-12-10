@@ -84,6 +84,7 @@ a = Analysis(
         "sync_journal_intro",
         "sync_merge",
         "sync_state",
+        "sync_time_display",
         "sync_workout_store",
         "sync_atomic_apply",
         "sync_file_io",
