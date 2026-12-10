@@ -130,7 +130,9 @@ Registered top-level keys (implemented in #383):
     "<peer_device_uuid>": {
       "record_hashes": { "<record_key>": "<content_hash>", … },
       "record_snapshots": { "<record_key>": { …canonical object… }, … },
-      "last_sync_at": "display-only ISO-8601"
+      "last_incoming_record_hashes": { "<record_key>": "<content_hash>", … },
+      "last_sync_at": "ISO-8601 max exported_at seen from this peer (UTC second precision; see merge rule 9)",
+      "applied_bundle_digests": ["<sha256 of canonical bundle JSON>", "… up to 64 recent"]
     }
   }
 }
@@ -171,9 +173,9 @@ Registered top-level keys (implemented in #383):
 6. **Both-sided edit:** see notes rule and field rules below.
 7. **Deletes:** **absence-from-base** only — record present in base, missing from one side’s current view. Apply delete to todos/workouts **only if** the other side still matches base. **Never auto-delete a day entry** in v1 (missing day entry on one side is **not** a delete on the other).
 8. **No tombstones** in journal or bundle.
-9. **Replay:** applying the same bundle twice → no-op (idempotent).
+9. **Replay:** applying the same bundle twice → no-op (idempotent). For the same `exporter_device_id`, refuse with reason `older_bundle` when `exported_at` is **strictly older** (UTC second precision) than the stored `last_sync_at` for that peer **and** the bundle digest was already applied from that peer (`applied_bundle_digests`). A **new** bundle digest with an older `exported_at` still merges (exporter clock stepped backward). Unparseable `exported_at` refuses when a prior `last_sync_at` exists. When both timestamps share the same UTC second, only an **identical** bundle no-ops; differing same-second bundles merge normally. `last_sync_at` is the max `exported_at` seen from that peer, not the last file’s timestamp when the clock goes backward.
 10. **Symmetry:** `merge(A,B)` and `merge(B,A)` yield the same record set and conflict ids (given symmetric base handling).
-11. **Clock skew:** `created_at` / `last_sync_at` are display-only; never pick winners by wall clock.
+11. **Clock skew:** `created_at` and merge winners never use wall clock. `last_sync_at` is also for sync UI display, **except** the same-device bundle-level `older_bundle` guard in rule 9 (scoped to `exporter_device_id`, not cross-peer winner picking). A backward exporter clock must not refuse a genuinely newer bundle from that device.
 12. **Unknown fields** in bundle records: phone **ignores** on read and **preserves** on next export (forward-compatible).
 13. **`user_exercise_progress`:** not synced; recompute after merge on each device.
 
@@ -246,3 +248,4 @@ Line-based three-way merge of `notes` against base:
 | 2026-12-06 | Initial approved spec for #380 |
 | 2026-12-06 | Add `record_snapshots`; clarify empty bundle vs omission; `sync_hash.py` |
 | 2026-12-06 | Expand merge fixture catalog (workout/symmetric pairs deferred to #384) |
+| 2026-12-10 | #428: same-device older-bundle guard; peer `applied_bundle_digests`; `last_sync_at` is max peer export time |

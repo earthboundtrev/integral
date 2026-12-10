@@ -1,0 +1,270 @@
+"""Refuse replaying an older sync file from the same device (#428)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("cryptography", reason="cryptography required for vault tests")
+
+import sync_merge
+import sync_state
+import vault
+from tests.integral_pytest_data import point_integral_data_dir
+from tests.test_first_sync_393 import (
+    _PASS,
+    _bind_tracker_payload,
+    _tracker_for_journal,
+)
+
+pytestmark = pytest.mark.usefixtures("_stub_tk_messageboxes")
+
+DEVICE_A = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+CAT = "Body & Presence"
+DATE = "2026-06-01"
+
+
+def _bundle(*, exported_at: str, notes: str, todos: list | None = None) -> dict:
+    bundle = {
+        "bundle_format_version": 1,
+        "bundle_kind": "integral_sync_v1",
+        "exporter_device_id": DEVICE_A,
+        "exported_at": exported_at,
+        "day_entries": [
+            {
+                "date": DATE,
+                "category": CAT,
+                "rating": 7,
+                "checklist": {},
+                "metrics": {},
+                "notes": notes,
+            }
+        ],
+        "todos": todos or [],
+        "workout_sessions": [],
+        "workout_sets": [],
+        "exercises": [],
+    }
+    sync_merge.validate_incoming_bundle(bundle)
+    return bundle
+
+
+def _empty_local() -> dict:
+    return {
+        "entries": {},
+        "todos": {"items": []},
+        "workout_sessions": {},
+        "workout_sets": {},
+        "exercises": {},
+    }
+
+
+def _local_from_notes(notes: str) -> dict:
+    return {
+        "entries": {DATE: {CAT: {"rating": 7, "checklist": {}, "metrics": {}, "notes": notes}}},
+        "todos": {"items": []},
+        "workout_sessions": {},
+        "workout_sets": {},
+        "exercises": {},
+    }
+
+
+def _merge(local: dict, incoming: dict, *, sync_state_in: dict | None = None) -> sync_merge.MergeResult:
+    peer_id = incoming["exporter_device_id"]
+    return sync_merge.merge_sync_bundle(
+        local,
+        sync_state.peer_hashes(sync_state_in or {}, peer_id),
+        sync_state.peer_snapshots(sync_state_in or {}, peer_id),
+        incoming,
+        existing_sync_state=sync_state_in,
+    )
+
+
+def test_older_file_from_same_device_refused_after_newer_applied():
+    a1 = _bundle(exported_at="2026-06-10T12:00:00Z", notes="A-day1")
+    first = _merge(_empty_local(), a1)
+    assert first.result == "merged"
+    assert first.entries[DATE][CAT]["notes"] == "A-day1"
+
+    a2 = _bundle(exported_at="2026-06-10T12:00:01Z", notes="A newer")
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        a2,
+        sync_state_in=first.sync_state,
+    )
+    assert second.result == "merged"
+    assert second.entries[DATE][CAT]["notes"] == "A newer"
+
+    third = _merge(
+        {"entries": second.entries, "todos": second.todos},
+        a1,
+        sync_state_in=second.sync_state,
+    )
+    assert third.result == "refused"
+    assert third.reason == "older_bundle"
+    assert second.entries[DATE][CAT]["notes"] == "A newer"
+
+
+def test_same_bundle_second_import_noop():
+    bundle = _bundle(exported_at="2026-06-10T12:00:00Z", notes="steady")
+    first = _merge(_local_from_notes(""), bundle)
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        bundle,
+        sync_state_in=first.sync_state,
+    )
+    assert second.result == "merged"
+    assert second.noop is True
+    assert second.entries == first.entries
+
+
+def test_newer_file_from_same_device_still_merges():
+    a1 = _bundle(exported_at="2026-06-10T12:00:00Z", notes="v1")
+    first = _merge(_empty_local(), a1)
+    a2 = _bundle(exported_at="2026-06-10T12:00:05Z", notes="v2")
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        a2,
+        sync_state_in=first.sync_state,
+    )
+    assert second.result == "merged"
+    assert second.noop is False
+    assert second.entries[DATE][CAT]["notes"] == "v2"
+
+
+def test_same_second_identical_noop_different_merges():
+    same_ts = "2026-06-10T12:00:00Z"
+    b1 = _bundle(exported_at=same_ts, notes="alpha")
+    first = _merge(_empty_local(), b1)
+
+    replay = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        b1,
+        sync_state_in=first.sync_state,
+    )
+    assert replay.noop is True
+
+    b2 = _bundle(exported_at=same_ts, notes="alpha beta")
+    merged = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        b2,
+        sync_state_in=first.sync_state,
+    )
+    assert merged.result == "merged"
+    assert merged.noop is False
+    assert merged.entries[DATE][CAT]["notes"] == "alpha beta"
+
+
+def test_same_hash_reexport_later_then_middle_replay_refused():
+    b1 = _bundle(exported_at="2026-06-10T12:00:00Z", notes="steady")
+    first = _merge(_empty_local(), b1)
+    b2 = _bundle(exported_at="2026-06-10T12:00:03Z", notes="steady")
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        b2,
+        sync_state_in=first.sync_state,
+    )
+    assert second.noop is True
+    c = _bundle(exported_at="2026-06-10T12:00:05Z", notes="steady newest")
+    third = _merge(
+        {"entries": second.entries, "todos": second.todos},
+        c,
+        sync_state_in=second.sync_state,
+    )
+    assert third.entries[DATE][CAT]["notes"] == "steady newest"
+    replay = _merge(
+        {"entries": third.entries, "todos": third.todos},
+        b2,
+        sync_state_in=third.sync_state,
+    )
+    assert replay.result == "refused"
+    assert replay.reason == "older_bundle"
+    assert third.entries[DATE][CAT]["notes"] == "steady newest"
+
+
+def test_prefix_replay_of_longer_older_export_refused():
+    long = _bundle(exported_at="2026-06-10T12:00:00Z", notes="Hello world extra")
+    first = _merge(_empty_local(), long)
+    short = _bundle(exported_at="2026-06-10T12:00:02Z", notes="Hello world")
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        short,
+        sync_state_in=first.sync_state,
+    )
+    assert second.entries[DATE][CAT]["notes"] == "Hello world"
+    third = _merge(
+        {"entries": second.entries, "todos": second.todos},
+        long,
+        sync_state_in=second.sync_state,
+    )
+    assert third.result == "refused"
+    assert third.reason == "older_bundle"
+
+
+def test_same_utc_second_merges_different_content():
+    ts = "2026-06-10T12:00:00Z"
+    first = _merge(_empty_local(), _bundle(exported_at=ts, notes="one"))
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        _bundle(exported_at="2026-06-10T12:00:00.050Z", notes="one two"),
+        sync_state_in=first.sync_state,
+    )
+    assert second.result == "merged"
+    assert second.entries[DATE][CAT]["notes"] == "one two"
+
+
+def test_backward_clock_newer_bundle_still_merges():
+    a2 = _bundle(exported_at="2026-06-10T12:00:10Z", notes="A newer")
+    first = _merge(_empty_local(), a2)
+    assert first.entries[DATE][CAT]["notes"] == "A newer"
+
+    a3_clock_back = _bundle(exported_at="2026-06-10T12:00:01Z", notes="A newer and even more")
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        a3_clock_back,
+        sync_state_in=first.sync_state,
+    )
+    assert second.result == "merged"
+    assert second.reason != "older_bundle"
+    assert second.entries[DATE][CAT]["notes"] == "A newer and even more"
+    peer = second.sync_state["peers"][DEVICE_A]
+    assert peer["last_sync_at"] == "2026-06-10T12:00:10Z"
+
+
+def test_apply_refusal_leaves_encrypted_journal_unchanged(tmp_path, monkeypatch):
+    point_integral_data_dir(monkeypatch, str(tmp_path / "data-root"))
+    journal_path = str(tmp_path / "data-root" / "profiles" / "default" / "data.json")
+    os.makedirs(os.path.dirname(journal_path), exist_ok=True)
+    payload = {
+        "entries": {},
+        "todos": {"items": []},
+        "settings": {"encryption_enabled": True, "fitness": {}},
+        "sync_state": {},
+    }
+    tracker = _tracker_for_journal(journal_path, passphrase=_PASS, payload=payload)
+    _bind_tracker_payload(tracker)
+
+    a1 = _bundle(exported_at="2026-06-10T12:00:00Z", notes="A-day1")
+    a2 = _bundle(exported_at="2026-06-10T12:00:01Z", notes="A newer")
+    mid = sync_merge.apply_bundle_merge_to_tracker(tracker, a1)
+    assert mid.result == "merged"
+    tracker.entries = mid.entries
+    tracker.sync_state = mid.sync_state
+    second = sync_merge.apply_bundle_merge_to_tracker(tracker, a2)
+    assert second.result == "merged"
+    tracker.entries = second.entries
+    tracker.sync_state = second.sync_state
+    before = hashlib.sha256(open(journal_path, "rb").read()).hexdigest()
+
+    refused = sync_merge.apply_bundle_merge_to_tracker(tracker, a1)
+    assert refused.result == "refused"
+    assert refused.reason == "older_bundle"
+    after = hashlib.sha256(open(journal_path, "rb").read()).hexdigest()
+    assert after == before
+    data = vault.load_data_file(journal_path, _PASS)
+    assert data["entries"][DATE][CAT]["notes"] == "A newer"

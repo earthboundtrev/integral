@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, TYPE_CHECKING
 
 import sync_hash
@@ -20,6 +21,10 @@ BUNDLE_FORMAT_VERSION = 1
 MAX_BUNDLE_BYTES = 16 * 1024 * 1024
 LOCAL_SOURCE_LABEL = "from computer"
 INCOMING_SOURCE_LABEL = "from phone"
+OLDER_PEER_BUNDLE_MSG = (
+    "This sync file is older than the last one you applied from this device. "
+    "Re-export from that device or choose a newer file."
+)
 
 BUNDLE_REQUIRED_KEYS = frozenset(
     {
@@ -199,6 +204,72 @@ def _incoming_day_map(bundle: dict[str, Any]) -> dict[str, dict[str, Any]]:
             continue
         out.setdefault(date, {})[category] = _entry_from_bundle_row(row)
     return out
+
+
+def _parse_sync_timestamp(value: str) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = f"{text[:-1]}+00:00"
+        return datetime.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _sync_instant_seconds(value: datetime) -> int:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return int(value.timestamp())
+
+
+def bundle_digest(bundle: dict[str, Any]) -> str:
+    payload = json.dumps(bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _normalized_hash_map(raw: dict[str, str] | None) -> dict[str, str]:
+    return {str(k): str(v).lower() for k, v in (raw or {}).items()}
+
+
+def _older_peer_bundle_refused(
+    incoming_bundle: dict[str, Any],
+    *,
+    existing_sync_state: dict[str, Any] | None,
+    incoming_hashes: dict[str, str],
+    last_incoming_hashes: dict[str, str],
+) -> MergeResult | None:
+    peer_id = str(incoming_bundle.get("exporter_device_id") or "").strip()
+    if not peer_id:
+        return None
+    stored_sync_at = sync_state.peer_last_sync_at(existing_sync_state or {}, peer_id)
+    if not stored_sync_at:
+        return None
+    exported_at = str(incoming_bundle.get("exported_at") or "").strip()
+    exported_ts = _parse_sync_timestamp(exported_at)
+    stored_ts = _parse_sync_timestamp(stored_sync_at)
+    if exported_ts is None or stored_ts is None:
+        return MergeResult(
+            result="refused",
+            reason="older_bundle",
+            user_message=OLDER_PEER_BUNDLE_MSG,
+        )
+    if _sync_instant_seconds(exported_ts) >= _sync_instant_seconds(stored_ts):
+        return None
+    last_inc = _normalized_hash_map(last_incoming_hashes)
+    incoming = _normalized_hash_map(incoming_hashes)
+    if last_inc and incoming == last_inc:
+        return None
+    digest = bundle_digest(incoming_bundle)
+    seen = sync_state.peer_applied_bundle_digests(existing_sync_state or {}, peer_id)
+    if digest in seen:
+        return MergeResult(
+            result="refused",
+            reason="older_bundle",
+            user_message=OLDER_PEER_BUNDLE_MSG,
+        )
+    return None
 
 
 def incoming_record_hashes(bundle: dict[str, Any]) -> dict[str, str]:
@@ -753,6 +824,41 @@ def merge_sync_bundle(
     if not last_incoming_hashes and existing_sync_state and peer_id:
         last_incoming_hashes = sync_state.peer_last_incoming_hashes(existing_sync_state, peer_id)
 
+    older_refused = _older_peer_bundle_refused(
+        incoming_bundle,
+        existing_sync_state=existing_sync_state,
+        incoming_hashes=incoming_hashes,
+        last_incoming_hashes=last_incoming_hashes,
+    )
+    if older_refused is not None:
+        return older_refused
+
+    last_inc_norm = _normalized_hash_map(last_incoming_hashes)
+    incoming_norm = _normalized_hash_map(incoming_hashes)
+    if last_inc_norm and incoming_norm == last_inc_norm:
+        state_in = existing_sync_state or sync_state.empty_sync_state()
+        noop_state = sync_state.with_peer_hashes(
+            state_in,
+            peer_id,
+            sync_state.peer_hashes(state_in, peer_id),
+            record_snapshots=sync_state.peer_snapshots(state_in, peer_id) or None,
+            last_incoming_record_hashes=incoming_norm,
+            last_sync_at=str(incoming_bundle.get("exported_at") or ""),
+            applied_bundle_digest=bundle_digest(incoming_bundle),
+        )
+        return MergeResult(
+            result="merged",
+            entries=local_entries,
+            todos=local_todos,
+            workout_sessions=local_sessions,
+            workout_sets=local_sets,
+            exercises=local_exercises,
+            sync_conflicts=copy.deepcopy(existing_sync_conflicts or sync_state.empty_sync_conflicts()),
+            sync_state=noop_state,
+            sync_conflicts_new=0,
+            noop=True,
+        )
+
     if _bundle_is_empty(incoming_bundle):
         return MergeResult(
             result="merged",
@@ -1072,6 +1178,7 @@ def merge_sync_bundle(
         record_snapshots=merged_snapshots,
         last_incoming_record_hashes=incoming_hashes,
         last_sync_at=str(incoming_bundle.get("exported_at") or ""),
+        applied_bundle_digest=bundle_digest(incoming_bundle),
     )
 
     noop = (
