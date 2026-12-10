@@ -36,6 +36,7 @@ SYNC_STRENGTH_NOTE = (
 SYNC_WRONG_FILE_MSG = "This file isn't a valid Integral sync file."
 
 SYNC_LOCAL_DEVICE_ID_KEY = "sync_local_device_id"
+SYNC_EXPORT_SEQ_KEY = "sync_export_seq"
 
 _SYNC_EXPORT_HOOK: str | None = None
 
@@ -47,6 +48,16 @@ class SyncFileRefused(Exception):
         self.reason = reason
         self.user_message = user_message
         super().__init__(user_message)
+
+
+def next_sync_export_seq() -> int:
+    """Monotonic export counter for this install (config.json)."""
+    config = profiles.load_config()
+    current = int(config.get(SYNC_EXPORT_SEQ_KEY) or 0)
+    nxt = current + 1
+    config[SYNC_EXPORT_SEQ_KEY] = nxt
+    profiles.save_config(config)
+    return nxt
 
 
 def ensure_sync_local_device_id() -> str:
@@ -110,6 +121,7 @@ def build_sync_bundle_from_tracker(
         "bundle_kind": sync_merge.BUNDLE_KIND,
         "exporter_device_id": device_id,
         "exported_at": exported_at,
+        "export_seq": next_sync_export_seq(),
         "day_entries": day_entries,
         "todos": todos_list,
         "workout_sessions": [sessions[sid] for sid in sorted(sessions)],

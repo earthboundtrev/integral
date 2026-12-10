@@ -132,6 +132,7 @@ Registered top-level keys (implemented in #383):
       "record_snapshots": { "<record_key>": { …canonical object… }, … },
       "last_incoming_record_hashes": { "<record_key>": "<content_hash>", … },
       "last_sync_at": "ISO-8601 max exported_at seen from this peer (UTC second precision; see merge rule 9)",
+      "max_applied_export_seq": 42,
       "applied_bundle_digests": ["<sha256 of canonical bundle JSON>", "… up to 64 recent"]
     }
   }
@@ -173,7 +174,7 @@ Registered top-level keys (implemented in #383):
 6. **Both-sided edit:** see notes rule and field rules below.
 7. **Deletes:** **absence-from-base** only — record present in base, missing from one side’s current view. Apply delete to todos/workouts **only if** the other side still matches base. **Never auto-delete a day entry** in v1 (missing day entry on one side is **not** a delete on the other).
 8. **No tombstones** in journal or bundle.
-9. **Replay:** applying the same bundle twice → no-op (idempotent). For the same `exporter_device_id`, refuse with reason `older_bundle` when `exported_at` is **strictly older** (UTC second precision) than the stored `last_sync_at` for that peer **and** the bundle digest was already applied from that peer (`applied_bundle_digests`). A **new** bundle digest with an older `exported_at` still merges (exporter clock stepped backward). Unparseable `exported_at` refuses when a prior `last_sync_at` exists. When both timestamps share the same UTC second, only an **identical** bundle no-ops; differing same-second bundles merge normally. `last_sync_at` is the max `exported_at` seen from that peer, not the last file’s timestamp when the clock goes backward.
+9. **Replay:** applying the same bundle twice → no-op (idempotent). Each export from an install includes a monotonic integer **`export_seq`** (config on the exporter); the importer stores **`max_applied_export_seq`** per peer. For the same `exporter_device_id`, when the incoming `export_seq` is **≤ `max_applied_export_seq`** (or, for legacy bundles without `export_seq`, when `exported_at` is strictly older than `last_sync_at` at UTC second precision), the bundle is **stale**: if its digest is in `applied_bundle_digests`, refuse with `older_bundle`; otherwise **do not** silently overwrite newer local data — differing records become **keep-both** conflicts (`needs_review`) with local kept in the main slot until desktop review. A bundle with `export_seq` **greater** than `max_applied_export_seq` merges normally (including when `exported_at` lags due to exporter clock skew). Unparseable `exported_at` on a legacy stale check refuses when a prior `last_sync_at` exists. Same UTC second: identical bundle no-ops; differing same-second bundles merge normally when not stale. `last_sync_at` remains the max `exported_at` seen from that peer.
 10. **Symmetry:** `merge(A,B)` and `merge(B,A)` yield the same record set and conflict ids (given symmetric base handling).
 11. **Clock skew:** `created_at` and merge winners never use wall clock. `last_sync_at` is also for sync UI display, **except** the same-device bundle-level `older_bundle` guard in rule 9 (scoped to `exporter_device_id`, not cross-peer winner picking). A backward exporter clock must not refuse a genuinely newer bundle from that device.
 12. **Unknown fields** in bundle records: phone **ignores** on read and **preserves** on next export (forward-compatible).
@@ -200,6 +201,7 @@ Line-based three-way merge of `notes` against base:
   "bundle_kind": "integral_sync_v1",
   "exporter_device_id": "uuid",
   "exported_at": "2026-06-01T12:00:00Z",
+  "export_seq": 42,
   "day_entries": [ { "date": "…", "category": "…", "rating": 1, … } ],
   "todos": [ { "id": "…", … } ],
   "workout_sessions": [ … ],
@@ -249,3 +251,4 @@ Line-based three-way merge of `notes` against base:
 | 2026-12-06 | Add `record_snapshots`; clarify empty bundle vs omission; `sync_hash.py` |
 | 2026-12-06 | Expand merge fixture catalog (workout/symmetric pairs deferred to #384) |
 | 2026-12-10 | #428: same-device older-bundle guard; peer `applied_bundle_digests`; `last_sync_at` is max peer export time |
+| 2026-12-10 | #428 F-1: `export_seq` / `max_applied_export_seq`; stale out-of-order imports → keep-both review, not silent overwrite |

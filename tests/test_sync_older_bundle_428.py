@@ -29,7 +29,13 @@ CAT = "Body & Presence"
 DATE = "2026-06-01"
 
 
-def _bundle(*, exported_at: str, notes: str, todos: list | None = None) -> dict:
+def _bundle(
+    *,
+    exported_at: str,
+    notes: str,
+    todos: list | None = None,
+    export_seq: int | None = None,
+) -> dict:
     bundle = {
         "bundle_format_version": 1,
         "bundle_kind": "integral_sync_v1",
@@ -50,6 +56,8 @@ def _bundle(*, exported_at: str, notes: str, todos: list | None = None) -> dict:
         "workout_sets": [],
         "exercises": [],
     }
+    if export_seq is not None:
+        bundle["export_seq"] = export_seq
     sync_merge.validate_incoming_bundle(bundle)
     return bundle
 
@@ -85,13 +93,42 @@ def _merge(local: dict, incoming: dict, *, sync_state_in: dict | None = None) ->
     )
 
 
+def test_newest_first_with_export_seq_keeps_newer_text():
+    """F-1: newer export imported first; older seq must not overwrite silently."""
+    newer = _bundle(exported_at="2026-06-10T12:00:02Z", notes="A newer", export_seq=2)
+    first = _merge(_empty_local(), newer)
+    older = _bundle(exported_at="2026-06-10T12:00:00Z", notes="A-day1", export_seq=1)
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        older,
+        sync_state_in=first.sync_state,
+    )
+    assert second.result == "merged"
+    assert second.entries[DATE][CAT]["notes"] == "A newer"
+    assert second.sync_conflicts_new >= 1
+
+
+def test_legacy_stale_new_digest_routes_to_review_not_overwrite():
+    newer = _bundle(exported_at="2026-06-10T12:00:02Z", notes="newer")
+    first = _merge(_empty_local(), newer)
+    older = _bundle(exported_at="2026-06-10T12:00:00Z", notes="older")
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        older,
+        sync_state_in=first.sync_state,
+    )
+    assert second.result == "merged"
+    assert second.entries[DATE][CAT]["notes"] == "newer"
+    assert second.sync_conflicts_new >= 1
+
+
 def test_older_file_from_same_device_refused_after_newer_applied():
-    a1 = _bundle(exported_at="2026-06-10T12:00:00Z", notes="A-day1")
+    a1 = _bundle(exported_at="2026-06-10T12:00:00Z", notes="A-day1", export_seq=1)
     first = _merge(_empty_local(), a1)
     assert first.result == "merged"
     assert first.entries[DATE][CAT]["notes"] == "A-day1"
 
-    a2 = _bundle(exported_at="2026-06-10T12:00:01Z", notes="A newer")
+    a2 = _bundle(exported_at="2026-06-10T12:00:01Z", notes="A newer", export_seq=2)
     second = _merge(
         {"entries": first.entries, "todos": first.todos},
         a2,
@@ -219,11 +256,15 @@ def test_same_utc_second_merges_different_content():
 
 
 def test_backward_clock_newer_bundle_still_merges():
-    a2 = _bundle(exported_at="2026-06-10T12:00:10Z", notes="A newer")
+    a2 = _bundle(exported_at="2026-06-10T12:00:10Z", notes="A newer", export_seq=2)
     first = _merge(_empty_local(), a2)
     assert first.entries[DATE][CAT]["notes"] == "A newer"
 
-    a3_clock_back = _bundle(exported_at="2026-06-10T12:00:01Z", notes="A newer and even more")
+    a3_clock_back = _bundle(
+        exported_at="2026-06-10T12:00:01Z",
+        notes="A newer and even more",
+        export_seq=3,
+    )
     second = _merge(
         {"entries": first.entries, "todos": first.todos},
         a3_clock_back,
@@ -249,8 +290,8 @@ def test_apply_refusal_leaves_encrypted_journal_unchanged(tmp_path, monkeypatch)
     tracker = _tracker_for_journal(journal_path, passphrase=_PASS, payload=payload)
     _bind_tracker_payload(tracker)
 
-    a1 = _bundle(exported_at="2026-06-10T12:00:00Z", notes="A-day1")
-    a2 = _bundle(exported_at="2026-06-10T12:00:01Z", notes="A newer")
+    a1 = _bundle(exported_at="2026-06-10T12:00:00Z", notes="A-day1", export_seq=1)
+    a2 = _bundle(exported_at="2026-06-10T12:00:01Z", notes="A newer", export_seq=2)
     mid = sync_merge.apply_bundle_merge_to_tracker(tracker, a1)
     assert mid.result == "merged"
     tracker.entries = mid.entries

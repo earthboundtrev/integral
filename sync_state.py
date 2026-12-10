@@ -62,6 +62,12 @@ def normalize_sync_state(stored: dict[str, Any] | None) -> dict[str, Any]:
             peer_out["last_incoming_record_hashes"] = last_incoming
         if isinstance(last_sync_at, str) and last_sync_at.strip():
             peer_out["last_sync_at"] = last_sync_at.strip()
+        max_seq = peer_blob.get("max_applied_export_seq")
+        if max_seq is not None:
+            try:
+                peer_out["max_applied_export_seq"] = int(max_seq)
+            except (TypeError, ValueError):
+                pass
         digests_in = peer_blob.get("applied_bundle_digests")
         if isinstance(digests_in, list):
             digests_out = [str(d).lower() for d in digests_in if str(d).strip()]
@@ -168,6 +174,7 @@ def with_peer_hashes(
     last_incoming_record_hashes: dict[str, str] | None = None,
     last_sync_at: str | None = None,
     applied_bundle_digest: str | None = None,
+    applied_export_seq: int | None = None,
 ) -> dict[str, Any]:
     state = normalize_sync_state(sync_state)
     peers = dict(state.get("peers") or {})
@@ -195,6 +202,20 @@ def with_peer_hashes(
         peer_body["applied_bundle_digests"] = digests[-64:]
     elif digests:
         peer_body["applied_bundle_digests"] = digests[-64:]
+    prior_max_raw = prior.get("max_applied_export_seq")
+    try:
+        prior_max = int(prior_max_raw) if prior_max_raw is not None else 0
+    except (TypeError, ValueError):
+        prior_max = 0
+    if applied_export_seq is not None:
+        try:
+            seq_val = int(applied_export_seq)
+        except (TypeError, ValueError):
+            seq_val = 0
+        if seq_val >= 1:
+            peer_body["max_applied_export_seq"] = max(prior_max, seq_val)
+    elif prior_max >= 1:
+        peer_body["max_applied_export_seq"] = prior_max
     peers[str(peer_id)] = peer_body
     return {"format_version": SYNC_STATE_FORMAT_VERSION, "peers": peers}
 
@@ -231,6 +252,21 @@ def _max_sync_timestamp_iso(existing: str | None, incoming: str | None) -> str |
             best_secs = secs
             best = str(raw).strip()
     return best
+
+
+def peer_max_applied_export_seq(sync_state: dict[str, Any], peer_id: str) -> int | None:
+    state = normalize_sync_state(sync_state)
+    peer = state.get("peers", {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return None
+    raw = peer.get("max_applied_export_seq")
+    if raw is None:
+        return None
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val >= 1 else None
 
 
 def peer_applied_bundle_digests(sync_state: dict[str, Any], peer_id: str) -> set[str]:
