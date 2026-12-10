@@ -1,6 +1,6 @@
 # Integral
 
-**Local-first holistic life tracking** — daily reflection across life domains you define, a private journal, fitness progression across multiple training systems, and exports/backups so your history survives. Python + Tkinter desktop app for Windows. AI writes the application code; a human sets the requirements, reviews the changes, and decides what ships.
+**Local-first holistic life tracking** — daily reflection across life domains you define, a private journal, fitness progression across multiple training systems, and exports/backups so your history survives. **Windows desktop** (Python + Tkinter), plus an **optional native Android companion** for quick capture and encrypted sync—still no cloud account. AI writes the application code; a human sets the requirements, reviews the changes, and decides what ships.
 
 > Previously developed as "Personal Development Tracker"; the app is **Integral**.
 
@@ -12,6 +12,7 @@ Full background: [Trevor Thompson](#about-the-builder).
 
 - [Why Integral](#why-integral)
 - [Quick start](#quick-start)
+  - [Android companion (sideload)](#android-companion-sideload)
 - [What you get](#what-you-get)
 - [How This Codebase Is Built](#how-this-codebase-is-built)
   - [Workflow evolution](#workflow-evolution)
@@ -63,7 +64,7 @@ But paper stinks as the *system*:
 
 Some of us don't really *know* what we think until it's outside our heads. Pen and paper are still the best tools I know for that — slow enough to feel honest, physical enough to stick. But paper alone can't carry everything I need to work through: eighteen life domains, fitness progressions, plans versus what actually happened, threads I need to find again months later.
 
-I built Integral because **externalizing information is how I process it** — not as a productivity trick, but as a cognitive need. Once something is written in a structure I chose, I can compare days, notice drift, and stop rehearsing the same thoughts in a loop. A generic notes app captures fragments. A cloud journal often stops being *mine* the moment the hardware or the sync model changes. I wanted one place that holds the whole picture and stays on my machine.
+I built Integral because **externalizing information is how I process it** — not as a productivity trick, but as a cognitive need. Once something is written in a structure I chose, I can compare days, notice drift, and stop rehearsing the same thoughts in a loop. A generic notes app captures fragments. A cloud journal often stops being *mine* the moment the hardware or the sync model changes. I wanted one place that holds the whole picture and stays under my control—on my PC and, when I need it, on my phone—without a company's cloud in the middle.
 
 If you're the kind of person who reaches for a notebook when something won't settle — and you've hit the ceiling of what paper alone can organize — you're probably the same kind of person who ends up building something like this. The need doesn't show up on a feature checklist. It's why the app exists at all.
 
@@ -81,7 +82,7 @@ I care enough to use it. I just wasn't going to hand-write all of this code myse
 
 ### What Integral gives you
 
-- **Everything lives on your machine** — searchable, reviewable, exportable
+- **Everything lives on your devices** — desktop and optional phone; searchable, reviewable, exportable
 - **Optional encryption** — vault passphrase encrypts your journal and workout store on disk (in-memory SQLite snapshot when the vault is on)
 - **Backups and CSV export** — full zip backup includes life data, Writing Project manuscripts (`creative/`), and fitness progress; optional passphrase-encrypted `.integral-backup.enc` export and restore from Backup & Restore; restore saves a timestamped safety copy under `Safety backups/` (with undo); CSV Export also ships a creative documents zip for offline copies
 - **Backdated entries with a reason** — catch up honestly without pretending you logged on the day (accountability, not cheating the tool)
@@ -107,6 +108,20 @@ pip install -r requirements.txt -r requirements-build.txt
 ```
 
 User data: `%APPDATA%\Integral\data.json` (encrypted optional via Data & Security).
+
+### Android companion (sideload)
+
+There is a **native Kotlin** phone app in [`android/`](android/) (Jetpack Compose). It is **not** distributed through Google Play—you build an APK and **sideload it over USB** (`adb install` or copy the file to the phone). **Minimum Android 8.0 (API 26)** is set in `android/app/build.gradle.kts`.
+
+**What the phone does today (v1):** four tabs—**Capture** (todos), **Workout**, **Today** (area ratings and optional notes), and **Sync**. Data is **encrypted on the phone** with your passphrase. Journal, graphs, Fitness Hub depth, AI insights, and merge conflict review stay on **Windows desktop** (phone v1 is capture + sync, not a full mirror of the app).
+
+**Sync with desktop (local-only, no cloud):**
+
+- **Encrypted file** — export or import `.integral-sync.enc` on either side (USB cable, SD card, or any file copy you control). Desktop: **More → Sync**. Same merge rules as [sync v1](docs/specs/sync-v1.md); desktop takes pre-sync safety copies before applying changes.
+- **Optional home Wi-Fi** — after one-time **QR or long-string pairing** with the desktop Sync pane, tap **Sync now** on the same LAN (TLS 1.3; listener only while Sync is open). No Integral account and no third-party sync server.
+- If the same record changed on both devices, **kept-both review** runs on the **computer**; the phone points you to **More → Sync** on Windows.
+
+**Build and install:** step-by-step commands, permissions, and security notes are in [android/README.md](android/README.md). CI assembles and unit-tests the app via [`.github/workflows/android.yml`](.github/workflows/android.yml) when `android/` changes. Policy: [ADR-010](docs/adr/010-private-device-sync.md) (device-to-device sync), [ADR-011](docs/adr/011-android-kotlin-companion-spike.md) (Kotlin stack).
 
 ### Download a PR build (Windows)
 
@@ -287,7 +302,7 @@ On 10/14/2026 Trevor set up a team of Grok Bot agents around Integral. They don'
 
 | Role | What it does |
 |------|--------------|
-| **Tester** | Uses Integral (Python/Tk desktop app) and finds bugs. |
+| **Tester** | Uses Integral (Windows desktop and/or the sideloaded Android companion) and finds bugs. |
 | **Requirements Analyst** | Turns findings into GitHub issues. |
 | **Product Manager** | Ranks issues and writes Cursor briefs for the work to be done. |
 | **Lead Developer** | Runs the tests each day. |
@@ -354,7 +369,9 @@ python -m pytest tests/ -q
 | [CHANGELOG.md](CHANGELOG.md) | Release notes |
 | [docs/PRD.md](docs/PRD.md) | Product requirements |
 | [docs/VISION.md](docs/VISION.md) | Vision and principles |
-| [docs/BUILD.md](docs/BUILD.md) | Build instructions |
+| [docs/BUILD.md](docs/BUILD.md) | Windows desktop build instructions |
+| [android/README.md](android/README.md) | Android companion build, sideload, and sync |
+| [docs/adr/010-private-device-sync.md](docs/adr/010-private-device-sync.md) | Opt-in device-to-device sync (no cloud) |
 
 ## License
 
