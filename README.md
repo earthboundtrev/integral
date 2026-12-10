@@ -125,7 +125,7 @@ There is a **native Kotlin** phone app in [`android/`](android/) (Jetpack Compos
 
 ### CI policy (documentation-only pull requests)
 
-**docs-only PRs skip full tests** — pull requests whose changed files are all documentation-only (Markdown outside `.cursor/`, plus `docs/**/*.md` and `tutorials/**/*.md`; see `scripts/ci_docs_only_pr.py`) do not run the full Windows pytest + exe build on the PR. **main runs the full suite after merge** on every push to `main`. **When unsure, run the tests** locally or include a non-doc path so CI runs on the PR.
+**docs-only PRs skip full tests** — on each pull request the Windows `build` job always runs; step `classify` (`scripts/ci_docs_only_pr.py`) skips pytest, exe build, and PR artifacts when every changed file is documentation-only (Markdown outside `.cursor/`, plus `docs/**/*.md` and `tutorials/**/*.md`). **main runs the full suite after merge** on every push to `main`. **When unsure, run the tests** locally or include a non-doc path so CI runs on the PR.
 
 ### Download a PR build (Windows)
 

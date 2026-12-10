@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Classify pull-request file lists as documentation-only (Windows EXE CI skip).
 
-Keep path rules in sync with:
-- .github/workflows/windows-exe.yml (pull_request.paths)
-- .github/workflows/windows-exe-docs-only.yml (classify + build)
-- tests/test_ci_docs_only_policy.py
+Used by `.github/workflows/windows-exe.yml` step `classify` on pull_request events.
+Tests: `tests/test_ci_docs_only_policy.py`.
 """
 
 from __future__ import annotations
@@ -14,12 +12,6 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-
-# Positive / negative entries mirrored in windows-exe.yml pull_request.paths
-WORKFLOW_PATHS_POSITIVE = (".cursor/**", "**")
-WORKFLOW_PATHS_NEGATIVE = ("**/*.md", "docs/**/*.md", "tutorials/**/*.md")
-
-FORBIDDEN_FOLDER_WIDE_GLOBS = ("docs/**", "tutorials/**")
 
 
 def normalize_repo_path(path: str) -> str:
@@ -51,12 +43,23 @@ def all_paths_docs_only(paths: list[str]) -> bool:
 
 def git_changed_files(base: str, head: str, repo: Path) -> list[str]:
     result = subprocess.run(
-        ["git", "diff", "--name-only", f"{base}...{head}"],
+        [
+            "git",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            f"{base}...{head}",
+        ],
         cwd=repo,
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        stderr = (result.stderr or "").strip()
+        raise RuntimeError(
+            f"git diff --name-only --no-renames {base}...{head} failed ({result.returncode}): {stderr}"
+        )
     return [line for line in result.stdout.splitlines() if line.strip()]
 
 
@@ -69,9 +72,14 @@ def write_github_output(name: str, value: str) -> None:
         print(f"{name}={value}")
 
 
+def classify_pr(base: str, head: str, repo: Path) -> bool:
+    files = git_changed_files(base, head, repo)
+    return all_paths_docs_only(files)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", required=True, help="Merge-base or base SHA")
+    parser.add_argument("--base", required=True, help="PR base SHA")
     parser.add_argument("--head", required=True, help="PR head SHA")
     parser.add_argument(
         "--repo",
@@ -86,13 +94,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    files = git_changed_files(args.base, args.head, args.repo)
-    docs_only = all_paths_docs_only(files)
+    try:
+        docs_only = classify_pr(args.base, args.head, args.repo)
+    except Exception as exc:
+        print(f"ci_docs_only_pr: {exc}", file=sys.stderr)
+        return 1
 
+    value = "true" if docs_only else "false"
     if args.github_output:
-        write_github_output("docs_only", "true" if docs_only else "false")
+        write_github_output("docs_only", value)
     else:
-        print("true" if docs_only else "false")
+        print(value)
 
     return 0
 

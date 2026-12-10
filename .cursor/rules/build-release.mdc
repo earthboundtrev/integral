@@ -8,7 +8,7 @@ alwaysApply: false
 
 ## CI (docs-only pull requests)
 
-Pull requests that change **only** documentation paths classified by `scripts/ci_docs_only_pr.py` (Markdown outside `.cursor/`, `docs/**/*.md`, `tutorials/**/*.md`) skip the full Windows pytest + exe workflow on the PR (`.github/workflows/windows-exe.yml` `pull_request.paths`). `windows-exe-docs-only.yml` classifies every PR via git diff and runs job `build` **only** when all changed files match those rules (mixed or code PRs do not get a green `build` from the stub). **Main runs the full suite after merge** (`push` to `main` on `windows-exe.yml`, no path filters). Changes under `.cursor/` (including `.md` under agents/skills), workflows, `requirements*.txt`, non-`.md` files under `docs/`, tests, and application source are **not** documentation-only. **When unsure, run the tests.**
+Pull requests that change **only** documentation paths classified by `scripts/ci_docs_only_pr.py` (Markdown outside `.cursor/`, `docs/**/*.md`, `tutorials/**/*.md`; renames use `git diff --no-renames`) skip heavy Windows CI steps on the PR: the single `build` job in `.github/workflows/windows-exe.yml` always runs, classifies first, and gates pytest/exe/artifacts per step when `docs_only=true`. Classifier errors **fail** the job (fail-closed). **Main runs the full suite after merge** (`push` to `main` on `windows-exe.yml`). Changes under `.cursor/` (including `.md` under agents/skills), workflows, `requirements*.txt`, non-`.md` files under `docs/`, tests, and application source are **not** documentation-only. **When unsure, run the tests.**
 
 Summary (SmartAstro-aligned): **docs-only PRs skip full tests**; **main runs the full suite after merge**; **when unsure, run the tests**.
 
