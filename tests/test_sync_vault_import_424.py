@@ -192,7 +192,7 @@ def test_vault_on_end_to_end_sync_import_stays_encrypted(tmp_path, monkeypatch):
     record_performance(
         repo_a,
         "cc1_push_01",
-        {"sets": 1, "reps": 7},
+        {"sets": 3, "reps": 50},
         session_id="sync-e2e-424-session",
     )
     sync_path = str(tmp_path / "handoff-424.enc")
