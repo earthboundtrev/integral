@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from datetime import datetime
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Iterator
 
 from vault import (
@@ -37,6 +38,7 @@ _MIGRATE_BACKUP_SUFFIX = ".pre-vault-migrate-"
 _ENCRYPTED_STAGING_SUFFIX = ".integral-enc-new"
 
 _plaintext_downgrade_allow = threading.local()
+_autopersist_suppress = threading.local()
 _vault_encryption_enabled = False
 _vault_passphrase: str | None = None
 _memory_by_path: dict[str, sqlite3.Connection] = {}
@@ -89,6 +91,21 @@ def allow_plaintext_fitness_downgrade() -> Iterator[None]:
 
 def plaintext_fitness_downgrade_allowed() -> bool:
     return getattr(_plaintext_downgrade_allow, "value", 0) > 0
+
+
+@contextlib.contextmanager
+def suppress_fitness_vault_autopersist() -> Iterator[None]:
+    """Skip persist-on-commit while merging workouts in memory (#424)."""
+    depth = getattr(_autopersist_suppress, "value", 0)
+    _autopersist_suppress.value = depth + 1
+    try:
+        yield
+    finally:
+        _autopersist_suppress.value = depth
+
+
+def fitness_vault_autopersist_suppressed() -> bool:
+    return getattr(_autopersist_suppress, "value", 0) > 0
 
 
 def is_plain_sqlite_file(path: str) -> bool:
@@ -849,6 +866,88 @@ def persist_active_profile_fitness_store(db_path: str, *, encrypted: bool, passp
             drop_memory_connection(db_path)
 
 
+def _prime_vault_merge_memory(staged_path: str, live_path: str, *, passphrase: str) -> sqlite3.Connection:
+    """Load the live workout store in memory under ``staged_path`` (sync staging; #424)."""
+    drop_memory_connection(staged_path)
+    if is_encrypted_fitness_envelope(live_path):
+        blob = _decrypt_fitness_envelope(live_path, passphrase)
+        conn = _memory_connection_from_blob(blob)
+    elif is_plain_sqlite_file(live_path):
+        conn = _connection_from_plain_file(live_path, timeout=10.0)
+    elif not os.path.isfile(live_path):
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+    else:
+        raise ValueError("Workout store on disk is not readable.")
+    _memory_by_path[staged_path] = conn
+    return conn
+
+
+def write_encrypted_fitness_envelope_file(
+    dest_path: str,
+    conn: sqlite3.Connection,
+    *,
+    passphrase: str,
+    salt_source_path: str,
+) -> None:
+    """Write an encrypted fitness envelope without installing over the live workout path."""
+    salt = _existing_salt(salt_source_path)
+    blob = _serialize_connection(conn)
+    to_write = _encrypt_fitness_blob(blob, passphrase, salt=salt)
+    os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
+    temp_path = f"{dest_path}{_ENCRYPTED_STAGING_SUFFIX}"
+    try:
+        if os.path.lexists(temp_path):
+            os.remove(temp_path)
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            json.dump(to_write, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.path.lexists(dest_path):
+            os.remove(dest_path)
+        os.replace(temp_path, dest_path)
+        _remove_fitness_sqlite_sidecars(dest_path)
+    except Exception:
+        if os.path.exists(temp_path):
+            with contextlib.suppress(OSError):
+                os.remove(temp_path)
+        raise
+
+
+def build_vault_sync_staged_fitness(
+    *,
+    live_path: str,
+    staged_path: str,
+    passphrase: str,
+    apply_merged: Callable[[Any], None],
+) -> None:
+    """Merge workouts in memory and stage only an encrypted envelope (#424)."""
+    if not passphrase:
+        raise PassphraseRequiredError("Passphrase required to stage encrypted workout store.")
+    if not fitness_vault_active():
+        configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    _prime_vault_merge_memory(staged_path, live_path, passphrase=passphrase)
+    try:
+        from progression.db import FitnessRepository
+
+        repo = FitnessRepository(db_path=staged_path)
+        repo.initialize()
+        with suppress_fitness_vault_autopersist():
+            apply_merged(repo)
+        conn = _memory_by_path.get(staged_path)
+        if conn is None:
+            raise RuntimeError("Staged workout merge lost in-memory store.")
+        write_encrypted_fitness_envelope_file(
+            staged_path,
+            conn,
+            passphrase=passphrase,
+            salt_source_path=live_path,
+        )
+    finally:
+        drop_memory_connection(staged_path)
+
+
 class PersistOnCommitConnection:
     """Wrap a SQLite connection to persist vault store after successful writes."""
 
@@ -870,6 +969,7 @@ class PersistOnCommitConnection:
         self._conn.commit()
         if (
             fitness_vault_active()
+            and not fitness_vault_autopersist_suppressed()
             and self._conn.total_changes > self._changes_before
         ):
             persist_vault_memory_connection(self._db_path)
