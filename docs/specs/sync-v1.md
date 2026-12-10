@@ -133,6 +133,7 @@ Registered top-level keys (implemented in #383):
       "last_incoming_record_hashes": { "<record_key>": "<content_hash>", … },
       "last_sync_at": "ISO-8601 max exported_at seen from this peer (UTC second precision; see merge rule 9)",
       "max_applied_export_seq": 42,
+      "max_applied_export_epoch": 1730000000,
       "applied_bundle_digests": ["<sha256 of canonical bundle JSON>", "… up to 64 recent"]
     }
   }
@@ -174,7 +175,7 @@ Registered top-level keys (implemented in #383):
 6. **Both-sided edit:** see notes rule and field rules below.
 7. **Deletes:** **absence-from-base** only — record present in base, missing from one side’s current view. Apply delete to todos/workouts **only if** the other side still matches base. **Never auto-delete a day entry** in v1 (missing day entry on one side is **not** a delete on the other).
 8. **No tombstones** in journal or bundle.
-9. **Replay:** applying the same bundle twice → no-op (idempotent). Each export from an install includes a monotonic integer **`export_seq`** (config on the exporter); the importer stores **`max_applied_export_seq`** per peer. For the same `exporter_device_id`, when the incoming `export_seq` is **≤ `max_applied_export_seq`** (or, for legacy bundles without `export_seq`, when `exported_at` is strictly older than `last_sync_at` at UTC second precision), the bundle is **stale**: if its digest is in `applied_bundle_digests`, refuse with `older_bundle`; otherwise **do not** silently overwrite newer local data — differing records become **keep-both** conflicts (`needs_review`) with local kept in the main slot until desktop review. A bundle with `export_seq` **greater** than `max_applied_export_seq` merges normally (including when `exported_at` lags due to exporter clock skew). Unparseable `exported_at` on a legacy stale check refuses when a prior `last_sync_at` exists. Same UTC second: identical bundle no-ops; differing same-second bundles merge normally when not stale. `last_sync_at` remains the max `exported_at` seen from that peer.
+9. **Replay:** applying the same bundle twice → no-op (idempotent). Each export includes monotonic **`export_seq`**; importers store **`max_applied_export_seq`** and **`max_applied_export_epoch`** (canonical UTC second of `exported_at`) per peer as the **high-water mark**. Stale when `export_seq` ≤ max seq **or** (legacy, no `export_seq`) when canonical export epoch ≤ max epoch — never silently overwrite newer data: **keep-both** review for differing records, local kept in the main slot; absence-from-base deletes are blocked on stale imports. If stale **and** canonical bundle digest is in `applied_bundle_digests` (64-entry cache, not authoritative), refuse `older_bundle`. `exported_at` is normalized to UTC `Z` for compare/digest. `export_seq` **greater** than max merges normally. Record-drop confirmation does not bypass stale/older guards. `last_sync_at` stores canonical max export time seen.
 10. **Symmetry:** `merge(A,B)` and `merge(B,A)` yield the same record set and conflict ids (given symmetric base handling).
 11. **Clock skew:** `created_at` and merge winners never use wall clock. `last_sync_at` is also for sync UI display, **except** the same-device bundle-level `older_bundle` guard in rule 9 (scoped to `exporter_device_id`, not cross-peer winner picking). A backward exporter clock must not refuse a genuinely newer bundle from that device.
 12. **Unknown fields** in bundle records: phone **ignores** on read and **preserves** on next export (forward-compatible).
@@ -252,3 +253,4 @@ Line-based three-way merge of `notes` against base:
 | 2026-12-06 | Expand merge fixture catalog (workout/symmetric pairs deferred to #384) |
 | 2026-12-10 | #428: same-device older-bundle guard; peer `applied_bundle_digests`; `last_sync_at` is max peer export time |
 | 2026-12-10 | #428 F-1: `export_seq` / `max_applied_export_seq`; stale out-of-order imports → keep-both review, not silent overwrite |
+| 2026-12-10 | #428: canonical `exported_at`; `max_applied_export_epoch` HWM; digest cap auxiliary only; stale blocks record-drop bypass |

@@ -63,6 +63,7 @@ class MergeResult:
     sync_state: dict[str, Any] = field(default_factory=dict)
     sync_conflicts_new: int = 0
     noop: bool = False
+    stale_peer_bundle: bool = False
     user_message: str | None = None
 
 
@@ -232,9 +233,41 @@ def _sync_instant_seconds(value: datetime) -> int:
     return int(value.timestamp())
 
 
+def canonical_exported_at_iso(bundle: dict[str, Any]) -> str:
+    raw = str(bundle.get("exported_at") or "").strip()
+    if not raw:
+        return raw
+    dt = _parse_sync_timestamp(raw)
+    if dt is None:
+        return raw
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def bundle_for_digest(bundle: dict[str, Any]) -> dict[str, Any]:
+    canon = copy.deepcopy(bundle)
+    canon["exported_at"] = canonical_exported_at_iso(bundle)
+    return canon
+
+
 def bundle_digest(bundle: dict[str, Any]) -> str:
-    payload = json.dumps(bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    payload = json.dumps(
+        bundle_for_digest(bundle),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def bundle_export_epoch_seconds(bundle: dict[str, Any]) -> int | None:
+    dt = _parse_sync_timestamp(canonical_exported_at_iso(bundle))
+    if dt is None:
+        return None
+    return _sync_instant_seconds(dt)
 
 
 def bundle_export_seq(bundle: dict[str, Any]) -> int | None:
@@ -252,45 +285,33 @@ def _normalized_hash_map(raw: dict[str, str] | None) -> dict[str, str]:
     return {str(k): str(v).lower() for k, v in (raw or {}).items()}
 
 
-def _legacy_export_timestamp_is_stale(
-    incoming_bundle: dict[str, Any],
-    *,
-    existing_sync_state: dict[str, Any] | None,
-    peer_id: str,
-) -> tuple[bool, MergeResult | None]:
-    """Legacy bundles without export_seq: stale when exported_at is older than last_sync_at."""
-    stored_sync_at = sync_state.peer_last_sync_at(existing_sync_state or {}, peer_id)
-    if not stored_sync_at:
-        return False, None
-    exported_at = str(incoming_bundle.get("exported_at") or "").strip()
-    exported_ts = _parse_sync_timestamp(exported_at)
-    stored_ts = _parse_sync_timestamp(stored_sync_at)
-    if exported_ts is None or stored_ts is None:
-        return False, MergeResult(
-            result="refused",
-            reason="older_bundle",
-            user_message=OLDER_PEER_BUNDLE_MSG,
-        )
-    if _sync_instant_seconds(exported_ts) < _sync_instant_seconds(stored_ts):
-        return True, None
-    return False, None
-
-
 def _peer_bundle_import_is_stale(
     incoming_bundle: dict[str, Any],
     *,
     existing_sync_state: dict[str, Any] | None,
     peer_id: str,
 ) -> tuple[bool, MergeResult | None]:
+    """True when incoming export order is at or below the peer high-water mark."""
     incoming_seq = bundle_export_seq(incoming_bundle)
     max_seq = sync_state.peer_max_applied_export_seq(existing_sync_state or {}, peer_id)
     if incoming_seq is not None and max_seq is not None:
         return incoming_seq <= max_seq, None
     if incoming_seq is not None:
         return False, None
-    return _legacy_export_timestamp_is_stale(
-        incoming_bundle, existing_sync_state=existing_sync_state, peer_id=peer_id
-    )
+
+    incoming_epoch = bundle_export_epoch_seconds(incoming_bundle)
+    max_epoch = sync_state.peer_max_applied_export_epoch(existing_sync_state or {}, peer_id)
+    if max_epoch is None:
+        return False, None
+    if incoming_epoch is None:
+        return False, MergeResult(
+            result="refused",
+            reason="older_bundle",
+            user_message=OLDER_PEER_BUNDLE_MSG,
+        )
+    if incoming_epoch < max_epoch:
+        return True, None
+    return False, None
 
 
 def _peer_bundle_import_gate(
@@ -966,9 +987,10 @@ def merge_sync_bundle(
             sync_state.peer_hashes(state_in, peer_id),
             record_snapshots=sync_state.peer_snapshots(state_in, peer_id) or None,
             last_incoming_record_hashes=incoming_norm,
-            last_sync_at=str(incoming_bundle.get("exported_at") or ""),
+            last_sync_at=canonical_exported_at_iso(incoming_bundle),
             applied_bundle_digest=bundle_digest(incoming_bundle),
             applied_export_seq=bundle_export_seq(incoming_bundle),
+            applied_export_epoch=bundle_export_epoch_seconds(incoming_bundle),
         )
         return MergeResult(
             result="merged",
@@ -1087,12 +1109,17 @@ def merge_sync_bundle(
 
         if in_base and incoming_item is None and local_item is not None:
             if local_matches_base:
-                merged_todos_items.pop(todo_id, None)
+                if stale_peer_bundle:
+                    merged_todos_items[todo_id] = copy.deepcopy(local_item)
+                else:
+                    merged_todos_items.pop(todo_id, None)
             else:
                 merged_todos_items[todo_id] = copy.deepcopy(local_item)
             continue
         if in_base and local_item is None and incoming_item is not None:
             if incoming_matches_base:
+                continue
+            if stale_peer_bundle:
                 continue
             merged_todos_items[todo_id] = copy.deepcopy(incoming_item)
             continue
@@ -1172,6 +1199,9 @@ def merge_sync_bundle(
             )
             if in_base and incoming_item is None and local_item is not None:
                 if local_matches_base:
+                    if stale_peer_bundle:
+                        target_map[record_id] = copy.deepcopy(local_item)
+                        continue
                     if parent_session_map is not None and incoming_parent_map is not None:
                         sid = str(local_item.get("session_id") or "")
                         if (
@@ -1350,9 +1380,10 @@ def merge_sync_bundle(
         merged_hashes,
         record_snapshots=merged_snapshots,
         last_incoming_record_hashes=incoming_hashes,
-        last_sync_at=str(incoming_bundle.get("exported_at") or ""),
+        last_sync_at=canonical_exported_at_iso(incoming_bundle),
         applied_bundle_digest=bundle_digest(incoming_bundle),
         applied_export_seq=bundle_export_seq(incoming_bundle),
+        applied_export_epoch=bundle_export_epoch_seconds(incoming_bundle),
     )
 
     noop = (
@@ -1375,6 +1406,7 @@ def merge_sync_bundle(
         sync_state=next_state,
         sync_conflicts_new=len(added),
         noop=noop,
+        stale_peer_bundle=stale_peer_bundle,
     )
 
 
@@ -1467,6 +1499,12 @@ def apply_bundle_merge_to_tracker(
         "exercises": outcome.exercises,
     }
     after_count = _count_records(outcome.entries, outcome.todos, after_view)
+    if outcome.stale_peer_bundle and after_count < before_count:
+        return MergeResult(
+            result="refused",
+            reason="older_bundle",
+            user_message=OLDER_PEER_BUNDLE_MSG,
+        )
     if after_count < before_count and not confirm_record_drop:
         return MergeResult(
             result="refused",

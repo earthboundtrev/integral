@@ -27,6 +27,9 @@ pytestmark = pytest.mark.usefixtures("_stub_tk_messageboxes")
 DEVICE_A = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 CAT = "Body & Presence"
 DATE = "2026-06-01"
+WORKOUT_FIXTURE = (
+    Path(__file__).resolve().parent / "fixtures" / "sync_v1" / "merge" / "workout_set_with_custom_exercise.json"
+)
 
 
 def _bundle(
@@ -309,3 +312,135 @@ def test_apply_refusal_leaves_encrypted_journal_unchanged(tmp_path, monkeypatch)
     assert after == before
     data = vault.load_data_file(journal_path, _PASS)
     assert data["entries"][DATE][CAT]["notes"] == "A newer"
+
+
+def test_case_a_never_applied_older_seq_flags_stale_review():
+    newer = _merge(_empty_local(), _bundle(exported_at="2026-06-10T12:00:02Z", notes="keep", export_seq=2))
+    older = _merge(
+        {"entries": newer.entries, "todos": newer.todos},
+        _bundle(exported_at="2026-06-10T12:00:00Z", notes="drop-me", export_seq=1),
+        sync_state_in=newer.sync_state,
+    )
+    assert older.stale_peer_bundle is True
+    assert older.entries[DATE][CAT]["notes"] == "keep"
+    assert older.sync_conflicts_new >= 1
+
+
+def test_case_b_stale_bundle_blocks_record_drop_even_with_confirm():
+    case = json.loads(WORKOUT_FIXTURE.read_text(encoding="utf-8"))
+    seeds = set(case.get("seed_exercise_ids") or [])
+    incoming = dict(case["incoming_bundle"])
+    incoming["exporter_device_id"] = DEVICE_A
+    incoming["export_seq"] = 2
+    incoming["exported_at"] = "2026-06-10T12:02:00Z"
+    incoming["day_entries"] = [
+        {
+            "date": DATE,
+            "category": CAT,
+            "rating": 7,
+            "checklist": {},
+            "metrics": {},
+            "notes": "with workout",
+        }
+    ]
+    first = sync_merge.merge_sync_bundle(
+        case["local"], {}, {}, incoming, seed_exercise_ids=seeds
+    )
+    assert first.workout_sessions
+    older = dict(incoming)
+    older["export_seq"] = 1
+    older["exported_at"] = "2026-06-10T12:00:00Z"
+    older["workout_sessions"] = []
+    older["workout_sets"] = []
+    older["exercises"] = []
+    older["day_entries"] = [
+        {
+            "date": DATE,
+            "category": CAT,
+            "rating": 7,
+            "checklist": {},
+            "metrics": {},
+            "notes": "older notes",
+        }
+    ]
+    local = {
+        **case["local"],
+        "entries": first.entries,
+        "workout_sessions": first.workout_sessions,
+        "workout_sets": first.workout_sets,
+        "exercises": first.exercises,
+    }
+    peer_id = DEVICE_A
+    second = sync_merge.merge_sync_bundle(
+        local,
+        sync_state.peer_hashes(first.sync_state, peer_id),
+        sync_state.peer_snapshots(first.sync_state, peer_id),
+        older,
+        existing_sync_state=first.sync_state,
+        seed_exercise_ids=seeds,
+    )
+    assert second.stale_peer_bundle is True
+    assert len(second.workout_sessions) == len(first.workout_sessions)
+    assert second.entries[DATE][CAT]["notes"] == "with workout"
+    assert second.sync_conflicts_new >= 1
+
+
+def test_case_c_replay_lower_seq_after_backward_clock_keeps_newer_notes():
+    mid = _merge(_empty_local(), _bundle(exported_at="2026-06-10T12:00:02Z", notes="v2", export_seq=2))
+    top = _merge(
+        {"entries": mid.entries, "todos": mid.todos},
+        _bundle(exported_at="2026-06-10T12:00:01Z", notes="v3", export_seq=3),
+        sync_state_in=mid.sync_state,
+    )
+    assert top.entries[DATE][CAT]["notes"] == "v3"
+    replay = _merge(
+        {"entries": top.entries, "todos": top.todos},
+        _bundle(exported_at="2026-06-10T12:00:00Z", notes="v1", export_seq=1),
+        sync_state_in=top.sync_state,
+    )
+    assert replay.entries[DATE][CAT]["notes"] == "v3"
+    assert replay.stale_peer_bundle or replay.sync_conflicts_new >= 1
+
+
+def test_case_d_high_water_survives_digest_cap_eviction():
+    state = None
+    local = _empty_local()
+    for seq in range(1, 67):
+        minute = seq % 60
+        hour = 12 + seq // 60
+        exported = f"2026-06-10T{hour:02d}:{minute:02d}:00Z"
+        out = _merge(
+            local,
+            _bundle(exported_at=exported, notes=f"note-{seq}", export_seq=seq),
+            sync_state_in=state,
+        )
+        local = {"entries": out.entries, "todos": out.todos}
+        state = out.sync_state
+    peer = state["peers"][DEVICE_A]
+    assert peer["max_applied_export_seq"] == 66
+    assert len(peer.get("applied_bundle_digests") or []) <= 64
+    replay_first = _merge(
+        local,
+        _bundle(exported_at="2026-06-10T12:00:00Z", notes="note-1", export_seq=1),
+        sync_state_in=state,
+    )
+    assert replay_first.entries[DATE][CAT]["notes"] == "note-66"
+    assert replay_first.stale_peer_bundle or replay_first.result == "refused"
+
+
+def test_case_e_exported_at_offset_spelling_does_not_bypass_guard():
+    first = _merge(
+        _empty_local(),
+        _bundle(exported_at="2026-06-10T17:00:00Z", notes="aligned", export_seq=1),
+    )
+    respelled = _bundle(exported_at="2026-06-10T12:00:00-05:00", notes="aligned", export_seq=1)
+    assert sync_merge.bundle_digest(_bundle(exported_at="2026-06-10T17:00:00Z", notes="aligned", export_seq=1)) == sync_merge.bundle_digest(
+        respelled
+    )
+    second = _merge(
+        {"entries": first.entries, "todos": first.todos},
+        respelled,
+        sync_state_in=first.sync_state,
+    )
+    assert second.noop is True or second.result == "refused"
+    assert first.entries[DATE][CAT]["notes"] == "aligned"

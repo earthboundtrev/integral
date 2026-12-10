@@ -68,6 +68,12 @@ def normalize_sync_state(stored: dict[str, Any] | None) -> dict[str, Any]:
                 peer_out["max_applied_export_seq"] = int(max_seq)
             except (TypeError, ValueError):
                 pass
+        max_epoch = peer_blob.get("max_applied_export_epoch")
+        if max_epoch is not None:
+            try:
+                peer_out["max_applied_export_epoch"] = int(max_epoch)
+            except (TypeError, ValueError):
+                pass
         digests_in = peer_blob.get("applied_bundle_digests")
         if isinstance(digests_in, list):
             digests_out = [str(d).lower() for d in digests_in if str(d).strip()]
@@ -175,6 +181,7 @@ def with_peer_hashes(
     last_sync_at: str | None = None,
     applied_bundle_digest: str | None = None,
     applied_export_seq: int | None = None,
+    applied_export_epoch: int | None = None,
 ) -> dict[str, Any]:
     state = normalize_sync_state(sync_state)
     peers = dict(state.get("peers") or {})
@@ -216,6 +223,15 @@ def with_peer_hashes(
             peer_body["max_applied_export_seq"] = max(prior_max, seq_val)
     elif prior_max >= 1:
         peer_body["max_applied_export_seq"] = prior_max
+    prior_epoch_raw = prior.get("max_applied_export_epoch")
+    try:
+        prior_epoch = int(prior_epoch_raw) if prior_epoch_raw is not None else 0
+    except (TypeError, ValueError):
+        prior_epoch = 0
+    if applied_export_epoch is not None:
+        peer_body["max_applied_export_epoch"] = max(prior_epoch, int(applied_export_epoch))
+    elif prior_epoch >= 1:
+        peer_body["max_applied_export_epoch"] = prior_epoch
     peers[str(peer_id)] = peer_body
     return {"format_version": SYNC_STATE_FORMAT_VERSION, "peers": peers}
 
@@ -252,6 +268,21 @@ def _max_sync_timestamp_iso(existing: str | None, incoming: str | None) -> str |
             best_secs = secs
             best = str(raw).strip()
     return best
+
+
+def peer_max_applied_export_epoch(sync_state: dict[str, Any], peer_id: str) -> int | None:
+    state = normalize_sync_state(sync_state)
+    peer = state.get("peers", {}).get(peer_id)
+    if not isinstance(peer, dict):
+        return None
+    raw = peer.get("max_applied_export_epoch")
+    if raw is None:
+        return None
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return val if val >= 0 else None
 
 
 def peer_max_applied_export_seq(sync_state: dict[str, Any], peer_id: str) -> int | None:
