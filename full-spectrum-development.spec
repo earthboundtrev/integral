@@ -1,5 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec — builds Integral.exe"""
+"""PyInstaller spec — builds Integral.exe.
+
+Keep hiddenimports in sync with tests/test_pyinstaller_hiddenimports.py (lazy sync pane,
+review, and pairing modules: #419).
+"""
 
 import os
 
