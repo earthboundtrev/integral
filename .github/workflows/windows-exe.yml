@@ -4,7 +4,15 @@ name: Windows EXE (PR)
 on:
   pull_request:
     branches: [main]
+    paths:
+      # Run when any changed file is not documentation-only (scripts/ci_docs_only_pr.py).
+      - ".cursor/**"
+      - "**"
+      - "!**/*.md"
+      - "!docs/**/*.md"
+      - "!tutorials/**/*.md"
   push:
+    branches: [main]
     tags:
       - "v*"
   workflow_dispatch:
@@ -30,6 +38,7 @@ jobs:
       INTEGRAL_PR_NUMBER: ${{ github.event.pull_request.number }}
       INTEGRAL_TAG_NAME: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
       INTEGRAL_IS_TAG_RELEASE: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && '1' || '' }}
+      INTEGRAL_IS_MAIN_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '' }}
     outputs:
       integral_version: ${{ steps.release_meta.outputs.integral_version }}
       integral_prerelease: ${{ steps.release_meta.outputs.integral_prerelease }}
@@ -87,14 +96,18 @@ jobs:
         run: python scripts/ci_verify_production_exe.py dist/Integral.exe
 
       - name: Build onefile exe (CI test data folder)
-        if: env.INTEGRAL_IS_TAG_RELEASE != '1'
+        if: env.INTEGRAL_IS_TAG_RELEASE != '1' && env.INTEGRAL_IS_MAIN_PUSH != '1'
         shell: pwsh
         env:
           INTEGRAL_CI_BUILD: "1"
         run: ./build-onefile.ps1
 
       - name: Smoke test exe (test-data folder)
-        if: steps.release_meta.outcome == 'success' || env.INTEGRAL_IS_TAG_RELEASE != '1'
+        if: >-
+          ${{
+            env.INTEGRAL_IS_MAIN_PUSH != '1'
+            && (steps.release_meta.outcome == 'success' || env.INTEGRAL_IS_TAG_RELEASE != '1')
+          }}
         shell: pwsh
         run: ./scripts/ci_smoke_windows_exe.ps1 -ExePath dist/Integral.exe -Seconds 35
 
@@ -106,7 +119,7 @@ jobs:
         run: ./scripts/ci_package_release_exe.ps1 -AppVersion $env:INTEGRAL_APP_VERSION
 
       - name: Bundle artifact files (BUILD.txt, Run-Test.cmd)
-        if: env.INTEGRAL_IS_TAG_RELEASE != '1'
+        if: env.INTEGRAL_IS_TAG_RELEASE != '1' && env.INTEGRAL_IS_MAIN_PUSH != '1'
         id: artifact
         shell: pwsh
         run: ./scripts/ci_bundle_pr_build.ps1
@@ -122,7 +135,7 @@ jobs:
           "name=$name" >> $env:GITHUB_OUTPUT
 
       - name: Upload PR build bundle
-        if: env.INTEGRAL_IS_TAG_RELEASE != '1'
+        if: env.INTEGRAL_IS_TAG_RELEASE != '1' && env.INTEGRAL_IS_MAIN_PUSH != '1'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.artifact.outputs.name }}

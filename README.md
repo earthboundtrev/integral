@@ -123,9 +123,13 @@ There is a **native Kotlin** phone app in [`android/`](android/) (Jetpack Compos
 
 **Build and install:** step-by-step commands, permissions, and security notes are in [android/README.md](android/README.md). CI assembles and unit-tests the app via [`.github/workflows/android.yml`](.github/workflows/android.yml) when `android/` changes. Policy: [ADR-010](docs/adr/010-private-device-sync.md) (device-to-device sync), [ADR-011](docs/adr/011-android-kotlin-companion-spike.md) (Kotlin stack).
 
+### CI policy (documentation-only pull requests)
+
+**docs-only PRs skip full tests** — pull requests whose changed files are all documentation-only (Markdown outside `.cursor/`, plus `docs/**/*.md` and `tutorials/**/*.md`; see `scripts/ci_docs_only_pr.py`) do not run the full Windows pytest + exe build on the PR. **main runs the full suite after merge** on every push to `main`. **When unsure, run the tests** locally or include a non-doc path so CI runs on the PR.
+
 ### Download a PR build (Windows)
 
-Every pull request to `main` runs a **Windows EXE** job. When it succeeds:
+Pull requests that include application or workflow changes run a **Windows EXE** job. When it succeeds:
 
 1. Open the PR on GitHub → **Checks** → **Windows EXE (PR)** (or the **Actions** tab).
 2. Download the artifact named `integral-pr<N>-<8-char-sha>` (7-day retention; sha is the **PR head** commit). It contains `Integral.exe`, `BUILD.txt` (`app_version`, merge `commit`, `pr_head_commit`, build time), and `Run-Test.cmd`. See `docs/WINDOWS_PR_BUILD_CHECKLIST.md` for manual QA and **NEEDS-WINDOWS** Tk tests.
