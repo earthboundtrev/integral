@@ -70,7 +70,7 @@ def display_edited_suffix(
 ) -> str:
     if source == INCOMING_SOURCE_LABEL:
         if review_copy.item_is_stale_older_review(item):
-            return "older sync file"
+            return review_copy.EDITED_DURING_SYNC
         ts = sync_pane_copy.latest_last_sync_at(sync_state)
         if ts:
             local = sync_pane_copy.format_sync_instant_for_display(ts)

@@ -33,7 +33,14 @@ SYNC_STRENGTH_NOTE = (
     "Anyone who gets this file can try to open it. Its strength depends on your passphrase, "
     "especially on a USB stick or shared folder."
 )
-SYNC_WRONG_FILE_MSG = "This file isn't a valid Integral sync file."
+SYNC_WRONG_FILE_MSG = (
+    "This file isn't a valid Integral sync file. "
+    "Export a new sync file on your other device, then try again."
+)
+SYNC_WRONG_PASSPHRASE_MSG = (
+    "That passphrase didn't open this sync file. "
+    "Type the passphrase from the device that made the file, then try again."
+)
 
 SYNC_LOCAL_DEVICE_ID_KEY = "sync_local_device_id"
 SYNC_EXPORT_SEQ_KEY = "sync_export_seq"
@@ -170,10 +177,9 @@ def decrypt_sync_container(data: bytes, passphrase: str) -> bytes:
     try:
         return backup._unpack_encrypted_backup(data, normalized)
     except WrongPassphraseError as exc:
-        raise SyncFileRefused("wrong_passphrase", str(exc)) from exc
+        raise SyncFileRefused("wrong_passphrase", SYNC_WRONG_PASSPHRASE_MSG) from exc
     except ValueError as exc:
-        message = str(exc) or SYNC_WRONG_FILE_MSG
-        raise SyncFileRefused("invalid_container", message) from exc
+        raise SyncFileRefused("invalid_container", SYNC_WRONG_FILE_MSG) from exc
 
 
 def parse_sync_inner_zip(zip_bytes: bytes) -> dict[str, Any]:

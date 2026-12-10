@@ -65,6 +65,8 @@ def test_stale_older_review_copy_and_headings():
         item=item,
     )
     assert review_copy.SIDE_OLDER_SYNC_FILE_PREFIX in heading
+    assert heading.count("older sync file") == 1
+    assert heading.endswith(review_copy.EDITED_DURING_SYNC)
     choice = resolve.rating_choice_for_item(item)
     assert choice is not None
     assert choice.default_label == "from sync file"

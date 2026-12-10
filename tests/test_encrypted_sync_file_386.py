@@ -144,7 +144,7 @@ def test_wrong_passphrase_changes_nothing(vault_on_profile, tmp_path):
     tracker.entries["2026-12-02"] = {
         "Emotional Wellbeing": {"rating": 1, "checklist": {}, "metrics": {}, "notes": "local"}
     }
-    with pytest.raises(sync_file_io.SyncFileRefused, match="didn't work"):
+    with pytest.raises(sync_file_io.SyncFileRefused, match="didn't open this sync file"):
         sync_file_io.import_sync_file(tracker, out, passphrase="wrong-passphrase-xx", repo=repo)
     assert hashlib.sha256(open(journal_path, "rb").read()).hexdigest() == before_journal
     assert hashlib.sha256(open(db_path, "rb").read()).hexdigest() == before_db
