@@ -340,6 +340,7 @@ def atomic_apply_sync_merge(
             ledger.commit()
         except Exception:
             if ledger.is_finished():
+                # Crash between install and mark is accepted; folder may stay unmarked.
                 safety_backup.mark_pre_sync_backup_good(pre_sync_folder)
                 _apply_outcome_to_tracker(tracker, outcome)
                 _refresh_tracker_after_workout_apply(tracker, outcome)
@@ -350,6 +351,7 @@ def atomic_apply_sync_merge(
                 reason="install_failed",
                 user_message="Sync could not finish. Your data was not changed.",
             )
+        # Crash between install and mark is accepted; folder may stay unmarked.
         safety_backup.mark_pre_sync_backup_good(pre_sync_folder)
         _apply_outcome_to_tracker(tracker, outcome)
         _refresh_tracker_after_workout_apply(tracker, outcome)

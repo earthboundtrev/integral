@@ -132,12 +132,36 @@ def _pre_sync_last_good_record_path() -> str:
     return os.path.join(safety_backups_dir(), PRE_SYNC_LAST_GOOD_RECORD)
 
 
+def _parse_pre_sync_last_good_basename(text: str) -> str | None:
+    """Return a safe pre-sync folder basename from sidecar text, or None."""
+    if not text:
+        return None
+    line = text.splitlines()[0].strip()
+    if not line or line != os.path.basename(line):
+        return None
+    if ".." in line or "/" in line or "\\" in line:
+        return None
+    if not line.startswith(PRE_SYNC_BACKUP_DIR_PREFIX):
+        return None
+    if len(line) <= len(PRE_SYNC_BACKUP_DIR_PREFIX):
+        return None
+    return line
+
+
 def _folder_from_last_good_record() -> str | None:
     record_path = _pre_sync_last_good_record_path()
     try:
-        with open(record_path, encoding="utf-8") as handle:
-            basename = handle.read().strip()
+        with open(record_path, "rb") as handle:
+            raw_bytes = handle.read()
     except OSError:
+        return None
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    try:
+        basename = _parse_pre_sync_last_good_basename(text)
+    except (ValueError, TypeError):
         return None
     if not basename:
         return None
@@ -205,9 +229,10 @@ def prune_pre_sync_backups(*, keep: int = PRE_SYNC_BACKUP_MAX_KEPT) -> None:
         return
     paths.sort(key=lambda item: item[0], reverse=True)
     newest = paths[0][1]
-    last_good = _last_good_pre_sync_folder()
     keep_set = {newest}
-    if last_good:
+    last_good = _last_good_pre_sync_folder()
+    # Only reserve a slot when the folder exists (markers or valid sidecar path).
+    if last_good and os.path.isdir(last_good):
         keep_set.add(last_good)
     for _mtime, folder in paths:
         if folder in keep_set:

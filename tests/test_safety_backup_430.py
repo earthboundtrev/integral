@@ -249,6 +249,61 @@ def test_interrupted_atomic_apply_leaves_pre_sync_unmarked(temp_app):
     assert safety_backup._last_good_pre_sync_folder() is None
 
 
+def _write_sidecar_raw(directory: str, payload: bytes) -> None:
+    path = os.path.join(directory, safety_backup.PRE_SYNC_LAST_GOOD_RECORD)
+    with open(path, "wb") as handle:
+        handle.write(payload)
+
+
+def test_invalid_utf8_sidecar_does_not_break_prune_or_sync(temp_app):
+    directory = safety_backup.safety_backups_dir()
+    _write_sidecar_raw(directory, b"\xff\xfe" + b"pre-sync-not-utf8\n")
+    _make_pre_sync_folder(directory, f"{safety_backup.PRE_SYNC_BACKUP_DIR_PREFIX}ok0")
+    safety_backup.prune_pre_sync_backups()
+    assert safety_backup._folder_from_last_good_record() is None
+    assert safety_backup._last_good_pre_sync_folder() is None
+    tracker, outcome, case, repo = _workout_merge_tracker_and_outcome(temp_app)
+    result = sync_atomic_apply.atomic_apply_sync_merge(
+        tracker,
+        outcome,
+        case["incoming_bundle"],
+        repo=repo,
+    )
+    assert result.result == "merged"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"../pre-sync-evil\n",
+        b"pre-sync-ok/../../tmp\n",
+        b"not-a-pre-sync-folder\n",
+        b"/abs/pre-sync-nope\n",
+    ],
+)
+def test_sidecar_non_basename_treated_as_no_record(temp_app, payload):
+    directory = safety_backup.safety_backups_dir()
+    _write_sidecar_raw(directory, payload)
+    assert safety_backup._folder_from_last_good_record() is None
+
+
+def test_missing_folder_sidecar_does_not_consume_keep_slot(temp_app):
+    directory = safety_backup.safety_backups_dir()
+    for index in range(safety_backup.PRE_SYNC_BACKUP_MAX_KEPT + 3):
+        folder = _make_pre_sync_folder(
+            directory,
+            f"{safety_backup.PRE_SYNC_BACKUP_DIR_PREFIX}slot{index}",
+        )
+        os.utime(folder, (index + 1.0, index + 1.0))
+    _write_sidecar_raw(
+        directory,
+        f"{safety_backup.PRE_SYNC_BACKUP_DIR_PREFIX}ghost-missing\n".encode("utf-8"),
+    )
+    safety_backup.prune_pre_sync_backups()
+    remaining = safety_backup._pre_sync_backup_dirs()
+    assert len(remaining) == safety_backup.PRE_SYNC_BACKUP_MAX_KEPT
+
+
 def test_prune_still_leaves_before_restore_alone(temp_app):
     directory = safety_backup.safety_backups_dir()
     restore_zip = os.path.join(directory, "before-restore-keep430.zip")
