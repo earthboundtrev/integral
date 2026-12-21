@@ -195,13 +195,24 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     restore_link.configure(command=tracker.show_backup)
 
     listener_var = tk.StringVar(value=copy.LISTENER_QUIET_LINE)
+    listener_row = ttk.Frame(main_body)
+    listener_row.pack(fill=tk.X, padx=20, pady=(8, 16))
     ttk.Label(
-        main_body,
+        listener_row,
         textvariable=listener_var,
         style="Muted.TLabel",
-        wraplength=560,
-    ).pack(anchor="w", padx=20, pady=(8, 16))
+        wraplength=480,
+    ).pack(side=tk.LEFT, anchor="w", fill=tk.X, expand=True)
+    unpair_link = ttk.Label(
+        listener_row,
+        text=copy.UNPAIR_THIS_PHONE_LABEL,
+        foreground=theme.get("link", "#2563EB"),
+        cursor="hand2",
+    )
     state["listener_var"] = listener_var
+    bind_unpair = (state.get("pairing_state") or {}).get("bind_unpair_link")
+    if callable(bind_unpair):
+        bind_unpair(unpair_link)
 
     status_row = ttk.Frame(main_body)
     status_row.pack(fill=tk.X, padx=20, pady=(0, 8))
