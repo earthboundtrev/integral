@@ -42,7 +42,11 @@ def _find_by_text(parent: tk.Misc, text: str):
     return None
 
 
-def _find_label_by_textvariable(parent: tk.Misc, expected: str):
+def _find_label_for_stringvar(parent: tk.Misc, var: tk.StringVar):
+    """Match labels bound to a StringVar (portable across Tk hosts)."""
+    var_keys = {str(var)}
+    if getattr(var, "_name", None):
+        var_keys.add(var._name)
     for widget in _walk_widgets(parent):
         if not isinstance(widget, (ttk.Label, tk.Label)):
             continue
@@ -50,13 +54,8 @@ def _find_label_by_textvariable(parent: tk.Misc, expected: str):
             tv_name = widget.cget("textvariable")
         except tk.TclError:
             continue
-        if not tv_name:
-            continue
-        try:
-            if str(widget.tk.globalgetvar(tv_name)) == expected:
-                return widget
-        except tk.TclError:
-            continue
+        if tv_name in var_keys:
+            return widget
     return None
 
 
@@ -207,10 +206,11 @@ def test_pairing_panel_not_below_listener_and_cancel(sync_layout_env):
     _pump_tk(root)
 
     title = _find_by_text(parent, copy.PAIRING_CONNECT_TITLE)
-    listener_lbl = _find_label_by_textvariable(parent, copy.LISTENER_QUIET_LINE)
+    listener_lbl = _find_label_for_stringvar(parent, pane_state["listener_var"])
     cancel_btn = _find_by_text(parent, "Cancel")
     assert title is not None
     assert listener_lbl is not None
+    assert pane_state["listener_var"].get() == copy.LISTENER_QUIET_LINE
     assert cancel_btn is not None
 
     title_top, _ = _widget_band_in_content(title, pane_state["scroll_content"])
