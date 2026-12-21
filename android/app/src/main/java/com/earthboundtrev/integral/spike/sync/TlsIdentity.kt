@@ -11,8 +11,8 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.PrivateKey
-import java.security.Security
 import java.security.cert.X509Certificate
+import java.util.Base64
 import java.util.Date
 import java.util.concurrent.TimeUnit
 
@@ -23,11 +23,7 @@ data class TlsIdentity(
 )
 
 object TlsIdentityFactory {
-    init {
-        if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
-            Security.addProvider(BouncyCastleProvider())
-        }
-    }
+    private val bcProvider = BouncyCastleProvider()
 
     fun generate(deviceLabel: String = "Integral Phone Sync"): TlsIdentity {
         val keyPair = KeyPairGenerator.getInstance("RSA").apply {
@@ -61,7 +57,7 @@ object TlsIdentityFactory {
             parser.readObject()
         }
         val converter = org.bouncycastle.openssl.jcajce.JcaPEMKeyConverter()
-            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+            .setProvider(bcProvider)
         return when (pem) {
             is org.bouncycastle.openssl.PEMKeyPair ->
                 converter.getPrivateKey(pem.privateKeyInfo)
@@ -85,16 +81,16 @@ object TlsIdentityFactory {
             keyPair.public,
         )
         val signer = JcaContentSignerBuilder("SHA256WithRSA")
-            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+            .setProvider(bcProvider)
             .build(keyPair.private)
         val holder = builder.build(signer)
         return JcaX509CertificateConverter()
-            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
+            .setProvider(bcProvider)
             .getCertificate(holder)
     }
 
     private fun certToPem(cert: X509Certificate): String {
-        val b64 = android.util.Base64.encodeToString(cert.encoded, android.util.Base64.NO_WRAP)
+        val b64 = Base64.getEncoder().encodeToString(cert.encoded)
         return buildString {
             append("-----BEGIN CERTIFICATE-----\n")
             b64.chunked(64).forEach { append(it).append('\n') }
@@ -103,7 +99,7 @@ object TlsIdentityFactory {
     }
 
     private fun keyToPem(privateKey: PrivateKey): String {
-        val b64 = android.util.Base64.encodeToString(privateKey.encoded, android.util.Base64.NO_WRAP)
+        val b64 = Base64.getEncoder().encodeToString(privateKey.encoded)
         return buildString {
             append("-----BEGIN PRIVATE KEY-----\n")
             b64.chunked(64).forEach { append(it).append('\n') }
