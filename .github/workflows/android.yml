@@ -42,3 +42,15 @@ jobs:
           chmod +x gradlew scripts/check_forbidden_deps.sh
           ./gradlew assembleDebug testDebugUnitTest --no-daemon --stacktrace
           ./scripts/check_forbidden_deps.sh
+
+      - name: Resolve APK artifact name
+        id: apk_artifact
+        run: echo "name=integral-android-debug-${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.apk_artifact.outputs.name }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+          if-no-files-found: error
