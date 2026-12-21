@@ -251,8 +251,9 @@ def mount_phone_pairing(
             child.destroy()
         _pack_panel(confirm_frame)
         confirm_name_var.set(pending.display_name)
-        pending_match["code"] = pending.match_code
-        match_var.set(pending.match_code)
+        code_text = str(pending.match_code or "")
+        pending_match["code"] = code_text
+        match_var.set(code_text)
         ttk.Label(confirm_frame, text=copy.PAIRING_CONFIRM_TITLE, style="Title.TLabel").pack(
             anchor="w"
         )
@@ -268,7 +269,7 @@ def mount_phone_pairing(
         code_host.pack(anchor="w", pady=12)
         tk.Label(
             code_host,
-            textvariable=match_var,
+            text=code_text,
             font=code_font,
             bg=theme.get("card_bg", theme.get("bg", "#FFFFFF")),
             fg=theme.get("fg", "#111827"),
