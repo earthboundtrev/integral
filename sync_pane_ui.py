@@ -131,15 +131,17 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
     def _noop_paired_changed() -> None:
         pass
 
+    actions = ttk.Frame(main_body)
     pairing_state = pairing_ui.mount_phone_pairing(
         main_body,
         tracker,
         pane_state=state,
         on_paired_changed=_noop_paired_changed,
+        panel_pack_before=actions,
     )
     state["pairing_state"] = pairing_state
-
-    actions = ttk.Frame(main_body)
+    state["scroll_canvas"] = canvas
+    state["scroll_content"] = content
     actions.pack(fill=tk.X, padx=20, pady=(0, 8))
     sync_now_btn = ttk.Button(actions, text=copy.SYNC_NOW_LABEL, state=tk.DISABLED)
     sync_now_btn.pack(side=tk.LEFT, padx=(0, 8))
