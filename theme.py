@@ -220,6 +220,13 @@ def apply_theme(root: tk.Misc, theme: dict) -> None:
     style.configure(".", background=bg, foreground=fg, font=FONTS["body"])
     style.configure("TFrame", background=bg)
     style.configure("Surface.TFrame", background=surface)
+    style.configure(
+        "Card.TFrame",
+        background=surface,
+        bordercolor=theme["card_border"],
+        relief="solid",
+        borderwidth=1,
+    )
     style.configure("TLabel", background=bg, foreground=fg)
     style.configure("Title.TLabel", background=bg, foreground=fg, font=FONTS["title"])
     style.configure("Heading.TLabel", background=bg, foreground=fg, font=FONTS["heading"])

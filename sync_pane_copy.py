@@ -45,7 +45,7 @@ PAIRING_CONFIRM_BODY = (
 PAIRING_CONFIRM_YES = "Yes, connect it"
 PAIRING_CONFIRM_NO = "No, cancel"
 PAIRING_CONNECTED = (
-    "Connected to {name}. Match code {match_code}. You won't need to scan again."
+    "Connected to {name}. Match code {match_code}. You won't need to pair again."
 )
 UNPAIR_CONFIRM_TITLE = "Unpair this phone?"
 UNPAIR_CONFIRM_BODY = (
@@ -56,7 +56,7 @@ UNPAIR_ACTION = "Unpair phone"
 UNPAIR_THIS_PHONE_LABEL = "Unpair this phone"
 NOT_PAIRED_YET = "Not paired yet"
 CONNECT_PHONE_LABEL = "Connect a phone…"
-PAIRED_PHONE_MATCH_LABEL = "Match code"
+PAIRED_PHONE_DEVICE_LABEL = "Device code"
 PAIRED_PHONE_CONNECTED_LABEL = "Connected"
 LISTENER_COUNTDOWN = "Listening… {seconds}s remaining"
 SYNC_NOW_LABEL = "Sync now"

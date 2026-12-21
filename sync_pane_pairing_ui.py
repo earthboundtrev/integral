@@ -69,12 +69,12 @@ def mount_phone_pairing(
 
     def _peer_card_text(peer: pairing_store.PairedPeer) -> tuple[str, str, str]:
         title = f"Phone: {peer.display_name}"
-        match_line = (
-            f"{copy.PAIRED_PHONE_MATCH_LABEL}: "
+        device_line = (
+            f"{copy.PAIRED_PHONE_DEVICE_LABEL}: "
             f"{pairing_store.format_short_fingerprint(peer.cert_fingerprint)}"
         )
         connected = copy.format_paired_connected_line(peer.pinned_at)
-        return title, match_line, connected
+        return title, device_line, connected
 
     def _set_phone_summary_visible(visible: bool) -> None:
         if visible:
@@ -86,14 +86,17 @@ def mount_phone_pairing(
 
     def _select_peer(device_id: str | None) -> None:
         ui["selected_device_id"] = device_id
+        peers = pairing_store.list_paired_peers()
+        highlight = len(peers) > 1
         for child in phone_cards_host.winfo_children():
             if not isinstance(child, ttk.Frame):
                 continue
             peer_id = getattr(child, "_integral_peer_id", None)
             try:
-                child.configure(
-                    style="Surface.TFrame" if peer_id != device_id else "Card.TFrame"
-                )
+                if highlight and peer_id == device_id:
+                    child.configure(style="Card.TFrame")
+                else:
+                    child.configure(style="Surface.TFrame")
             except tk.TclError:
                 pass
 
@@ -134,15 +137,19 @@ def mount_phone_pairing(
                 card = ttk.Frame(phone_cards_host, style="Surface.TFrame", padding=10)
                 card.pack(fill=tk.X, pady=(0, 6))
                 card._integral_peer_id = peer.device_id  # noqa: SLF001 — test + selection
-                title, match_line, connected = _peer_card_text(peer)
-                ttk.Label(card, text=title).pack(anchor="w")
-                ttk.Label(card, text=match_line, style="Muted.TLabel").pack(anchor="w")
-                ttk.Label(card, text=connected, style="Muted.TLabel").pack(anchor="w")
+                title, device_line, connected = _peer_card_text(peer)
+                title_lbl = ttk.Label(card, text=title, style="OnSurface.TLabel")
+                title_lbl.pack(anchor="w")
+                device_lbl = ttk.Label(card, text=device_line, style="OnSurfaceMuted.TLabel")
+                device_lbl.pack(anchor="w")
+                ttk.Label(card, text=connected, style="OnSurfaceMuted.TLabel").pack(anchor="w")
                 if len(peers) > 1:
-                    card.bind(
-                        "<Button-1>",
-                        lambda _e, pid=peer.device_id: _select_peer(pid),
-                    )
+
+                    def _bind_select(widget: tk.Misc, pid: str) -> None:
+                        widget.bind("<Button-1>", lambda _e, d=pid: _select_peer(d))
+
+                    for widget in (card, title_lbl, device_lbl):
+                        _bind_select(widget, peer.device_id)
             _select_peer(selected)
             if unpair_link is not None:
                 try:

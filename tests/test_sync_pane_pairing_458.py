@@ -95,6 +95,15 @@ def sync_pane_env(tmp_path, monkeypatch):
     root.destroy()
 
 
+def test_unpair_link_hidden_when_not_paired(sync_pane_env):
+    tracker, parent, root, _passphrase = sync_pane_env
+    mount_sync_pane(parent, tracker)
+    root.update_idletasks()
+    unpair_link = _find_by_text(parent, copy.UNPAIR_THIS_PHONE_LABEL)
+    assert unpair_link is not None
+    assert not unpair_link.winfo_ismapped()
+
+
 def test_pairing_panel_text_code_no_qr_placeholder(sync_pane_env, monkeypatch):
     tracker, parent, root, _passphrase = sync_pane_env
     listener = sync_net.shared_listener()
@@ -118,7 +127,7 @@ def test_pairing_panel_text_code_no_qr_placeholder(sync_pane_env, monkeypatch):
     assert _find_by_text(parent, copy.PAIRING_FALLBACK_LABEL) is not None
 
 
-def test_paired_phone_listed_once_with_unpair_link(sync_pane_env):
+def test_paired_phone_listed_once_with_unpair_link(sync_pane_env, monkeypatch):
     tracker, parent, root, passphrase = sync_pane_env
     peer = _fake_peer(passphrase)
     short_fp = pairing_store.format_short_fingerprint(peer.cert_fingerprint)
@@ -128,10 +137,21 @@ def test_paired_phone_listed_once_with_unpair_link(sync_pane_env):
 
     assert _find_by_text(parent, "Unpair all") is None
     assert _find_by_text(parent, "Unpair") is None
-    assert _find_by_text(parent, copy.UNPAIR_THIS_PHONE_LABEL) is not None
+    unpair_link = _find_by_text(parent, copy.UNPAIR_THIS_PHONE_LABEL)
+    assert unpair_link is not None
+    assert unpair_link.winfo_ismapped()
     assert _count_labels_containing(parent, peer.display_name) == 1
     assert _count_labels_containing(parent, short_fp) == 1
     assert _find_by_text(parent, f"Phone: {peer.display_name}") is not None
+
+    monkeypatch.setattr(
+        "sync_pane_pairing_ui.messagebox.askyesno",
+        lambda *_a, **_k: True,
+    )
+    unpair_link.event_generate("<Button-1>")
+    pump_tk(root)
+    assert not pairing_store.list_paired_peers()
+    assert not unpair_link.winfo_ismapped()
 
 
 def test_confirm_match_code_uses_large_font(sync_pane_env):
