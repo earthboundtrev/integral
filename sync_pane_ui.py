@@ -561,4 +561,8 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
         "import_btn": import_btn,
         "sync_now_btn": sync_now_btn,
     }
+    pairing = state.get("pairing_state") or {}
+    refresh_peers = pairing.get("refresh")
+    if callable(refresh_peers):
+        refresh_peers()
     return state
