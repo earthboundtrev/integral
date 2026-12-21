@@ -25,10 +25,10 @@ PAIRING_CONNECT_TITLE = "Connect your phone"
 PAIRING_ONE_TIME = "one time only"
 PAIRING_STEP_WIFI = "1. Put your phone and this computer on the same Wi-Fi."
 PAIRING_STEP_PHONE = (
-    "2. On your phone: open Integral → Sync → Connect to your computer, then Scan QR."
+    "2. On your phone: open Integral → Sync → Connect to your computer."
 )
-PAIRING_STEP_QR = "3. Point your phone at this QR:"
-PAIRING_FALLBACK_LABEL = "Can't scan? Copy or type this on your phone:"
+PAIRING_STEP_CODE = "3. Copy or type this pairing code on your phone:"
+PAIRING_FALLBACK_LABEL = "Pairing code (one-time):"
 PAIRING_INVITE_NOTE = (
     "Works once, expires in about 2 minutes. A copy is cleared when you leave this screen."
 )
@@ -53,9 +53,11 @@ UNPAIR_CONFIRM_BODY = (
 )
 UNPAIR_KEEP = "Keep connected"
 UNPAIR_ACTION = "Unpair phone"
+UNPAIR_THIS_PHONE_LABEL = "Unpair this phone"
 NOT_PAIRED_YET = "Not paired yet"
 CONNECT_PHONE_LABEL = "Connect a phone…"
-UNPAIR_ALL_LABEL = "Unpair all"
+PAIRED_PHONE_MATCH_LABEL = "Match code"
+PAIRED_PHONE_CONNECTED_LABEL = "Connected"
 LISTENER_COUNTDOWN = "Listening… {seconds}s remaining"
 SYNC_NOW_LABEL = "Sync now"
 EXPORT_FILE_LABEL = "Export file…"
@@ -144,6 +146,15 @@ def format_sync_instant_for_display(iso_text: str | None) -> str | None:
     from sync_time_display import format_sync_instant_local
 
     return format_sync_instant_local(iso_text)
+
+
+def format_paired_connected_line(pinned_at_iso: str | None) -> str:
+    local = format_sync_instant_for_display(str(pinned_at_iso or "").strip() or None)
+    if local:
+        return f"{PAIRED_PHONE_CONNECTED_LABEL}: {local}"
+    if pinned_at_iso:
+        return f"{PAIRED_PHONE_CONNECTED_LABEL}: {pinned_at_iso}"
+    return f"{PAIRED_PHONE_CONNECTED_LABEL}: —"
 
 
 def format_last_sync_line(exported_at_iso: str | None) -> str:

@@ -152,11 +152,16 @@ def test_connect_panel_visible_without_manual_scroll(sync_layout_env):
     _pump_tk(root)
 
     title = _find_by_text(parent, copy.PAIRING_CONNECT_TITLE)
-    qr_hint = _find_by_text(parent, "[ QR code — use the long string below if you can't scan ]")
+    code_label = _find_by_text(parent, copy.PAIRING_FALLBACK_LABEL)
     assert title is not None
-    assert qr_hint is not None
+    assert code_label is not None
     assert _intersects_viewport(title, canvas, content)
-    assert _intersects_viewport(qr_hint, canvas, content)
+    assert _intersects_viewport(code_label, canvas, content)
+    assert _find_by_text(parent, copy.PAIRING_STEP_CODE) is not None
+    assert (
+        _find_by_text(parent, "[ QR code — use the long string below if you can't scan ]")
+        is None
+    )
 
 
 @pytest.mark.parametrize("sync_layout_env", [(900, 600), (1200, 800)], indirect=True)

@@ -15,6 +15,9 @@ import ui_scroll
 if TYPE_CHECKING:
     from personal_dev_tracker import PersonalDevelopmentTracker
 
+_MATCH_CODE_FONT_SIZE = 26
+_PAIRING_CODE_QR_PLACEHOLDER = "[ QR code — use the long string below if you can't scan ]"
+
 
 def mount_phone_pairing(
     parent: tk.Misc,
@@ -27,49 +30,74 @@ def mount_phone_pairing(
     """Phone row + pairing panels; stops listener on destroy."""
     theme = tracker.theme
     listener = sync_net.shared_listener()
-    ui: dict[str, Any] = {"mode": "summary"}
+    ui: dict[str, Any] = {"mode": "summary", "selected_device_id": None}
 
-    def _phone_status_text() -> str:
-        peers = pairing_store.list_paired_peers()
-        if not peers:
-            return copy.NOT_PAIRED_YET
-        lines = [
-            f"{p.display_name} · {pairing_store.format_short_fingerprint(p.cert_fingerprint)}"
-            for p in peers
-        ]
-        return "\n".join(lines)
-
-    phone_row = ttk.Frame(parent)
-    phone_row.pack(fill=tk.X, padx=20, pady=(4, 8))
-    ttk.Label(phone_row, text="Phone", style="Muted.TLabel").pack(anchor="w")
-    phone_status_var = tk.StringVar(value=_phone_status_text())
-    ttk.Label(phone_row, textvariable=phone_status_var, wraplength=520).pack(
-        anchor="w", pady=(2, 0)
+    phone_section = ttk.Frame(parent)
+    phone_section.pack(fill=tk.X, padx=20, pady=(4, 8))
+    ttk.Label(phone_section, text="Phone", style="Muted.TLabel").pack(anchor="w")
+    phone_summary_var = tk.StringVar(value=copy.NOT_PAIRED_YET)
+    phone_summary_lbl = ttk.Label(
+        phone_section, textvariable=phone_summary_var, wraplength=520
     )
+    phone_cards_host = ttk.Frame(phone_section)
 
     pairing_frame = ttk.Frame(parent)
     confirm_frame = ttk.Frame(parent)
-    peer_list_frame = ttk.Frame(parent)
 
     phone_actions = ttk.Frame(parent)
     phone_actions.pack(fill=tk.X, padx=20, pady=(0, 4))
     connect_btn = ttk.Button(phone_actions, text=copy.CONNECT_PHONE_LABEL)
-    connect_btn.pack(side=tk.LEFT, padx=(0, 8))
-    unpair_all_btn = ttk.Button(phone_actions, text=copy.UNPAIR_ALL_LABEL)
-    unpair_all_btn.pack(side=tk.LEFT)
-    peer_actions = ttk.Frame(parent)
-    peer_actions.pack(fill=tk.X, padx=20, pady=(0, 4))
 
     invite_var = tk.StringVar(value="")
     countdown_var = tk.StringVar(value="")
     match_var = tk.StringVar(value="")
     confirm_name_var = tk.StringVar(value="")
 
+    unpair_link: tk.Misc | None = None
+
+    def bind_unpair_link(widget: tk.Misc) -> None:
+        nonlocal unpair_link
+        unpair_link = widget
+        try:
+            widget.configure(cursor="hand2")
+        except tk.TclError:
+            pass
+        widget.bind("<Button-1>", lambda _e: unpair_selected())
+
     def _passphrase() -> str:
         return getattr(tracker, "vault_passphrase", None) or ""
 
+    def _peer_card_text(peer: pairing_store.PairedPeer) -> tuple[str, str, str]:
+        title = f"Phone: {peer.display_name}"
+        match_line = (
+            f"{copy.PAIRED_PHONE_MATCH_LABEL}: "
+            f"{pairing_store.format_short_fingerprint(peer.cert_fingerprint)}"
+        )
+        connected = copy.format_paired_connected_line(peer.pinned_at)
+        return title, match_line, connected
+
+    def _set_phone_summary_visible(visible: bool) -> None:
+        if visible:
+            phone_summary_lbl.pack(anchor="w", pady=(2, 0))
+            phone_cards_host.pack_forget()
+        else:
+            phone_summary_lbl.pack_forget()
+            phone_cards_host.pack(anchor="w", fill=tk.X, pady=(2, 0))
+
+    def _select_peer(device_id: str | None) -> None:
+        ui["selected_device_id"] = device_id
+        for child in phone_cards_host.winfo_children():
+            if not isinstance(child, ttk.Frame):
+                continue
+            peer_id = getattr(child, "_integral_peer_id", None)
+            try:
+                child.configure(
+                    style="Surface.TFrame" if peer_id != device_id else "Card.TFrame"
+                )
+            except tk.TclError:
+                pass
+
     def _refresh_phone_status() -> None:
-        phone_status_var.set(_phone_status_text())
         peers = pairing_store.list_paired_peers()
         widgets = pane_state.get("widgets") or {}
         sync_now_btn = widgets.get("sync_now_btn")
@@ -79,27 +107,56 @@ def mount_phone_pairing(
             except tk.TclError:
                 pass
         connect_btn.configure(state=tk.DISABLED if peers else tk.NORMAL)
-        unpair_all_btn.configure(state=tk.NORMAL if peers else tk.DISABLED)
-        for child in peer_actions.winfo_children():
+        if peers:
+            connect_btn.pack_forget()
+        elif not connect_btn.winfo_ismapped():
+            connect_btn.pack(side=tk.LEFT, padx=(0, 8))
+
+        for child in phone_cards_host.winfo_children():
             child.destroy()
-        for peer in peers:
-            row = ttk.Frame(peer_actions)
-            row.pack(fill=tk.X, pady=2)
-            ttk.Label(
-                row,
-                text=f"{peer.display_name} · {pairing_store.format_short_fingerprint(peer.cert_fingerprint)}",
-            ).pack(side=tk.LEFT)
-            ttk.Button(
-                row,
-                text="Unpair",
-                command=lambda pid=peer.device_id: unpair_one(pid),
-            ).pack(side=tk.RIGHT)
+
+        if not peers:
+            phone_summary_var.set(copy.NOT_PAIRED_YET)
+            _set_phone_summary_visible(True)
+            ui["selected_device_id"] = None
+            if unpair_link is not None:
+                try:
+                    unpair_link.pack_forget()
+                except tk.TclError:
+                    pass
+        else:
+            _set_phone_summary_visible(False)
+            selected = ui.get("selected_device_id")
+            peer_ids = {p.device_id for p in peers}
+            if selected not in peer_ids:
+                selected = peers[0].device_id
+            for peer in peers:
+                card = ttk.Frame(phone_cards_host, style="Surface.TFrame", padding=10)
+                card.pack(fill=tk.X, pady=(0, 6))
+                card._integral_peer_id = peer.device_id  # noqa: SLF001 — test + selection
+                title, match_line, connected = _peer_card_text(peer)
+                ttk.Label(card, text=title).pack(anchor="w")
+                ttk.Label(card, text=match_line, style="Muted.TLabel").pack(anchor="w")
+                ttk.Label(card, text=connected, style="Muted.TLabel").pack(anchor="w")
+                if len(peers) > 1:
+                    card.bind(
+                        "<Button-1>",
+                        lambda _e, pid=peer.device_id: _select_peer(pid),
+                    )
+            _select_peer(selected)
+            if unpair_link is not None:
+                try:
+                    unpair_link.configure(text=copy.UNPAIR_THIS_PHONE_LABEL)
+                    if not unpair_link.winfo_ismapped():
+                        unpair_link.pack(side=tk.RIGHT, anchor="e", padx=(8, 0))
+                except tk.TclError:
+                    pass
+
         on_paired_changed()
 
     def _hide_panels() -> None:
         pairing_frame.pack_forget()
         confirm_frame.pack_forget()
-        peer_list_frame.pack_forget()
 
     def _pack_panel(frame: tk.Misc) -> None:
         pack_kw: dict[str, Any] = {"fill": tk.X, "padx": 20, "pady": (0, 8)}
@@ -149,21 +206,18 @@ def mount_phone_pairing(
 
     def _show_pairing_panel() -> None:
         _hide_panels()
+        for child in pairing_frame.winfo_children():
+            child.destroy()
         _pack_panel(pairing_frame)
         ttk.Label(pairing_frame, text=copy.PAIRING_CONNECT_TITLE, style="Title.TLabel").pack(
             anchor="w"
         )
         ttk.Label(pairing_frame, text=copy.PAIRING_ONE_TIME, style="Muted.TLabel").pack(anchor="w")
-        for line in (copy.PAIRING_STEP_WIFI, copy.PAIRING_STEP_PHONE, copy.PAIRING_STEP_QR):
+        for line in (copy.PAIRING_STEP_WIFI, copy.PAIRING_STEP_PHONE, copy.PAIRING_STEP_CODE):
             ttk.Label(pairing_frame, text=line, wraplength=560).pack(anchor="w", pady=(2, 0))
-        qr_box = ttk.Label(
-            pairing_frame,
-            text="[ QR code — use the long string below if you can't scan ]",
-            relief="solid",
-            padding=8,
+        ttk.Label(pairing_frame, text=copy.PAIRING_FALLBACK_LABEL, wraplength=560).pack(
+            anchor="w", pady=(8, 0)
         )
-        qr_box.pack(anchor="w", pady=8)
-        ttk.Label(pairing_frame, text=copy.PAIRING_FALLBACK_LABEL, wraplength=560).pack(anchor="w")
         invite_entry = ttk.Entry(pairing_frame, textvariable=invite_var, width=72)
         invite_entry.pack(fill=tk.X, pady=4)
 
@@ -187,6 +241,8 @@ def mount_phone_pairing(
 
     def _show_confirm_panel(pending: sync_net.PendingPairing) -> None:
         _hide_panels()
+        for child in confirm_frame.winfo_children():
+            child.destroy()
         _pack_panel(confirm_frame)
         confirm_name_var.set(pending.display_name)
         pending_match["code"] = pending.match_code
@@ -196,11 +252,23 @@ def mount_phone_pairing(
         )
         body = copy.PAIRING_CONFIRM_BODY.format(name=pending.display_name)
         ttk.Label(confirm_frame, text=body, wraplength=560).pack(anchor="w", pady=(4, 0))
-        ttk.Label(
+        code_font = (theme.get("font_family", "Segoe UI"), _MATCH_CODE_FONT_SIZE, "bold")
+        code_host = tk.Frame(
             confirm_frame,
-            text=match_var.get(),
-            font=(theme.get("font_family", "Segoe UI"), 14, "bold"),
-        ).pack(anchor="w", pady=8)
+            highlightbackground=theme.get("card_border", theme.get("border", "#CBD5E1")),
+            highlightthickness=2,
+            bd=0,
+        )
+        code_host.pack(anchor="w", pady=12)
+        tk.Label(
+            code_host,
+            textvariable=match_var,
+            font=code_font,
+            bg=theme.get("card_bg", theme.get("bg", "#FFFFFF")),
+            fg=theme.get("fg", "#111827"),
+            padx=16,
+            pady=12,
+        ).pack()
         actions = ttk.Frame(confirm_frame)
         actions.pack(fill=tk.X)
         ttk.Button(actions, text=copy.PAIRING_CONFIRM_YES, command=accept_pairing).pack(
@@ -302,23 +370,16 @@ def mount_phone_pairing(
         pairing_store.unpair_peer(device_id)
         _refresh_phone_status()
 
-    def unpair_all() -> None:
-        if not pairing_store.list_paired_peers():
-            return
-        if not messagebox.askyesno(
-            copy.UNPAIR_CONFIRM_TITLE,
-            copy.UNPAIR_CONFIRM_BODY,
-            parent=tracker.root,
-            default=messagebox.NO,
-        ):
-            return
-        if not _vault_ready():
-            return
-        pairing_store.unpair_all(_passphrase())
-        _refresh_phone_status()
+    def unpair_selected() -> None:
+        device_id = ui.get("selected_device_id")
+        if not device_id:
+            peers = pairing_store.list_paired_peers()
+            if not peers:
+                return
+            device_id = peers[0].device_id
+        unpair_one(device_id)
 
     connect_btn.configure(command=start_pairing)
-    unpair_all_btn.configure(command=unpair_all)
 
     def on_destroy(_event: tk.Event) -> None:
         listener.set_confirm_callback(None)
@@ -326,6 +387,8 @@ def mount_phone_pairing(
         _stop_listener()
 
     parent.bind("<Destroy>", on_destroy, add="+")
+    phone_summary_lbl.pack(anchor="w", pady=(2, 0))
+    connect_btn.pack(side=tk.LEFT, padx=(0, 8))
     _refresh_phone_status()
 
     ui.update(
@@ -333,6 +396,10 @@ def mount_phone_pairing(
             "start_pairing": start_pairing,
             "stop_listener": _stop_listener,
             "refresh": _refresh_phone_status,
+            "bind_unpair_link": bind_unpair_link,
+            "unpair_selected": unpair_selected,
+            "pairing_code_font_size": _MATCH_CODE_FONT_SIZE,
+            "pairing_qr_placeholder": _PAIRING_CODE_QR_PLACEHOLDER,
         }
     )
     return ui
