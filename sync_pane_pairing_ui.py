@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from personal_dev_tracker import PersonalDevelopmentTracker
 
 _MATCH_CODE_FONT_SIZE = 26
-_PAIRING_CODE_QR_PLACEHOLDER = "[ QR code — use the long string below if you can't scan ]"
 
 
 def mount_phone_pairing(
@@ -406,7 +405,6 @@ def mount_phone_pairing(
             "bind_unpair_link": bind_unpair_link,
             "unpair_selected": unpair_selected,
             "pairing_code_font_size": _MATCH_CODE_FONT_SIZE,
-            "pairing_qr_placeholder": _PAIRING_CODE_QR_PLACEHOLDER,
         }
     )
     return ui
