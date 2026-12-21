@@ -231,6 +231,37 @@ def refresh_scroll_region(canvas: tk.Canvas, inner: tk.Misc) -> None:
         canvas.configure(scrollregion=bbox)
 
 
+def scroll_widget_into_view(
+    canvas: tk.Canvas,
+    widget: tk.Misc,
+    *,
+    content: tk.Misc | None = None,
+    margin_px: int = 8,
+) -> None:
+    """Scroll a vertically scrollable canvas so widget intersects the viewport."""
+    try:
+        widget.update_idletasks()
+        canvas.update_idletasks()
+        bbox = canvas.bbox("all")
+        if not bbox:
+            return
+        content_h = max(bbox[3] - bbox[1], 1)
+        origin = content if content is not None else widget.master
+        frame_y = widget.winfo_rooty() - origin.winfo_rooty()
+        frame_h = max(widget.winfo_height(), 1)
+        view_top_frac, view_bottom_frac = canvas.yview()
+        top_px = view_top_frac * content_h
+        bottom_px = view_bottom_frac * content_h
+        if frame_y < top_px:
+            canvas.yview_moveto(max(0.0, (frame_y - margin_px) / content_h))
+        elif frame_y + frame_h > bottom_px:
+            canvas.yview_moveto(
+                max(0.0, min(1.0, (frame_y - margin_px) / content_h))
+            )
+    except tk.TclError:
+        pass
+
+
 def configure_treeview_scroll(tree) -> None:
     """Ensure a Treeview scrolls with its scrollbar and mouse wheel."""
     bind_mousewheel(tree, tree.yview)

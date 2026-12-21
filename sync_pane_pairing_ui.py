@@ -10,6 +10,7 @@ import sync_file_io
 import sync_net
 import sync_pane_copy as copy
 import sync_pairing_store as pairing_store
+import ui_scroll
 
 if TYPE_CHECKING:
     from personal_dev_tracker import PersonalDevelopmentTracker
@@ -21,6 +22,7 @@ def mount_phone_pairing(
     *,
     pane_state: dict[str, Any],
     on_paired_changed: Callable[[], None],
+    panel_pack_before: tk.Misc | None = None,
 ) -> dict[str, Any]:
     """Phone row + pairing panels; stops listener on destroy."""
     theme = tracker.theme
@@ -99,6 +101,34 @@ def mount_phone_pairing(
         confirm_frame.pack_forget()
         peer_list_frame.pack_forget()
 
+    def _pack_panel(frame: tk.Misc) -> None:
+        pack_kw: dict[str, Any] = {"fill": tk.X, "padx": 20, "pady": (0, 8)}
+        if panel_pack_before is not None:
+            frame.pack(before=panel_pack_before, **pack_kw)
+        else:
+            frame.pack(**pack_kw)
+
+    def _scroll_panel_into_view(widget: tk.Misc) -> None:
+        canvas = pane_state.get("scroll_canvas")
+        content = pane_state.get("scroll_content")
+        if canvas is None:
+            return
+
+        def _run() -> None:
+            try:
+                if not canvas.winfo_exists() or not widget.winfo_exists():
+                    return
+                if content is not None:
+                    ui_scroll.refresh_scroll_region(canvas, content)
+                ui_scroll.scroll_widget_into_view(
+                    canvas, widget, content=content
+                )
+            except tk.TclError:
+                pass
+
+        _run()
+        parent.after_idle(_run)
+
     def _stop_listener() -> None:
         listener.stop()
         invite_var.set("")
@@ -119,7 +149,7 @@ def mount_phone_pairing(
 
     def _show_pairing_panel() -> None:
         _hide_panels()
-        pairing_frame.pack(fill=tk.X, padx=20, pady=(0, 8))
+        _pack_panel(pairing_frame)
         ttk.Label(pairing_frame, text=copy.PAIRING_CONNECT_TITLE, style="Title.TLabel").pack(
             anchor="w"
         )
@@ -151,12 +181,13 @@ def mount_phone_pairing(
         row = ttk.Frame(pairing_frame)
         row.pack(fill=tk.X, pady=(8, 0))
         ttk.Button(row, text="Cancel (Esc)", command=cancel_pairing).pack(side=tk.LEFT)
+        _scroll_panel_into_view(pairing_frame)
 
     pending_match: dict[str, str] = {"code": ""}
 
     def _show_confirm_panel(pending: sync_net.PendingPairing) -> None:
         _hide_panels()
-        confirm_frame.pack(fill=tk.X, padx=20, pady=(0, 8))
+        _pack_panel(confirm_frame)
         confirm_name_var.set(pending.display_name)
         pending_match["code"] = pending.match_code
         match_var.set(pending.match_code)
@@ -176,6 +207,7 @@ def mount_phone_pairing(
             side=tk.LEFT, padx=(0, 8)
         )
         ttk.Button(actions, text=copy.PAIRING_CONFIRM_NO, command=reject_pairing).pack(side=tk.LEFT)
+        _scroll_panel_into_view(confirm_frame)
 
     def _vault_ready() -> bool:
         try:
