@@ -3080,7 +3080,9 @@ class PersonalDevelopmentTracker:
         dialog.minsize(520, 480)
         dialog.configure(bg=self.theme["bg"])
         dialog.transient(self.root)
-        dialog.grab_set()
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(self, dialog)
 
         cat_data = self.categories[cat_name]
         today = datetime.now().strftime("%Y-%m-%d")
@@ -4539,6 +4541,7 @@ class PersonalDevelopmentTracker:
                 app_settings=self.settings,
                 on_graph_settings_changed=self._save_graph_settings,
                 host=win,
+                tracker=self,
             )
 
         run_deferred_toplevel_build(
@@ -4566,6 +4569,7 @@ class PersonalDevelopmentTracker:
             app_settings=self.settings,
             on_graph_settings_changed=self._save_graph_settings,
             initial_tab="ai_insight",
+            tracker=self,
         )
 
     def _show_ai_insight(self, *, default_days: int = 7) -> None:
@@ -4773,7 +4777,9 @@ class PersonalDevelopmentTracker:
         editor.minsize(720, 480)
         editor.configure(bg=self.theme["bg"])
         editor.transient(self.root)
-        editor.grab_set()
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(self, editor)
 
         working = json.loads(json.dumps(self.categories))
 

@@ -416,7 +416,9 @@ class MoreMenuPopup:
             self._place_near_anchor()
             self.window.deiconify()
             try:
-                self.window.grab_set()
+                from ui_modal_grab import modal_grab_set
+
+                modal_grab_set(self.tracker, self.window)
                 self._had_grab = True
             except tk.TclError:
                 self._had_grab = False
@@ -779,7 +781,9 @@ class MoreMenuPopup:
         if self._had_grab:
             try:
                 if self.window.winfo_exists():
-                    self.window.grab_release()
+                    from ui_modal_grab import release_modal_grab_for
+
+                    release_modal_grab_for(self.tracker, self.window)
             except tk.TclError:
                 pass
             self._had_grab = False

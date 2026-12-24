@@ -162,6 +162,9 @@ def open_quick_capture_panel(tracker: PersonalDevelopmentTracker) -> tk.Toplevel
                 rebuild = getattr(tracker, "_qc_rebuild_todos", None)
                 if rebuild:
                     rebuild()
+                from ui_modal_grab import register_topmost_modeless
+
+                register_topmost_modeless(tracker, existing)
                 return existing
         except tk.TclError:
             pass
@@ -172,7 +175,9 @@ def open_quick_capture_panel(tracker: PersonalDevelopmentTracker) -> tk.Toplevel
     win.title("Quick Capture")
     win.geometry("420x720")
     win.configure(bg=theme["bg"])
-    win.attributes("-topmost", True)
+    from ui_modal_grab import register_topmost_modeless
+
+    register_topmost_modeless(tracker, win)
     win.resizable(True, True)
 
     def on_close() -> None:
@@ -1104,10 +1109,9 @@ def _pick_category_for_todo_dialog(
     wire_dialog_accent_keys(dlg, complete_btn, cancel_btn=cancel_btn)
     dlg.protocol("WM_DELETE_WINDOW", cancel)
     dlg.bind("<Destroy>", lambda e: _notify_closed() if e.widget is dlg else None)
-    try:
-        dlg.grab_set()
-    except tk.TclError:
-        pass
+    from ui_modal_grab import modal_grab_set
+
+    modal_grab_set(tracker, dlg, parent=parent)
     cat_combo.focus_set()
 
 
@@ -1265,6 +1269,10 @@ def _show_deep_work_shield_dialog(tracker: PersonalDevelopmentTracker, *, parent
 def close_quick_capture_panel(tracker: PersonalDevelopmentTracker) -> None:
     win = getattr(tracker, "_quick_capture_win", None)
     tracker._quick_capture_win = None
+    if win is not None:
+        from ui_modal_grab import unregister_topmost_modeless
+
+        unregister_topmost_modeless(tracker, win)
     if win is None:
         return
     try:

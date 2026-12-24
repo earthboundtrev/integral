@@ -129,6 +129,7 @@ a = Analysis(
         "autostart_windows",
         "today_build_errors",
         "ui_accent",
+        "ui_modal_grab",
         "ui_scroll",
         "ui_theme",
         "integral_io",
