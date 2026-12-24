@@ -233,11 +233,38 @@ def _ordered_fitness_recovery_candidates(
     return [path for _key, path in ranked]
 
 
+_FITNESS_RESTORE_SNAP_SUFFIX = ".pre-restore-snap"
+_FITNESS_ROLLBACK_MARKER_BASENAME = ".integral-restore-rollback-pending.json"
+
+
+def _fitness_bak_recovery_deferred(container_dir: str, live_path: str) -> bool:
+    """True when a restore snap or rollback marker must run before ``.bak`` recovery."""
+    snap_path = f"{live_path}{_FITNESS_RESTORE_SNAP_SUFFIX}"
+    if os.path.isfile(snap_path):
+        return True
+    marker_path = os.path.join(container_dir, _FITNESS_ROLLBACK_MARKER_BASENAME)
+    if not os.path.isfile(marker_path):
+        return False
+    try:
+        with open(marker_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict):
+            return True
+        artifacts = payload.get("artifacts")
+        if not isinstance(artifacts, list):
+            return True
+        return "fitness.db" in artifacts
+    except (OSError, json.JSONDecodeError, TypeError):
+        return True
+
+
 def _recover_fitness_db_from_interrupted_save(container_dir: str) -> bool:
     """Restore missing live workout store from staging or ``.bak`` before open."""
     _try_recover_fitness_db_from_install_hold(container_dir)
     live_path = os.path.join(container_dir, "fitness.db")
     if os.path.isfile(live_path):
+        return False
+    if _fitness_bak_recovery_deferred(container_dir, live_path):
         return False
     for candidate in _ordered_fitness_recovery_candidates(container_dir, live_path):
         try:

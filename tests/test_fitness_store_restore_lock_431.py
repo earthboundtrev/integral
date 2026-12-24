@@ -10,7 +10,9 @@ import pytest
 
 pytest.importorskip("cryptography")
 
+from backup_dialog_ui import sweep_pre_restore_journal_snaps_at_startup
 from progression.fitness_store_io import (
+    _fitness_bak_recovery_deferred,
     _ordered_fitness_recovery_candidates,
     _recover_fitness_db_from_interrupted_save,
     _remove_mismatched_fitness_backup,
@@ -41,6 +43,30 @@ def _seed_plain(path: str) -> None:
     finally:
         mem.close()
     gc.collect()
+
+
+def _seed_plain_tag(path: os.PathLike[str] | str, tag: bytes) -> None:
+    header = b"SQLite format 3\x00"
+    with open(path, "wb") as handle:
+        handle.write(header + b"\x00" * 80 + tag)
+
+
+def _patch_journal_sweep_targets(monkeypatch, tmp_path) -> None:
+    data_file = tmp_path / "data.json"
+    if not data_file.exists():
+        data_file.write_text("{}", encoding="utf-8")
+    import vault
+
+    monkeypatch.setattr(
+        vault,
+        "iter_journal_sweep_targets",
+        lambda **kwargs: [(str(data_file), str(tmp_path))],
+    )
+
+
+def _run_startup_sweep_sequence() -> None:
+    sweep_pre_restore_journal_snaps_at_startup()
+    sweep_fitness_save_artifacts_at_startup()
 
 
 def test_encrypted_save_survives_transient_replace_lock(tmp_path, monkeypatch):
@@ -334,3 +360,60 @@ def test_recovery_rejects_symlink_candidates(tmp_path):
 
     assert _recover_fitness_db_from_interrupted_save(container) is False
     assert not live_path.exists()
+
+
+def test_bak_recovery_deferred_while_pre_restore_snap_present_plain(tmp_path):
+    live = tmp_path / "fitness.db"
+    bak = tmp_path / "fitness.db.bak"
+    snap = tmp_path / "fitness.db.pre-restore-snap"
+    _seed_plain_tag(bak, b"stale-bak-workouts")
+    _seed_plain_tag(snap, b"snap-newer-workouts")
+    assert not live.exists()
+    assert _fitness_bak_recovery_deferred(str(tmp_path), str(live))
+    assert _recover_fitness_db_from_interrupted_save(str(tmp_path)) is False
+    assert not live.exists()
+
+
+def test_startup_sweep_restores_snap_not_stale_bak_plain(tmp_path, monkeypatch):
+    live = tmp_path / "fitness.db"
+    bak = tmp_path / "fitness.db.bak"
+    snap = tmp_path / "fitness.db.pre-restore-snap"
+    aside = tmp_path / "fitness.db.unreadable-test-aside"
+    _seed_plain_tag(bak, b"stale-bak-workouts")
+    _seed_plain_tag(snap, b"snap-newer-workouts")
+    _seed_plain_tag(aside, b"interrupted-live")
+    assert not live.exists()
+    _patch_journal_sweep_targets(monkeypatch, tmp_path)
+
+    _run_startup_sweep_sequence()
+
+    assert live.is_file()
+    assert b"snap-newer-workouts" in live.read_bytes()
+    assert not snap.exists()
+
+
+def test_startup_sweep_restores_snap_not_stale_bak_encrypted(tmp_path, monkeypatch):
+    live = tmp_path / "fitness.db"
+    bak = tmp_path / "fitness.db.bak"
+    snap = tmp_path / "fitness.db.pre-restore-snap"
+    passphrase = "vault-pass-snap-priority"
+    _encrypted_journal_profile(tmp_path)
+    _seed_plain(str(live))
+    prepare_plain_sqlite_for_encrypt_migration(str(live))
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    migrate_plain_to_encrypted_if_needed(str(live), passphrase=passphrase)
+    clear_all_memory_connections()
+    os.replace(live, bak)
+    assert is_encrypted_fitness_envelope(str(bak))
+    _seed_plain_tag(snap, b"snap-newer-workouts-enc")
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    assert not live.exists()
+    _patch_journal_sweep_targets(monkeypatch, tmp_path)
+
+    _run_startup_sweep_sequence()
+
+    assert live.is_file()
+    assert b"snap-newer-workouts-enc" in live.read_bytes()
+    assert not snap.exists()
+    assert bak.is_file()
+    assert is_encrypted_fitness_envelope(str(bak))

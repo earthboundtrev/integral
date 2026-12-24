@@ -289,15 +289,13 @@ class PersonalDevelopmentTracker:
 
         sweep_journal_save_artifacts_at_startup()
 
-        from progression.fitness_store_io import sweep_fitness_save_artifacts_at_startup
-
-        sweep_fitness_save_artifacts_at_startup()
-
         from backup import sweep_replace_aside_pending_at_startup
         from backup_dialog_ui import sweep_pre_restore_journal_snaps_at_startup
+        from progression.fitness_store_io import sweep_fitness_save_artifacts_at_startup
 
         sweep_replace_aside_pending_at_startup()
         sweep_pre_restore_journal_snaps_at_startup()
+        sweep_fitness_save_artifacts_at_startup()
 
         if encrypted_journal_envelope_path(self.data_path) and not prompt_vault_unlock(self):
             messagebox.showerror("Locked", "Cannot open encrypted journal without passphrase.")
