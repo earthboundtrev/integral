@@ -1,5 +1,7 @@
 """Fitness progression UI and testable helpers."""
 
+from __future__ import annotations
+
 from datetime import datetime
 
 import storage
@@ -2021,6 +2023,114 @@ def open_new_session_dialog(
     return dialog
 
 
+def open_placement_dialog(
+    parent,
+    *,
+    program: dict,
+    repo: FitnessRepository,
+    settings: dict,
+    on_fitness_settings_changed,
+    refresh_list,
+    tracker=None,
+    grab_parent=None,
+) -> tk.Toplevel:
+    """Set Starting Step placement dialog (sequential CC-style programs)."""
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    import ui_scroll
+    from progression.fitness_settings import PLACEMENT_WARNING
+    from progression.placement import apply_program_placement, program_key
+    from ui_wrapped_checkbutton import (
+        bind_label_wraplength,
+        create_wrapped_checkbutton_row,
+        guarded_dialog_build,
+    )
+
+    dialog, inner, footer, _canvas, _refresh = ui_scroll.create_dialog_shell(
+        parent,
+        title=f"Set Starting Step — {program['title']}",
+        geometry="560x480",
+        minsize=(480, 360),
+        grab=True,
+        tracker=tracker,
+        grab_parent=grab_parent or parent,
+    )
+    with guarded_dialog_build(dialog, modal_grab=True):
+        warning = ttk.Label(
+            inner, text=PLACEMENT_WARNING, style="Muted.TLabel", justify=tk.LEFT
+        )
+        warning.pack(anchor="w", fill=tk.X, padx=16, pady=(16, 12))
+
+        step_values = [step.get("step") for step in program["steps"] if step.get("step")]
+        current = next(
+            (
+                step.get("step")
+                for step in program["steps"]
+                if step.get("status") in {"available", "in_progress"}
+            ),
+            step_values[0] if step_values else 1,
+        )
+        step_var = tk.IntVar(master=dialog, value=current or 1)
+        ttk.Label(inner, text="I am currently working at step:").pack(anchor="w", padx=16)
+        ttk.Spinbox(
+            inner,
+            from_=min(step_values) if step_values else 1,
+            to=max(step_values) if step_values else 10,
+            textvariable=step_var,
+            width=8,
+        ).pack(anchor="w", padx=16, pady=6)
+
+        confirm_var = tk.BooleanVar(master=dialog, value=False)
+        _row, confirm_chk, confirm_lbl = create_wrapped_checkbutton_row(
+            inner,
+            text=(
+                "I have prior training experience and understand the risks of skipping foundational work"
+            ),
+            variable=confirm_var,
+        )
+        _row.pack(anchor="w", fill=tk.X, padx=16, pady=12)
+
+        bind_label_wraplength(warning, confirm_lbl)
+
+        def apply_placement() -> None:
+            if not confirm_var.get():
+                messagebox.showwarning(
+                    "Confirm experience",
+                    "Please confirm you understand the risks before overriding placement.",
+                    parent=dialog,
+                )
+                return
+            target = int(step_var.get())
+            apply_program_placement(repo, program["source_book"], program["family"], target)
+            key = program_key(program["source_book"], program["family"])
+            placements = dict(settings.get("placements") or {})
+            placements[key] = target
+            settings["placements"] = placements
+            repo.fitness_settings = settings
+            if on_fitness_settings_changed:
+                on_fitness_settings_changed(settings)
+            dialog.destroy()
+            refresh_list()
+            messagebox.showinfo(
+                "Placement updated",
+                f"Set {program['title']} to step {target}. Earlier steps marked complete; later steps stay locked.",
+                parent=parent,
+            )
+
+        cancel_placement_btn = ttk.Button(footer, text="Cancel", command=dialog.destroy)
+        cancel_placement_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        apply_btn = ttk.Button(
+            footer, text="Apply Placement", style="Accent.TButton", command=apply_placement
+        )
+        apply_btn.pack(side=tk.RIGHT)
+        from ui_accent import wire_dialog_accent_keys
+
+        wire_dialog_accent_keys(dialog, apply_btn, cancel_btn=cancel_placement_btn)
+
+    return dialog
+
+
 def show_fitness_window(
     root,
     on_session_saved=None,
@@ -2042,11 +2152,10 @@ def show_fitness_window(
     from progression.engine import exercise_log_allowed
     from progression.fitness_settings import (
         LOCK_BYPASS_WARNING,
-        PLACEMENT_WARNING,
         get_fitness_settings,
         progression_locks_enabled,
     )
-    from progression.placement import apply_program_placement, is_sequential_program, program_key
+    from progression.placement import is_sequential_program
     from progression.video_catalog import get_exercise_video, open_exercise_video
 
     settings = get_fitness_settings({"fitness": fitness_settings or {}})
@@ -2339,7 +2448,7 @@ def show_fitness_window(
 
         wire_dialog_accent_keys(dialog, save_settings_btn, cancel_btn=cancel_settings_btn)
 
-    def open_placement_dialog():
+    def open_placement_from_selection():
         selected = tree.selection()
         program = None
         if selected and selected[0].startswith("prog:"):
@@ -2373,77 +2482,16 @@ def show_fitness_window(
             )
             return
 
-        dialog, inner, footer, _canvas, _refresh = ui_scroll.create_dialog_shell(
+        open_placement_dialog(
             win,
-            title=f"Set Starting Step — {program['title']}",
-            geometry="560x480",
-            minsize=(480, 360),
-            grab=True,
+            program=program,
+            repo=repo,
+            settings=settings,
+            on_fitness_settings_changed=on_fitness_settings_changed,
+            refresh_list=refresh_list,
             tracker=tracker,
             grab_parent=win,
         )
-
-        ttk.Label(inner, text=PLACEMENT_WARNING, wraplength=500, style="Muted.TLabel").pack(
-            anchor="w", padx=16, pady=(16, 12)
-        )
-
-        step_values = [step.get("step") for step in program["steps"] if step.get("step")]
-        current = next(
-            (step.get("step") for step in program["steps"] if step.get("status") in {"available", "in_progress"}),
-            step_values[0] if step_values else 1,
-        )
-        step_var = tk.IntVar(value=current or 1)
-        ttk.Label(inner, text="I am currently working at step:").pack(anchor="w", padx=16)
-        ttk.Spinbox(
-            inner,
-            from_=min(step_values) if step_values else 1,
-            to=max(step_values) if step_values else 10,
-            textvariable=step_var,
-            width=8,
-        ).pack(anchor="w", padx=16, pady=6)
-
-        confirm_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            inner,
-            text="I have prior training experience and understand the risks of skipping foundational work",
-            variable=confirm_var,
-            wraplength=500,
-        ).pack(anchor="w", padx=16, pady=12)
-
-        def apply_placement():
-            if not confirm_var.get():
-                messagebox.showwarning(
-                    "Confirm experience",
-                    "Please confirm you understand the risks before overriding placement.",
-                    parent=dialog,
-                )
-                return
-            target = int(step_var.get())
-            apply_program_placement(repo, program["source_book"], program["family"], target)
-            key = program_key(program["source_book"], program["family"])
-            placements = dict(settings.get("placements") or {})
-            placements[key] = target
-            settings["placements"] = placements
-            repo.fitness_settings = settings
-            if on_fitness_settings_changed:
-                on_fitness_settings_changed(settings)
-            dialog.destroy()
-            refresh_list()
-            messagebox.showinfo(
-                "Placement updated",
-                f"Set {program['title']} to step {target}. Earlier steps marked complete; later steps stay locked.",
-                parent=win,
-            )
-
-        cancel_placement_btn = ttk.Button(footer, text="Cancel", command=dialog.destroy)
-        cancel_placement_btn.pack(side=tk.RIGHT, padx=(8, 0))
-        apply_btn = ttk.Button(
-            footer, text="Apply Placement", style="Accent.TButton", command=apply_placement
-        )
-        apply_btn.pack(side=tk.RIGHT)
-        from ui_accent import wire_dialog_accent_keys
-
-        wire_dialog_accent_keys(dialog, apply_btn, cancel_btn=cancel_placement_btn)
 
     def open_session_dialog():
         open_new_session_dialog(
@@ -2527,7 +2575,9 @@ def show_fitness_window(
         command=lambda: body_composition_ui.show_body_composition_window(win, repo, tracker=tracker),
     ).pack(side=tk.LEFT, padx=6)
     ttk.Button(btn_bar, text="Skill Tree", command=open_skill_tree).pack(side=tk.LEFT, padx=6)
-    ttk.Button(btn_bar, text="Set Starting Step", command=open_placement_dialog).pack(side=tk.LEFT, padx=6)
+    ttk.Button(btn_bar, text="Set Starting Step", command=open_placement_from_selection).pack(
+        side=tk.LEFT, padx=6
+    )
     ttk.Button(btn_bar, text="Fitness Settings", command=open_fitness_settings).pack(side=tk.LEFT, padx=6)
     ttk.Button(btn_bar, text="Refresh", command=refresh_list).pack(side=tk.LEFT, padx=6)
 

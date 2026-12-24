@@ -482,6 +482,11 @@ class GraphWindow:
 
     def _open_dashboard_customizer(self) -> None:
         import ui_scroll
+        from ui_wrapped_checkbutton import (
+            bind_label_wraplength,
+            create_wrapped_checkbutton_row,
+            guarded_dialog_build,
+        )
 
         visible, _hidden = resolve_dashboard_categories(
             self.entries,
@@ -500,76 +505,85 @@ class GraphWindow:
             tracker=self._tracker,
             grab_parent=self.window,
         )
-        ttk.Label(
-            inner,
-            text=(
-                f"Pick {MIN_DASHBOARD_COUNT}–{MAX_DASHBOARD_COUNT} life areas to show as chart panels. "
-                "Others stay one click away in “More life areas”."
-            ),
-            wraplength=460,
-        ).pack(anchor="w", padx=16, pady=(16, 10))
+        with guarded_dialog_build(dialog, modal_grab=True):
+            intro = ttk.Label(
+                inner,
+                text=(
+                    f"Pick {MIN_DASHBOARD_COUNT}–{MAX_DASHBOARD_COUNT} life areas to show as chart panels. "
+                    "Others stay one click away in “More life areas”."
+                ),
+                justify=tk.LEFT,
+            )
+            intro.pack(anchor="w", fill=tk.X, padx=16, pady=(16, 10))
 
-        vars_by_name: dict[str, tk.BooleanVar] = {}
-        checks = ttk.Frame(inner, padding=(16, 0))
-        checks.pack(fill=tk.BOTH, expand=True)
-        for category in self.categories:
-            var = tk.BooleanVar(value=category in selected)
-            vars_by_name[category] = var
-            ttk.Checkbutton(checks, text=category, variable=var, wraplength=420).pack(anchor="w", pady=2)
+            vars_by_name: dict[str, tk.BooleanVar] = {}
+            checks = ttk.Frame(inner, padding=(16, 0))
+            checks.pack(fill=tk.BOTH, expand=True)
+            wrap_labels: list[ttk.Label] = [intro]
+            for category in self.categories:
+                var = tk.BooleanVar(master=dialog, value=category in selected)
+                vars_by_name[category] = var
+                row, _chk, lbl = create_wrapped_checkbutton_row(
+                    checks, text=category, variable=var
+                )
+                wrap_labels.append(lbl)
+                row.pack(anchor="w", fill=tk.X, pady=2)
 
-        def apply_selection(*, use_auto: bool = False) -> None:
-            if use_auto:
+            bind_label_wraplength(intro, *wrap_labels[1:])
+
+            def apply_selection(*, use_auto: bool = False) -> None:
+                if use_auto:
+                    self._graph_settings = _save_graph_settings(
+                        self._graph_settings,
+                        None,
+                        self._on_graph_settings_changed,
+                    )
+                    dialog.destroy()
+                    if self._dashboard_refresh is not None:
+                        self._dashboard_refresh()
+                    return
+
+                chosen = [name for name in self.categories if vars_by_name[name].get()]
+                if len(chosen) < MIN_DASHBOARD_COUNT:
+                    messagebox.showwarning(
+                        "Too few panels",
+                        f"Choose at least {MIN_DASHBOARD_COUNT} life areas.",
+                        parent=dialog,
+                    )
+                    return
+                if len(chosen) > MAX_DASHBOARD_COUNT:
+                    messagebox.showwarning(
+                        "Too many panels",
+                        f"Choose at most {MAX_DASHBOARD_COUNT} life areas for the dashboard grid.",
+                        parent=dialog,
+                    )
+                    return
                 self._graph_settings = _save_graph_settings(
                     self._graph_settings,
-                    None,
+                    chosen,
                     self._on_graph_settings_changed,
                 )
                 dialog.destroy()
                 if self._dashboard_refresh is not None:
                     self._dashboard_refresh()
-                return
 
-            chosen = [name for name in self.categories if vars_by_name[name].get()]
-            if len(chosen) < MIN_DASHBOARD_COUNT:
-                messagebox.showwarning(
-                    "Too few panels",
-                    f"Choose at least {MIN_DASHBOARD_COUNT} life areas.",
-                    parent=dialog,
-                )
-                return
-            if len(chosen) > MAX_DASHBOARD_COUNT:
-                messagebox.showwarning(
-                    "Too many panels",
-                    f"Choose at most {MAX_DASHBOARD_COUNT} life areas for the dashboard grid.",
-                    parent=dialog,
-                )
-                return
-            self._graph_settings = _save_graph_settings(
-                self._graph_settings,
-                chosen,
-                self._on_graph_settings_changed,
+            cancel_panels_btn = ttk.Button(footer, text="Cancel", command=dialog.destroy)
+            cancel_panels_btn.pack(side=tk.RIGHT, padx=(8, 0))
+            ttk.Button(
+                footer,
+                text="Use auto layout",
+                command=lambda: apply_selection(use_auto=True),
+            ).pack(side=tk.RIGHT, padx=(8, 0))
+            save_panels_btn = ttk.Button(
+                footer,
+                text="Save panels",
+                style="Accent.TButton",
+                command=lambda: apply_selection(use_auto=False),
             )
-            dialog.destroy()
-            if self._dashboard_refresh is not None:
-                self._dashboard_refresh()
+            save_panels_btn.pack(side=tk.RIGHT)
+            from ui_accent import wire_dialog_accent_keys
 
-        cancel_panels_btn = ttk.Button(footer, text="Cancel", command=dialog.destroy)
-        cancel_panels_btn.pack(side=tk.RIGHT, padx=(8, 0))
-        ttk.Button(
-            footer,
-            text="Use auto layout",
-            command=lambda: apply_selection(use_auto=True),
-        ).pack(side=tk.RIGHT, padx=(8, 0))
-        save_panels_btn = ttk.Button(
-            footer,
-            text="Save panels",
-            style="Accent.TButton",
-            command=lambda: apply_selection(use_auto=False),
-        )
-        save_panels_btn.pack(side=tk.RIGHT)
-        from ui_accent import wire_dialog_accent_keys
-
-        wire_dialog_accent_keys(dialog, save_panels_btn, cancel_btn=cancel_panels_btn)
+            wire_dialog_accent_keys(dialog, save_panels_btn, cancel_btn=cancel_panels_btn)
 
     def _open_category_quick_view(self, category: str) -> None:
         dialog = tk.Toplevel(self.window)

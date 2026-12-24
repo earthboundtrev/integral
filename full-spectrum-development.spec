@@ -131,6 +131,7 @@ a = Analysis(
         "ui_accent",
         "ui_modal_grab",
         "ui_scroll",
+        "ui_wrapped_checkbutton",
         "ui_theme",
         "integral_io",
         "integral_dialogs",
