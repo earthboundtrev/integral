@@ -191,8 +191,7 @@ def _move_live_aside_for_marker_apply(live_path: str) -> str | None:
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
     aside = _unique_rolled_back_aside_path(live_path, stamp)
     try:
-        with _save_lock:
-            os.replace(live_path, aside)
+        _replace_under_save_lock(live_path, aside)
         return aside
     except OSError:
         return None
@@ -200,8 +199,7 @@ def _move_live_aside_for_marker_apply(live_path: str) -> str | None:
 
 def _restore_live_from_rolled_back_aside(aside_path: str, live_path: str) -> None:
     try:
-        with _save_lock:
-            os.replace(aside_path, live_path)
+        _replace_under_save_lock(aside_path, live_path)
     except OSError:
         pass
 
@@ -449,12 +447,25 @@ def _restore_snap_contained_for_artifact(
     return target.startswith(parent + os.sep)
 
 
+def _release_fitness_disk_handles(live_path: str) -> None:
+    if os.path.basename(live_path) != "fitness.db":
+        return
+    from progression.fitness_store_io import release_fitness_store_path_for_disk_replace
+
+    release_fitness_store_path_for_disk_replace(live_path)
+
+
+def _replace_under_save_lock(src: str, dst: str) -> None:
+    with _save_lock:
+        _release_fitness_disk_handles(dst)
+        os.replace(src, dst)
+
+
 def _move_unreadable_artifact_aside(live_path: str) -> str | None:
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
     aside = _unique_unreadable_aside_path(live_path, stamp)
     try:
-        with _save_lock:
-            os.replace(live_path, aside)
+        _replace_under_save_lock(live_path, aside)
         return aside
     except OSError:
         return None
@@ -465,8 +476,7 @@ def _replace_snap_onto_live(snap_path: str, live_path: str) -> bool:
 
     paths.guard_journal_write_path(live_path)
     try:
-        with _save_lock:
-            os.replace(snap_path, live_path)
+        _replace_under_save_lock(snap_path, live_path)
         return True
     except OSError:
         return False
@@ -608,16 +618,14 @@ def _sweep_fitness_pre_restore_snap(container_dir: str) -> None:
         return
     if not snap_usable:
         try:
-            with _save_lock:
-                os.replace(aside, fitness_path)
+            _replace_under_save_lock(aside, fitness_path)
         except OSError:
             pass
         _log_startup_restore_snap_deferred()
         return
     if not _replace_snap_onto_live(snap, fitness_path):
         try:
-            with _save_lock:
-                os.replace(aside, fitness_path)
+            _replace_under_save_lock(aside, fitness_path)
         except OSError:
             pass
         _log_startup_restore_snap_deferred()
@@ -666,8 +674,7 @@ def _rollback_file_from_snapshot(
             return False
         for attempt in range(2):
             try:
-                with _save_lock:
-                    os.replace(snap, artifact_path)
+                _replace_under_save_lock(snap, artifact_path)
                 return True
             except OSError:
                 if attempt == 0:
