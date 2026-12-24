@@ -44,6 +44,7 @@ def _make_tracker(root: tk.Tk) -> MagicMock:
         "show_history",
         "show_search",
         "show_milestones",
+        "show_welcome",
         "_show_ai_insight",
         "toggle_quick_capture",
         "show_writing_projects",
@@ -81,7 +82,7 @@ def test_MORE_GROUPS_has_three_sections_and_sixteen_actions():
     titles = [g["title"] for g in MORE_GROUPS]
     assert titles == ["VIEW", "WORK MODES", "DATA & SETTINGS"]
     action_count = sum(len(g["items"]) for g in MORE_GROUPS)
-    assert action_count == 16
+    assert action_count == 17
 
 
 def test_legacy_footer_and_today_more_reachability():
@@ -95,6 +96,7 @@ def test_legacy_footer_and_today_more_reachability():
         "show_history",
         "show_search",
         "show_milestones",
+        "show_welcome",
         "_show_ai_insight",
         "toggle_quick_capture",
         "show_writing_projects",

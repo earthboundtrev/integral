@@ -1024,10 +1024,15 @@ def prompt_vault_unlock(tracker: PersonalDevelopmentTracker) -> bool:
     return False
 
 
-def show_onboarding(tracker: PersonalDevelopmentTracker, on_done: Callable[[], None] | None = None) -> None:
+def show_onboarding(
+    tracker: PersonalDevelopmentTracker,
+    on_done: Callable[[], None] | None = None,
+    *,
+    review_only: bool = False,
+) -> None:
     window = tk.Toplevel(tracker.root)
     window.title("Welcome to Integral")
-    window.geometry("640x520")
+    window.geometry("640x580")
     window.minsize(480, 400)
     window.configure(bg=tracker.theme["bg"])
     window.transient(tracker.root)
@@ -1035,6 +1040,17 @@ def show_onboarding(tracker: PersonalDevelopmentTracker, on_done: Callable[[], N
 
     footer = ttk.Frame(window, padding=(0, 16))
     footer.pack(side=tk.BOTTOM, fill=tk.X)
+
+    ttk.Label(
+        footer,
+        text="Closing this window also finishes the welcome. You can read it again from More > Welcome.",
+        style="Muted.TLabel",
+        wraplength=580,
+        justify=tk.LEFT,
+    ).pack(side=tk.TOP, anchor="w", padx=20, pady=(0, 10))
+
+    button_row = ttk.Frame(footer)
+    button_row.pack(side=tk.TOP, fill=tk.X)
 
     ttk.Label(window, text="Tend every area of your life.", font=("Helvetica", 18, "bold")).pack(
         side=tk.TOP, anchor="w", padx=20, pady=(20, 8)
@@ -1060,20 +1076,31 @@ def show_onboarding(tracker: PersonalDevelopmentTracker, on_done: Callable[[], N
     )
     body.config(state=tk.DISABLED)
 
-    def finish() -> None:
-        tracker.settings["onboarding_complete"] = True
-        tracker.save_data()
+    def finish(*, persist: bool = True) -> None:
+        if persist and not review_only:
+            tracker.settings["onboarding_complete"] = True
+            tracker.save_data(flush=True)
         window.destroy()
         if on_done:
             on_done()
 
+    def dismiss() -> None:
+        finish(persist=not review_only)
+
     def start_with_template() -> None:
         show_template_picker(tracker, window)
 
-    ttk.Button(footer, text="Start with a template…", command=start_with_template).pack(
+    ttk.Button(button_row, text="Start with a template…", command=start_with_template).pack(
         side=tk.LEFT, padx=(20, 0)
     )
-    ttk.Button(footer, text="Get started", command=finish).pack(side=tk.RIGHT, padx=(0, 20))
+    get_started = ttk.Button(button_row, text="Get started", command=dismiss)
+    get_started.pack(side=tk.RIGHT, padx=(0, 20))
+
+    window.protocol("WM_DELETE_WINDOW", dismiss)
+
+    from ui_accent import wire_escape_cancel
+
+    wire_escape_cancel(window, cancel_command=dismiss)
 
 
 def show_template_picker(
@@ -1141,12 +1168,16 @@ def show_template_picker(
             message += f" Skipped {len(skipped)} already present."
         messagebox.showinfo("Template applied", message, parent=parent)
 
+    def close_picker_only() -> None:
+        dlg.destroy()
+
     controls = ttk.Frame(dlg, padding=12)
     controls.pack(fill=tk.X, side=tk.BOTTOM)
     apply_btn = ttk.Button(controls, text="Apply", style="Accent.TButton", command=apply_selected)
     apply_btn.pack(side=tk.LEFT)
-    cancel_btn = ttk.Button(controls, text="Cancel", command=dlg.destroy)
+    cancel_btn = ttk.Button(controls, text="Cancel", command=close_picker_only)
     cancel_btn.pack(side=tk.RIGHT)
+    dlg.protocol("WM_DELETE_WINDOW", close_picker_only)
     from ui_accent import wire_dialog_accent_keys
 
     wire_dialog_accent_keys(dlg, apply_btn, cancel_btn=cancel_btn)
