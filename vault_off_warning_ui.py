@@ -168,6 +168,7 @@ class VaultOffStartupPanel:
 
     def _show_passphrase(self) -> None:
         self._state = "passphrase"
+        self._title.configure(text="Encryption is off")
         self._success_label.pack_forget()
         self._inline_error.configure(text="")
         self._pass_entry.delete(0, tk.END)
@@ -293,6 +294,11 @@ class VaultOffStartupPanel:
         self._closed = True
         self._result = result
         try:
+            if hasattr(self, "_run_done"):
+                self._run_done.set(True)
+        except tk.TclError:
+            pass
+        try:
             self.root.unbind("<Return>")
             self.root.unbind("<Escape>")
         except tk.TclError:
@@ -306,13 +312,24 @@ class VaultOffStartupPanel:
 
     def run(self) -> bool:
         """Block until the user continues or quits. Returns True to open the dashboard."""
-        while not self._closed:
+        self._run_done = tk.BooleanVar(self.root, value=False)
+
+        def _poll() -> None:
+            if self._closed or not self.root.winfo_exists():
+                self._run_done.set(True)
+                return
             try:
-                if not self.root.winfo_exists():
-                    return False
                 self.root.update()
             except tk.TclError:
-                return False
+                self._run_done.set(True)
+                return
+            self.root.after(20, _poll)
+
+        _poll()
+        try:
+            self.root.wait_variable(self._run_done)
+        except tk.TclError:
+            return False
         if self._result == "quit":
             return False
         return self._result == "continue"
