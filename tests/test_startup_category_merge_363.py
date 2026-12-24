@@ -92,6 +92,7 @@ def test_merge_does_not_schedule_debounced_save_before_entries_assigned(tk_root,
 
     reloaded = json.loads(open(paths.data_file(), encoding="utf-8").read())
     assert reloaded["entries"] == _FAKE_ENTRIES
+    assert reloaded["settings"].get("onboarding_complete") is True
 
 
 def test_encrypted_journal_category_drift_keeps_entries(tk_root):
@@ -137,6 +138,7 @@ def test_plaintext_category_drift_persists_merge_and_entries(tk_root):
 
     reloaded = json.loads(open(paths.data_file(), encoding="utf-8").read())
     assert reloaded["entries"] == _FAKE_ENTRIES
+    assert reloaded["settings"].get("onboarding_complete") is True
     assert expected_item in reloaded["categories"]["Body & Presence"]["checklist"]
 
 
@@ -165,6 +167,7 @@ def test_no_category_drift_does_not_merge_save(tk_root, monkeypatch):
     assert flush_calls == 0
     reloaded = json.loads(open(paths.data_file(), encoding="utf-8").read())
     assert reloaded["entries"] == _FAKE_ENTRIES
+    assert reloaded["settings"].get("onboarding_complete") is True
 
 
 def test_matching_categories_no_startup_flush(tk_root, monkeypatch):

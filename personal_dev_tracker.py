@@ -3665,6 +3665,9 @@ class PersonalDevelopmentTracker:
     def show_milestones(self) -> None:
         show_milestones_dialog(self)
 
+    def show_welcome(self) -> None:
+        show_onboarding(self, review_only=True)
+
     def show_journal(self) -> None:
         from deferred_toplevel import run_deferred_toplevel_build
         from journal_ui import JOURNAL_WINDOW_GEOMETRY, JOURNAL_WINDOW_MINSIZE, show_journal_window
