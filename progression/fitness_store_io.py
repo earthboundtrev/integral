@@ -154,6 +154,8 @@ def _assert_plain_fitness_save_allowed(path: str, *, encrypted: bool) -> None:
 
 def _remove_mismatched_fitness_backup(path: str, *, encrypted: bool) -> None:
     bak_path = f"{path}.bak"
+    if not os.path.isfile(path):
+        return
     if not os.path.exists(bak_path):
         return
     bak_encrypted = is_encrypted_fitness_envelope(bak_path)
@@ -197,9 +199,106 @@ def _try_recover_fitness_db_from_install_hold(container_dir: str) -> None:
         return
 
 
+def _fitness_recovery_candidate_kind(path: str) -> str | None:
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    if is_encrypted_fitness_envelope(path):
+        return "encrypted"
+    if is_plain_sqlite_file(path):
+        return "plain"
+    return None
+
+
+def _ordered_fitness_recovery_candidates(
+    container_dir: str,
+    live_path: str,
+) -> list[str]:
+    from vault import confirmed_live_journal_encrypted
+
+    journal_path = os.path.join(container_dir, "data.json")
+    vault_journal_encrypted = confirmed_live_journal_encrypted(journal_path) is True
+    staging_path = f"{live_path}{_ENCRYPTED_STAGING_SUFFIX}"
+    bak_path = f"{live_path}.bak"
+    ranked: list[tuple[tuple[int, int], str]] = []
+    for path in (staging_path, bak_path):
+        kind = _fitness_recovery_candidate_kind(path)
+        if kind is None:
+            continue
+        if vault_journal_encrypted and kind == "plain":
+            continue
+        prefer_encrypted = 0 if kind == "encrypted" else 1
+        prefer_bak = 0 if path == bak_path else 1
+        ranked.append(((prefer_encrypted, prefer_bak), path))
+    ranked.sort(key=lambda item: item[0])
+    return [path for _key, path in ranked]
+
+
+_FITNESS_RESTORE_SNAP_SUFFIX = ".pre-restore-snap"
+_FITNESS_ROLLBACK_MARKER_BASENAME = ".integral-restore-rollback-pending.json"
+
+
+def _fitness_bak_recovery_deferred(container_dir: str, live_path: str) -> bool:
+    """True when a restore snap or rollback marker must run before ``.bak`` recovery."""
+    snap_path = f"{live_path}{_FITNESS_RESTORE_SNAP_SUFFIX}"
+    if os.path.isfile(snap_path):
+        return True
+    marker_path = os.path.join(container_dir, _FITNESS_ROLLBACK_MARKER_BASENAME)
+    if not os.path.isfile(marker_path):
+        return False
+    try:
+        with open(marker_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict):
+            return True
+        artifacts = payload.get("artifacts")
+        if not isinstance(artifacts, list):
+            return True
+        return "fitness.db" in artifacts
+    except (OSError, json.JSONDecodeError, TypeError):
+        return True
+
+
+def _recover_fitness_db_from_interrupted_save(container_dir: str) -> bool:
+    """Restore missing live workout store from staging or ``.bak`` before open."""
+    _try_recover_fitness_db_from_install_hold(container_dir)
+    live_path = os.path.join(container_dir, "fitness.db")
+    if os.path.isfile(live_path):
+        return False
+    if _fitness_bak_recovery_deferred(container_dir, live_path):
+        return False
+    for candidate in _ordered_fitness_recovery_candidates(container_dir, live_path):
+        try:
+            with _save_lock:
+                release_fitness_store_path_for_disk_replace(live_path)
+                _os_replace_with_lock_retry(candidate, live_path, lock_path=candidate)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def sweep_fitness_save_artifacts_at_startup() -> None:
+    """Recover interrupted encrypted saves before any profile workout store opens."""
+    import profiles
+
+    profiles.ensure_app_structure()
+    seen: set[str] = set()
+    for row in profiles.list_profiles():
+        try:
+            profile_id = profiles.require_safe_profile_id(row.get("id"))
+        except (ValueError, TypeError, AttributeError):
+            continue
+        container_dir = profiles.get_profile_dir(profile_id)
+        key = os.path.normcase(os.path.normpath(container_dir))
+        if key in seen:
+            continue
+        seen.add(key)
+        _recover_fitness_db_from_interrupted_save(container_dir)
+
+
 def sweep_fitness_migrate_backups(container_dir: str) -> None:
     """Remove leftover pre-vault / encrypt migrate copies in a profile folder."""
-    _try_recover_fitness_db_from_install_hold(container_dir)
+    _recover_fitness_db_from_interrupted_save(container_dir)
     live_path = os.path.join(container_dir, "fitness.db")
     live_encrypted = os.path.isfile(live_path) and is_encrypted_fitness_envelope(live_path)
     try:
@@ -248,14 +347,100 @@ def _release_plain_sqlite_disk_lock(db_path: str) -> None:
     _remove_fitness_sqlite_sidecars(db_path)
 
 
+def release_fitness_store_path_for_disk_replace(path: str) -> None:
+    """Drop cached handles before os.replace/remove on the workout store (Windows share locks)."""
+    clear_all_memory_connections()
+    gc.collect()
+    if is_plain_sqlite_file(path):
+        _release_plain_sqlite_disk_lock(path)
+    elif sys.platform == "win32":
+        time.sleep(0.05)
+
+
 def prepare_plain_sqlite_for_encrypt_migration(db_path: str) -> None:
     """Release handles on a plain on-disk fitness store before encrypting it."""
-    clear_all_memory_connections()
-    drop_memory_connection(db_path)
-    gc.collect()
-    _remove_fitness_sqlite_sidecars(db_path)
+    release_fitness_store_path_for_disk_replace(db_path)
     if sys.platform == "win32":
-        time.sleep(0.1)
+        time.sleep(0.05)
+
+
+def _os_replace_with_lock_retry(
+    src: str,
+    dst: str,
+    *,
+    lock_path: str | None = None,
+) -> None:
+    from progression.sessions import is_fitness_db_lock_error
+
+    path = lock_path or dst
+    max_attempts = 12 if sys.platform == "win32" else 4
+    last_exc: OSError | None = None
+    for attempt in range(max_attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
+                raise
+            release_fitness_store_path_for_disk_replace(path)
+            time.sleep(0.03 * (attempt + 1))
+    if last_exc is not None:
+        raise last_exc
+
+
+def _atomic_copy_to_path(src: str, dst: str) -> None:
+    """Copy ``src`` to ``dst`` via a flushed temp file and ``os.replace``."""
+    directory = os.path.dirname(dst) or "."
+    os.makedirs(directory, exist_ok=True)
+    temp_path = f"{dst}.copy-{os.getpid()}-{os.urandom(4).hex()}"
+    try:
+        with open(src, "rb") as reader:
+            payload = reader.read()
+        with open(temp_path, "wb") as writer:
+            writer.write(payload)
+            writer.flush()
+            os.fsync(writer.fileno())
+        _os_replace_with_lock_retry(temp_path, dst, lock_path=dst)
+    finally:
+        if os.path.lexists(temp_path):
+            with contextlib.suppress(OSError):
+                os.remove(temp_path)
+
+
+def _restore_workout_store_from_rotated_backup(bak_path: str, live_path: str) -> None:
+    """Put the pre-save live store back when staging install fails after rotate."""
+    if not os.path.isfile(bak_path):
+        return
+    try:
+        _os_replace_with_lock_retry(bak_path, live_path, lock_path=bak_path)
+    except OSError:
+        _atomic_copy_to_path(bak_path, live_path)
+
+
+def _rotate_live_fitness_to_backup(live_path: str, bak_path: str) -> None:
+    """Move the live workout store aside to bak_path with lock retries."""
+    from progression.sessions import is_fitness_db_lock_error
+
+    if os.path.exists(bak_path):
+        _remove_path_with_lock_retry(bak_path)
+    release_fitness_store_path_for_disk_replace(live_path)
+    max_attempts = 12 if sys.platform == "win32" else 4
+    last_exc: OSError | None = None
+    for attempt in range(max_attempts):
+        try:
+            os.replace(live_path, bak_path)
+            if is_plain_sqlite_file(bak_path):
+                _remove_fitness_sqlite_sidecars(live_path)
+            return
+        except OSError as exc:
+            last_exc = exc
+            if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
+                raise
+            release_fitness_store_path_for_disk_replace(live_path)
+            time.sleep(0.03 * (attempt + 1))
+    if last_exc is not None:
+        raise last_exc
 
 
 def _install_encrypted_envelope_over_plain(
@@ -269,7 +454,7 @@ def _install_encrypted_envelope_over_plain(
 
     if not os.path.isfile(enc_src):
         raise FileNotFoundError(enc_src)
-    prepare_plain_sqlite_for_encrypt_migration(dest)
+    release_fitness_store_path_for_disk_replace(dest)
     hold = f"{dest}.plain-install-hold-{os.getpid()}"
     hold_file: str | None = None
     max_attempts = 14 if sys.platform == "win32" else 4
@@ -311,7 +496,7 @@ def _install_encrypted_envelope_over_plain(
                         hold_file = None
             if not is_fitness_db_lock_error(exc) or attempt >= max_attempts - 1:
                 break
-            gc.collect()
+            release_fitness_store_path_for_disk_replace(dest)
             time.sleep(0.05 * (attempt + 1))
     if (
         last_exc is not None
@@ -506,8 +691,6 @@ def save_fitness_store_file(
 
         temp_path = f"{path}{_ENCRYPTED_STAGING_SUFFIX}"
         bak_path = f"{path}.bak"
-        prior_removed = False
-        overwrote_plain_sqlite = False
         try:
             if os.path.lexists(temp_path):
                 os.remove(temp_path)
@@ -515,28 +698,23 @@ def save_fitness_store_file(
                 json.dump(to_write, handle, indent=2, ensure_ascii=False)
                 handle.flush()
                 os.fsync(handle.fileno())
-            if os.path.exists(path):
-                if os.path.exists(bak_path):
-                    os.remove(bak_path)
-                shutil.copy2(path, bak_path)
-                overwrote_plain_sqlite = is_plain_sqlite_file(path)
-                if not overwrote_plain_sqlite:
-                    with contextlib.suppress(OSError):
-                        os.remove(path)
-                    if os.path.exists(path):
-                        _rotate_plain_fitness_file_aside(path, bak_path)
-                    prior_removed = not os.path.exists(path)
-            if overwrote_plain_sqlite:
+            if os.path.exists(path) and is_plain_sqlite_file(path):
                 _install_encrypted_envelope_over_plain(
                     path, temp_path, assume_plain_dest=True
                 )
-            else:
-                os.replace(temp_path, path)
-            _remove_fitness_sqlite_sidecars(path)
-            _remove_mismatched_fitness_backup(path, encrypted=True)
-            with contextlib.suppress(OSError):
+            elif os.path.exists(path):
                 if os.path.exists(bak_path):
-                    os.remove(bak_path)
+                    _remove_path_with_lock_retry(bak_path)
+                _atomic_copy_to_path(path, bak_path)
+                _os_replace_with_lock_retry(temp_path, path, lock_path=path)
+            else:
+                _os_replace_with_lock_retry(temp_path, path, lock_path=path)
+            _remove_fitness_sqlite_sidecars(path)
+            if os.path.isfile(path):
+                _remove_mismatched_fitness_backup(path, encrypted=True)
+                with contextlib.suppress(OSError):
+                    if os.path.exists(bak_path):
+                        os.remove(bak_path)
         except Exception:
             if os.path.exists(temp_path):
                 try:
@@ -544,10 +722,7 @@ def save_fitness_store_file(
                 except OSError:
                     pass
             if not os.path.lexists(path) and os.path.exists(bak_path):
-                try:
-                    shutil.copy2(bak_path, path)
-                except OSError:
-                    pass
+                _restore_workout_store_from_rotated_backup(bak_path, path)
             raise
 
 
