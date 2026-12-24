@@ -63,6 +63,9 @@ def _collect_checkbuttons(widget: tk.Misc) -> list[ttk.Checkbutton]:
 
 
 def _checkbox_value(chk: ttk.Checkbutton) -> bool:
+    var = getattr(chk, "_integral_boolean_var", None)
+    if var is not None:
+        return bool(var.get())
     name = str(chk.cget("variable"))
     return bool(chk.tk.getboolean(chk.tk.globalgetvar(name)))
 

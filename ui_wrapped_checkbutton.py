@@ -89,6 +89,7 @@ def create_wrapped_checkbutton_row(
     row = ttk.Frame(parent)
 
     chk = ttk.Checkbutton(row, variable=variable, style=chk_style)
+    chk._integral_boolean_var = variable  # noqa: SLF001 — tests read linked BooleanVar (#344)
     chk.pack(side=tk.LEFT, anchor=tk.N)
 
     lbl_kwargs: dict = {"text": text, "justify": tk.LEFT, "takefocus": 0, "wraplength": 1}
