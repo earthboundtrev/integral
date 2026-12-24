@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
@@ -16,7 +17,13 @@ def _ensure_indicator_only_style(root: tk.Misc) -> str:
     if key in _style_roots:
         return _INDICATOR_ONLY_STYLE
     style = ttk.Style(root)
-    style.configure(_INDICATOR_ONLY_STYLE, width=0)
+    style.layout(_INDICATOR_ONLY_STYLE, style.layout("TCheckbutton"))
+    # width=0 clips indicator state on Windows clam; minimal width keeps indicator-only UX.
+    style.configure(
+        _INDICATOR_ONLY_STYLE,
+        width=2 if sys.platform == "win32" else 0,
+        padding=(0, 0, 0, 0),
+    )
     _style_roots.add(key)
     return _INDICATOR_ONLY_STYLE
 
@@ -121,9 +128,8 @@ def create_wrapped_checkbutton_row(
         widget.bind("<Enter>", _activate_indicator, add="+")
         widget.bind("<Leave>", _deactivate_indicator, add="+")
 
-    lbl.bind("<Button-1>", _toggle_from_label, add="+")
-    row.bind("<Button-1>", _toggle_from_row, add="+")
-
-    chk.bind("<Leave>", _deactivate_indicator, add="+")
+    # ButtonRelease-1: reliable label activation on Windows ttk.
+    lbl.bind("<ButtonRelease-1>", _toggle_from_label, add="+")
+    row.bind("<ButtonRelease-1>", _toggle_from_row, add="+")
 
     return row, chk, lbl

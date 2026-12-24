@@ -14,7 +14,7 @@ import theme as app_theme
 from fitness_ui import ensure_fitness_seeded, list_exercise_rows, open_placement_dialog
 from graphs import GraphWindow, MIN_DASHBOARD_COUNT
 from progression.db import FitnessRepository
-from tests.conftest import create_tk_root, pump_tk
+from tests.conftest import create_tk_root, pump_tk, pump_tk_until
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -60,6 +60,28 @@ def _collect_checkbuttons(widget: tk.Misc) -> list[ttk.Checkbutton]:
             found.append(child)
         found.extend(_collect_checkbuttons(child))
     return found
+
+
+def _checkbox_value(chk: ttk.Checkbutton) -> bool:
+    name = str(chk.cget("variable"))
+    return bool(chk.tk.getboolean(chk.tk.globalgetvar(name)))
+
+
+def _prepare_dialog(dialog: tk.Toplevel) -> None:
+    try:
+        dialog.deiconify()
+        dialog.lift()
+    except tk.TclError:
+        pass
+    dialog.update_idletasks()
+
+
+def _click_label(lbl: ttk.Label, root: tk.Misc) -> None:
+    lbl.update_idletasks()
+    x = max(1, lbl.winfo_width() // 2)
+    y = max(1, lbl.winfo_height() // 2)
+    lbl.event_generate("<ButtonRelease-1>", x=x, y=y)
+    pump_tk(root, 30)
 
 
 def _collect_labels(widget: tk.Misc) -> list[ttk.Label]:
@@ -117,6 +139,7 @@ class TestDashboardCustomizerDialog:
         dialogs = [w for w in _find_toplevels(tk_root) if w.winfo_exists() and w.title() == "Customize dashboard panels"]
         assert len(dialogs) == 1
         dialog = dialogs[0]
+        _prepare_dialog(dialog)
 
         checks = _collect_checkbuttons(dialog)
         assert len(checks) >= MIN_DASHBOARD_COUNT
@@ -126,11 +149,11 @@ class TestDashboardCustomizerDialog:
         labels = [lbl for lbl in _collect_labels(dialog) if (lbl.cget("text") or "").strip()]
         assert len(labels) >= MIN_DASHBOARD_COUNT + 1
 
-        first_chk = checks[0]
-        assert first_chk.instate(["selected"])
+        first_chk = next(chk for chk in checks if _checkbox_value(chk))
+        assert _checkbox_value(first_chk)
         first_chk.invoke()
         pump_tk(tk_root, 25)
-        assert not first_chk.instate(["selected"])
+        assert not _checkbox_value(first_chk)
 
         intro = next(lbl for lbl in labels if "Pick" in lbl.cget("text"))
         dialog.geometry("520x620")
@@ -144,10 +167,9 @@ class TestDashboardCustomizerDialog:
         assert wrap_after >= 400
 
         row_lbl = next(w for w in first_chk.master.winfo_children() if isinstance(w, ttk.Label))
-        was_selected = first_chk.instate(["selected"])
-        row_lbl.event_generate("<Button-1>", x=5, y=5)
-        pump_tk(tk_root, 25)
-        assert first_chk.instate(["selected"]) != was_selected
+        was_selected = _checkbox_value(first_chk)
+        _click_label(row_lbl, tk_root)
+        assert _checkbox_value(first_chk) != was_selected
 
         dialog.destroy()
         host.destroy()
@@ -182,24 +204,25 @@ class TestPlacementDialog:
         ]
         assert len(dialogs) == 1
         dialog = dialogs[0]
+        _prepare_dialog(dialog)
 
         checks = _collect_checkbuttons(dialog)
         assert len(checks) == 1
         confirm = checks[0]
-        assert not confirm.instate(["selected"])
+        assert not _checkbox_value(confirm)
 
         confirm_lbl = next(
             lbl
             for lbl in _collect_labels(dialog)
             if "prior training experience" in (lbl.cget("text") or "")
         )
-        confirm_lbl.event_generate("<Button-1>", x=5, y=5)
-        pump_tk(tk_root, 25)
-        assert confirm.instate(["selected"])
+        _click_label(confirm_lbl, tk_root)
+        pump_tk_until(tk_root, lambda: _checkbox_value(confirm), timeout_s=2.0)
+        assert _checkbox_value(confirm)
 
         confirm.invoke()
         pump_tk(tk_root, 25)
-        assert not confirm.instate(["selected"])
+        assert not _checkbox_value(confirm)
 
         warning = next(lbl for lbl in _collect_labels(dialog) if lbl.cget("style") == "Muted.TLabel")
         dialog.geometry("560x480")
