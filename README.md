@@ -83,7 +83,7 @@ I care enough to use it. I just wasn't going to hand-write all of this code myse
 ### What Integral gives you
 
 - **Everything lives on your devices** — desktop and optional phone; searchable, reviewable, exportable
-- **Optional encryption** — vault passphrase encrypts your journal and workout store on disk (in-memory SQLite snapshot when the vault is on); if encryption is turned off outside Data & Security, startup warns you before the dashboard opens
+- **Optional encryption** — vault passphrase encrypts your journal and workout store on disk (in-memory SQLite snapshot when the vault is on); if encryption is turned off outside Data & Security, startup warns you before the dashboard opens; if the live journal is missing but an encrypted backup remains, startup offers to restore it (encryption stays on and the backup is kept)
 - **Backups and CSV export** — full zip backup includes life data, Writing Project manuscripts (`creative/`), and fitness progress; optional passphrase-encrypted `.integral-backup.enc` export and restore from Backup & Restore; restore saves a timestamped safety copy under `Safety backups/` (with undo); CSV Export also ships a creative documents zip for offline copies
 - **Backdated entries with a reason** — catch up honestly without pretending you logged on the day (accountability, not cheating the tool)
 - **Fitness Hub** — CC and other programs as structured progressions, not scattered notes
