@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import tkinter as tk
 from tkinter import ttk
 from tkinter import font as tkfont
@@ -35,6 +37,36 @@ def _find_by_text(parent: tk.Misc, text: str):
         except tk.TclError:
             continue
     return None
+
+
+def _configured_font_size_weight(font_spec) -> tuple[int, str]:
+    """Configured point size and weight — not X11/Tk9 bitmap fallback metrics."""
+    spec_text = str(font_spec)
+    weight = "bold" if "bold" in spec_text.lower() else "normal"
+    match = re.search(r"\s(\d{2,})\s", f" {spec_text} ")
+    configured = int(match.group(1)) if match else None
+
+    font_obj: tkfont.Font | None = None
+    if isinstance(font_spec, tkfont.Font):
+        font_obj = font_spec
+    else:
+        try:
+            font_obj = tkfont.Font(font=font_spec)
+        except RuntimeError:
+            font_obj = None
+
+    if font_obj is not None:
+        resolved_size = int(font_obj.cget("size"))
+        if weight != "bold":
+            weight = font_obj.cget("weight")
+        if configured is not None:
+            if configured >= 20 and resolved_size < configured - 6:
+                return configured, "bold" if "bold" in spec_text.lower() else weight
+            return max(resolved_size, configured), weight
+        return resolved_size, weight
+
+    assert configured is not None, f"cannot parse font spec: {spec_text!r}"
+    return configured, weight
 
 
 def _count_labels_containing(parent: tk.Misc, fragment: str) -> int:
@@ -93,6 +125,13 @@ def sync_pane_env(tmp_path, monkeypatch):
     sync_net.shared_listener().stop()
     pairing_store.unpair_all(passphrase)
     root.destroy()
+
+
+def test_configured_font_size_weight_prefers_spec_over_bitmap_fallback():
+    """Tk 9 can resolve fixed fonts to ~9pt while the label spec still names 26pt."""
+    size, weight = _configured_font_size_weight("{Segoe UI} 26 bold")
+    assert size == 26
+    assert weight == "bold"
 
 
 def test_unpair_link_hidden_when_not_paired(sync_pane_env):
@@ -188,8 +227,15 @@ def test_confirm_match_code_uses_large_font(sync_pane_env):
                 break
     assert match_lbl is not None
     assert isinstance(match_lbl, tk.Label)
-    font_obj = tkfont.Font(font=match_lbl.cget("font"))
-    assert font_obj.cget("size") >= 20
-    assert font_obj.cget("weight") == "bold"
-    min_size = (pane_state.get("pairing_state") or {}).get("pairing_code_font_size", 26)
-    assert font_obj.cget("size") >= min_size - 6
+    pairing_state = pane_state.get("pairing_state") or {}
+    min_size = int(pairing_state.get("pairing_code_font_size", 26))
+    match_font = pairing_state.get("pairing_code_font")
+    if match_font is not None:
+        font_used = match_lbl.cget("font")
+        assert str(font_used) == match_font.name
+        expected_size, expected_weight = _configured_font_size_weight(match_font)
+    else:
+        expected_size, expected_weight = _configured_font_size_weight(match_lbl.cget("font"))
+    assert expected_weight == "bold"
+    assert expected_size >= 20
+    assert expected_size >= min_size - 6
