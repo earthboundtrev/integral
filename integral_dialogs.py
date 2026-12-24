@@ -1036,7 +1036,9 @@ def show_onboarding(
     window.minsize(480, 400)
     window.configure(bg=tracker.theme["bg"])
     window.transient(tracker.root)
-    window.grab_set()
+    from ui_modal_grab import modal_grab_set
+
+    modal_grab_set(tracker, window)
 
     footer = ttk.Frame(window, padding=(0, 16))
     footer.pack(side=tk.BOTTOM, fill=tk.X)
@@ -1121,7 +1123,9 @@ def show_template_picker(
     dlg.minsize(420, 360)
     dlg.configure(bg=tracker.theme["bg"])
     dlg.transient(parent)
-    dlg.grab_set()
+    from ui_modal_grab import modal_grab_set
+
+    modal_grab_set(tracker, dlg, parent=parent)
 
     ttk.Label(dlg, text="Apply a domain template", font=FONTS["heading"]).pack(
         anchor="w", padx=16, pady=(16, 4)

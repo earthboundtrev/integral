@@ -3080,7 +3080,9 @@ class PersonalDevelopmentTracker:
         dialog.minsize(520, 480)
         dialog.configure(bg=self.theme["bg"])
         dialog.transient(self.root)
-        dialog.grab_set()
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(self, dialog)
 
         cat_data = self.categories[cat_name]
         today = datetime.now().strftime("%Y-%m-%d")
@@ -4773,7 +4775,9 @@ class PersonalDevelopmentTracker:
         editor.minsize(720, 480)
         editor.configure(bg=self.theme["bg"])
         editor.transient(self.root)
-        editor.grab_set()
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(self, editor)
 
         working = json.loads(json.dumps(self.categories))
 
