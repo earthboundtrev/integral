@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import sync_conflict_resolve as resolve
 import sync_review_copy as review_copy
 from sync_merge import INCOMING_SOURCE_LABEL, LOCAL_SOURCE_LABEL
+from theme import style_text_widget
 SHELL_CONTENT_SYNC = "sync"
 
 if TYPE_CHECKING:
@@ -80,15 +81,7 @@ def mount_sync_review(
 
     def _styled_notes(parent_card: ttk.Labelframe) -> scrolledtext.ScrolledText:
         widget = scrolledtext.ScrolledText(parent_card, height=14, width=1, wrap=tk.WORD)
-        widget.configure(
-            font=theme.get("font", ("Segoe UI", 10)),
-            background=theme.get("card_bg", "#FFFFFF"),
-            foreground=theme.get("fg", "#1A1D21"),
-            relief=tk.FLAT,
-            borderwidth=1,
-            highlightthickness=1,
-            highlightbackground=theme.get("border", "#D1D5DB"),
-        )
+        style_text_widget(widget, theme)
         widget.configure(state=tk.DISABLED)
         return widget
 
