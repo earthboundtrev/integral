@@ -193,3 +193,19 @@ def test_vault_off_plain_bak_unchanged(tmp_path):
 
     assert bak.is_file()
     assert is_plain_sqlite_file(str(bak))
+
+
+def test_sweep_tolerates_non_utf8_corrupt_bak_beside_encrypted_live(tmp_path):
+    db_path = tmp_path / "fitness.db"
+    bak = tmp_path / "fitness.db.bak"
+    passphrase = "vault-pass-466-corrupt-bak"
+    _seed_plain(str(db_path))
+    _encrypt_plain_db(db_path, passphrase)
+    bak.write_bytes(b"\xff\xfe\x00\x01corrupt")
+
+    sweep_fitness_migrate_backups(str(tmp_path))
+
+    assert bak.is_file()
+    assert bak.read_bytes() == b"\xff\xfe\x00\x01corrupt"
+    assert not is_plain_sqlite_file(str(bak))
+    _assert_encrypted_opens(db_path, passphrase)

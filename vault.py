@@ -421,7 +421,7 @@ def is_encrypted_file(path: str) -> bool:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
         return isinstance(data, dict) and data.get("integral_encrypted") is True
-    except (json.JSONDecodeError, OSError):
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, OSError):
         return False
 
 

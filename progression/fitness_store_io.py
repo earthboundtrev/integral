@@ -294,6 +294,8 @@ def sweep_fitness_save_artifacts_at_startup() -> None:
             continue
         seen.add(key)
         _recover_fitness_db_from_interrupted_save(container_dir)
+        live_path = os.path.join(container_dir, "fitness.db")
+        _remove_stale_plaintext_fitness_bak_at_startup(container_dir, live_path)
 
 
 def _remove_stale_plaintext_fitness_bak_at_startup(container_dir: str, live_path: str) -> None:
