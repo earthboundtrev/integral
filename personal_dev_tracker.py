@@ -4541,6 +4541,7 @@ class PersonalDevelopmentTracker:
                 app_settings=self.settings,
                 on_graph_settings_changed=self._save_graph_settings,
                 host=win,
+                tracker=self,
             )
 
         run_deferred_toplevel_build(
@@ -4568,6 +4569,7 @@ class PersonalDevelopmentTracker:
             app_settings=self.settings,
             on_graph_settings_changed=self._save_graph_settings,
             initial_tab="ai_insight",
+            tracker=self,
         )
 
     def _show_ai_insight(self, *, default_days: int = 7) -> None:

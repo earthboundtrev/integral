@@ -2524,7 +2524,7 @@ def show_fitness_window(
     ttk.Button(
         btn_bar,
         text="Body Composition",
-        command=lambda: body_composition_ui.show_body_composition_window(win, repo),
+        command=lambda: body_composition_ui.show_body_composition_window(win, repo, tracker=tracker),
     ).pack(side=tk.LEFT, padx=6)
     ttk.Button(btn_bar, text="Skill Tree", command=open_skill_tree).pack(side=tk.LEFT, padx=6)
     ttk.Button(btn_bar, text="Set Starting Step", command=open_placement_dialog).pack(side=tk.LEFT, padx=6)

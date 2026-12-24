@@ -20,7 +20,7 @@ def format_body_log(log: BodyCompositionLog) -> str:
     return " ".join(parts)
 
 
-def show_body_composition_window(root, repo: FitnessRepository | None = None):
+def show_body_composition_window(root, repo: FitnessRepository | None = None, *, tracker=None):
     import tkinter as tk
     from tkinter import messagebox, ttk
 
@@ -78,7 +78,12 @@ def show_body_composition_window(root, repo: FitnessRepository | None = None):
         dialog.geometry("400x440")
         dialog.minsize(360, 360)
         dialog.transient(win)
-        dialog.grab_set()
+        if tracker is not None:
+            from ui_modal_grab import modal_grab_set
+
+            modal_grab_set(tracker, dialog, parent=win)
+        else:
+            dialog.grab_set()
 
         import ui_scroll
 
