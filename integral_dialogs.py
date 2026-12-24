@@ -384,6 +384,12 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 )
                 messagebox.showerror("Failed", str(save_err))
                 return
+            import profiles as profiles_module
+
+            profiles_module.set_journal_vault_marker(
+                profiles_module.get_active_profile_id(),
+                on=True,
+            )
             window.destroy()
             messagebox.showinfo("Enabled", "Vault encryption is now enabled for your journal and workout store.")
         except Exception as exc:  # noqa: BLE001
@@ -419,6 +425,12 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 )
                 messagebox.showerror("Failed", str(save_err))
                 return
+            import profiles as profiles_module
+
+            profiles_module.set_journal_vault_marker(
+                profiles_module.get_active_profile_id(),
+                on=False,
+            )
             tracker.vault_passphrase = None
             from progression.fitness_store_io import configure_fitness_vault
 

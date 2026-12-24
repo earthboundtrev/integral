@@ -76,6 +76,57 @@ def plaintext_journal_downgrade_allowed() -> bool:
     return getattr(_plaintext_downgrade_allow_depth, "value", 0) > 0
 
 
+def peek_plaintext_journal_settings(data_path: str) -> dict[str, Any]:
+    """Read ``settings`` from a readable plaintext journal without decrypting."""
+    if not _is_readable_plaintext_journal(data_path):
+        return {"dark_mode": False}
+    try:
+        with open(data_path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+        if isinstance(raw, dict):
+            settings = raw.get("settings")
+            if isinstance(settings, dict):
+                return dict(settings)
+    except (json.JSONDecodeError, OSError, TypeError):
+        pass
+    return {"dark_mode": False}
+
+
+def _profile_id_for_data_path(data_path: str) -> str | None:
+    import profiles
+
+    if os.path.basename(data_path) != _JOURNAL_BASENAME:
+        return None
+    import paths
+
+    if os.path.normcase(os.path.normpath(data_path)) == os.path.normcase(
+        os.path.normpath(paths.data_file())
+    ):
+        return profiles.get_active_profile_id()
+    profile_dir = os.path.dirname(data_path)
+    pid = os.path.basename(profile_dir)
+    try:
+        return profiles.require_safe_profile_id(pid)
+    except ValueError:
+        return None
+
+
+def _preserve_encrypted_bak_for_vault_marker(data_path: str) -> bool:
+    """True when mismatched encrypted .bak must be kept (#366)."""
+    import profiles
+
+    profile_id = _profile_id_for_data_path(data_path)
+    if not profile_id or not profiles.journal_vault_marker_expects_warning(profile_id):
+        return False
+    bak_path = f"{data_path}.bak"
+    if not os.path.exists(bak_path) or not is_encrypted_file(bak_path):
+        return False
+    live_format = confirmed_live_journal_encrypted(data_path)
+    if live_format is True:
+        return False
+    return live_format is False or live_format is None
+
+
 def vault_encryption_disclosure(*, vault_on: bool) -> str:
     """User-facing summary of what the vault encrypts (#391)."""
     if vault_on:
@@ -237,6 +288,8 @@ def _remove_mismatched_journal_backup(data_path: str, *, encrypted: bool) -> boo
     if os.path.basename(bak_path) != f"{_JOURNAL_BASENAME}.bak":
         return False
     if not os.path.exists(bak_path):
+        return True
+    if _preserve_encrypted_bak_for_vault_marker(data_path):
         return True
     bak_encrypted = is_encrypted_file(bak_path)
     mismatch = (encrypted and not bak_encrypted) or (not encrypted and bak_encrypted)
@@ -547,6 +600,8 @@ def _post_save_mismatch_cleanup(saved_path: str, *, encrypted: bool) -> None:
         _remove_mismatched_journal_backup(saved_path, encrypted=False)
         return
     for data_path in _validated_journal_sweep_data_paths():
+        if _preserve_encrypted_bak_for_vault_marker(data_path):
+            continue
         bak_path = f"{data_path}.bak"
         if os.path.exists(bak_path) and is_encrypted_file(bak_path):
             continue
@@ -608,3 +663,134 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
             raise
     with _save_lock:
         _post_save_mismatch_cleanup(path, encrypted=encrypted)
+
+
+def startup_should_show_vault_off_warning(data_path: str) -> bool:
+    """True when Option A warning should block startup (#366)."""
+    import profiles
+
+    if not profiles.journal_vault_marker_expects_warning():
+        return False
+    if encrypted_journal_envelope_path(data_path) is not None:
+        return False
+    return True
+
+
+def _next_nonexistent_journal_sibling(path: str) -> str:
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    if not ext:
+        base = path
+        ext = ""
+    n = 1
+    while True:
+        candidate = f"{base}.aside-{n}{ext}"
+        if not os.path.exists(candidate):
+            return candidate
+        n += 1
+
+
+def move_encrypted_journal_backup_aside(data_path: str) -> str | None:
+    """Move an encrypted ``data.json.bak`` aside; return aside path if moved."""
+    bak_path = f"{data_path}.bak"
+    if not os.path.exists(bak_path) or not is_encrypted_file(bak_path):
+        return None
+    aside = _next_nonexistent_journal_sibling(f"{bak_path}.encrypted-held")
+    os.replace(bak_path, aside)
+    _logger().info("journal_bak_set_aside")
+    return aside
+
+
+def _encrypt_plaintext_bak_if_present(data_path: str, passphrase: str) -> None:
+    bak_path = f"{data_path}.bak"
+    if not os.path.isfile(bak_path) or is_encrypted_file(bak_path):
+        return
+    payload = load_data_file(bak_path, None)
+    salt = _existing_salt(data_path)
+    envelope = encrypt_payload(payload, passphrase, salt=salt)
+    temp_path = f"{bak_path}.encrypt-tmp-{os.getpid()}"
+    try:
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            json.dump(envelope, handle, indent=2, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, bak_path)
+    finally:
+        if os.path.lexists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+
+
+def _remove_plaintext_journal_artifacts(data_path: str) -> None:
+    for artifact in (save_temp_path(data_path), f"{data_path}.bak.plain"):
+        if os.path.lexists(artifact):
+            try:
+                os.remove(artifact)
+            except OSError:
+                pass
+
+
+def reenable_journal_encryption(data_path: str, passphrase: str) -> tuple[bool, str]:
+    """Encrypt plaintext live journal (+ plaintext .bak). Returns ``(ok, user_message)``."""
+    if not CRYPTO_AVAILABLE:
+        return False, "Install cryptography first."
+    if not _is_readable_plaintext_journal(data_path):
+        return False, "The journal couldn't be encrypted. Nothing was changed. Your journal is still unencrypted."
+    aside_path: str | None = None
+    try:
+        payload = load_data_file(data_path, None)
+        if not isinstance(payload, dict):
+            raise ValueError("invalid journal")
+        payload.setdefault("settings", {})
+        if not isinstance(payload["settings"], dict):
+            payload["settings"] = {}
+        payload["settings"]["encryption_enabled"] = True
+        aside_path = move_encrypted_journal_backup_aside(data_path)
+        save_data_file(data_path, payload, encrypted=True, passphrase=passphrase)
+        if not is_encrypted_file(data_path):
+            raise OSError("verify_failed")
+        _encrypt_plaintext_bak_if_present(data_path, passphrase)
+        _remove_plaintext_journal_artifacts(data_path)
+        import profiles
+
+        profiles.set_journal_vault_marker(profiles.get_active_profile_id(), on=True)
+        return True, ""
+    except Exception:
+        if aside_path and not os.path.exists(f"{data_path}.bak"):
+            try:
+                os.replace(aside_path, f"{data_path}.bak")
+            except OSError:
+                _logger().warning("journal_bak_aside_rollback_failed")
+        _logger().warning("journal_reenable_failed")
+        return False, "The journal couldn't be encrypted. Nothing was changed. Your journal is still unencrypted."
+
+
+def record_keep_encryption_off_choice(data_path: str) -> None:
+    """Persist user acknowledgment to keep encryption off; preserve encrypted .bak aside."""
+    import profiles
+
+    profile_id = profiles.get_active_profile_id()
+    if not _is_readable_plaintext_journal(data_path):
+        raise ValueError("journal_not_plaintext")
+    aside_path = move_encrypted_journal_backup_aside(data_path)
+    payload = load_data_file(data_path, None)
+    if not isinstance(payload, dict):
+        payload = {}
+    payload.setdefault("settings", {})
+    if not isinstance(payload["settings"], dict):
+        payload["settings"] = {}
+    payload["settings"]["encryption_enabled"] = False
+    try:
+        with allow_plaintext_journal_downgrade():
+            save_data_file(data_path, payload, encrypted=False, passphrase=None)
+    except Exception:
+        if aside_path and not os.path.exists(f"{data_path}.bak"):
+            try:
+                os.replace(aside_path, f"{data_path}.bak")
+            except OSError:
+                _logger().warning("journal_bak_aside_rollback_failed")
+        raise
+    profiles.set_journal_vault_marker(profile_id, on=False)
