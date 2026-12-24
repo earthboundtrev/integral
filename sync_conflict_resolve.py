@@ -11,6 +11,7 @@ from typing import Any, Callable
 import safety_backup
 import sync_pane_copy
 import sync_hash
+import sync_pairing_store as pairing_store
 import sync_review_copy as review_copy
 import sync_state
 from entry_payload import merge_entry_updates
@@ -26,6 +27,14 @@ class RatingChoice:
     phone: int
     default_rating: int
     default_label: str
+
+
+@dataclass(frozen=True)
+class RatingRowUi:
+    matched: bool
+    default_rating: int
+    plain_text: str = ""
+    radios: tuple[tuple[int, str], ...] = ()
 
 
 def needs_review_items(sync_conflicts: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -162,6 +171,56 @@ def rating_choice_for_item(item: dict[str, Any]) -> RatingChoice | None:
         phone=phone,
         default_rating=default,
         default_label=default_label,
+    )
+
+
+def incoming_rating_side_label(item: dict[str, Any]) -> str:
+    """Side word for the incoming rating radio (never ``phone`` for a computer peer)."""
+    if review_copy.item_is_stale_older_review(item):
+        return "sync file"
+    peer_id = str(item.get("incoming_exporter_device_id") or "").strip()
+    if not peer_id:
+        return "phone"
+    kind = str(item.get("incoming_peer_kind") or "").strip().lower()
+    name = str(item.get("incoming_exporter_display_name") or "").strip()
+    if kind == "phone":
+        return "phone"
+    if kind == "computer":
+        return name or "other computer"
+    if name:
+        return name
+    if peer_id:
+        try:
+            for peer in pairing_store.list_paired_peers():
+                if peer.device_id == peer_id:
+                    return "phone"
+        except pairing_store.PairingStoreError:
+            pass
+        return "other computer"
+    return "phone"
+
+
+def rating_row_ui_for_item(item: dict[str, Any]) -> RatingRowUi | None:
+    choice = rating_choice_for_item(item)
+    if choice is None:
+        return None
+    if choice.computer == choice.phone:
+        return RatingRowUi(
+            matched=True,
+            default_rating=choice.computer,
+            plain_text=review_copy.format_rating_same_line(choice.computer),
+        )
+    computer_opt, incoming_opt = review_copy.rating_radio_option_labels(
+        computer=choice.computer,
+        incoming=choice.phone,
+        incoming_side=incoming_rating_side_label(item),
+        default_rating=choice.default_rating,
+        default_label=choice.default_label,
+    )
+    return RatingRowUi(
+        matched=False,
+        default_rating=choice.default_rating,
+        radios=(computer_opt, incoming_opt),
     )
 
 
