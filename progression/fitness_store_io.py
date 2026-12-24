@@ -294,6 +294,25 @@ def sweep_fitness_save_artifacts_at_startup() -> None:
             continue
         seen.add(key)
         _recover_fitness_db_from_interrupted_save(container_dir)
+        live_path = os.path.join(container_dir, "fitness.db")
+        _remove_stale_plaintext_fitness_bak_at_startup(container_dir, live_path)
+
+
+def _remove_stale_plaintext_fitness_bak_at_startup(container_dir: str, live_path: str) -> None:
+    """Drop a plaintext ``.bak`` when the live workout store is already encrypted (#466)."""
+    if _fitness_bak_recovery_deferred(container_dir, live_path):
+        return
+    if not os.path.isfile(live_path) or not is_encrypted_fitness_envelope(live_path):
+        return
+    bak_path = f"{live_path}.bak"
+    if os.path.islink(bak_path) or not os.path.isfile(bak_path):
+        return
+    if is_encrypted_fitness_envelope(bak_path):
+        return
+    if not is_plain_sqlite_file(bak_path):
+        return
+    with contextlib.suppress(OSError):
+        os.remove(bak_path)
 
 
 def sweep_fitness_migrate_backups(container_dir: str) -> None:
@@ -314,6 +333,7 @@ def sweep_fitness_migrate_backups(container_dir: str) -> None:
             os.remove(os.path.join(container_dir, name))
         except OSError:
             pass
+    _remove_stale_plaintext_fitness_bak_at_startup(container_dir, live_path)
 
 
 def _remove_fitness_sqlite_sidecars(db_path: str) -> None:
