@@ -44,6 +44,7 @@ MORE_GROUPS: tuple[dict[str, Any], ...] = (
             {"id": "history", "label": "Full History"},
             {"id": "search", "label": "Search Notes"},
             {"id": "milestones", "label": "Milestones"},
+            {"id": "welcome", "label": "Welcome"},
             {"id": "ai_insight", "label": "AI Insight"},
         ),
     },
@@ -137,6 +138,7 @@ def _action_for_id(tracker: Any, item_id: str) -> Callable[[], None]:
         "history": tracker.show_history,
         "search": tracker.show_search,
         "milestones": tracker.show_milestones,
+        "welcome": tracker.show_welcome,
         "ai_insight": lambda: tracker._show_ai_insight(default_days=7),
         "quick_capture": tracker.toggle_quick_capture,
         "writing_projects": tracker.show_writing_projects,
@@ -414,7 +416,9 @@ class MoreMenuPopup:
             self._place_near_anchor()
             self.window.deiconify()
             try:
-                self.window.grab_set()
+                from ui_modal_grab import modal_grab_set
+
+                modal_grab_set(self.tracker, self.window)
                 self._had_grab = True
             except tk.TclError:
                 self._had_grab = False
@@ -777,7 +781,9 @@ class MoreMenuPopup:
         if self._had_grab:
             try:
                 if self.window.winfo_exists():
-                    self.window.grab_release()
+                    from ui_modal_grab import release_modal_grab_for
+
+                    release_modal_grab_for(self.tracker, self.window)
             except tk.TclError:
                 pass
             self._had_grab = False

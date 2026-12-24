@@ -712,7 +712,12 @@ def open_log_dialog_for_exercise(
     dialog.geometry("460x620")
     dialog.minsize(420, 480)
     dialog.transient(parent)
-    dialog.grab_set()
+    if tracker is not None:
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(tracker, dialog, parent=parent)
+    else:
+        dialog.grab_set()
     dialog.configure(bg=theme["bg"])
 
     footer = ttk.Frame(dialog, padding=10)
@@ -1034,7 +1039,12 @@ def open_new_session_dialog(
     dialog.geometry("560x720")
     dialog.minsize(500, 520)
     dialog.transient(parent)
-    dialog.grab_set()
+    if tracker is not None:
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(tracker, dialog, parent=parent)
+    else:
+        dialog.grab_set()
     dialog.configure(bg=theme["bg"])
 
     btn_row = ttk.Frame(dialog, padding=10)
@@ -1868,7 +1878,12 @@ def open_new_session_dialog(
             hist.destroy()
             try:
                 if dialog.winfo_exists():
-                    dialog.grab_set()
+                    if tracker is not None:
+                        from ui_modal_grab import modal_grab_set
+
+                        modal_grab_set(tracker, dialog, parent=parent)
+                    else:
+                        dialog.grab_set()
                     dialog.lift()
             except tk.TclError:
                 pass
@@ -2016,6 +2031,8 @@ def open_placement_dialog(
     settings: dict,
     on_fitness_settings_changed,
     refresh_list,
+    tracker=None,
+    grab_parent=None,
 ) -> tk.Toplevel:
     """Set Starting Step placement dialog (sequential CC-style programs)."""
     import tkinter as tk
@@ -2036,6 +2053,8 @@ def open_placement_dialog(
         geometry="560x480",
         minsize=(480, 360),
         grab=True,
+        tracker=tracker,
+        grab_parent=grab_parent or parent,
     )
     with guarded_dialog_build(dialog, modal_grab=True):
         warning = ttk.Label(
@@ -2389,6 +2408,8 @@ def show_fitness_window(
             geometry="560x420",
             minsize=(480, 320),
             grab=True,
+            tracker=tracker,
+            grab_parent=win,
         )
 
         ttk.Label(inner, text=LOCK_BYPASS_WARNING, wraplength=500, style="Muted.TLabel").pack(
@@ -2468,6 +2489,8 @@ def show_fitness_window(
             settings=settings,
             on_fitness_settings_changed=on_fitness_settings_changed,
             refresh_list=refresh_list,
+            tracker=tracker,
+            grab_parent=win,
         )
 
     def open_session_dialog():
@@ -2549,7 +2572,7 @@ def show_fitness_window(
     ttk.Button(
         btn_bar,
         text="Body Composition",
-        command=lambda: body_composition_ui.show_body_composition_window(win, repo),
+        command=lambda: body_composition_ui.show_body_composition_window(win, repo, tracker=tracker),
     ).pack(side=tk.LEFT, padx=6)
     ttk.Button(btn_bar, text="Skill Tree", command=open_skill_tree).pack(side=tk.LEFT, padx=6)
     ttk.Button(btn_bar, text="Set Starting Step", command=open_placement_from_selection).pack(

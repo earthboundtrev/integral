@@ -13,6 +13,7 @@ object SyncBundleExporter {
         root.put("bundle_format_version", 1)
         root.put("bundle_kind", "integral_sync_v1")
         root.put("exporter_device_id", state.deviceId)
+        root.put("exporter_peer_kind", "phone")
         root.put("exported_at", exportedAt)
         root.put(
             "day_entries",

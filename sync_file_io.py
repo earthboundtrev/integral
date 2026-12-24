@@ -94,6 +94,13 @@ def assert_sync_vault_ready(tracker: PersonalDevelopmentTracker) -> None:
         raise SyncFileRefused("vault_locked", SYNC_VAULT_LOCKED_MSG)
 
 
+def _exporter_display_name_for_this_computer() -> str:
+    import platform
+
+    name = (platform.node() or "").strip()
+    return name[:120] if name else ""
+
+
 def build_sync_bundle_from_tracker(
     tracker: PersonalDevelopmentTracker,
     workout_view: dict[str, Any],
@@ -123,10 +130,11 @@ def build_sync_bundle_from_tracker(
             )
     todos_list = list(todos_mod.list_items(getattr(tracker, "todos", None) or {}))
     sessions, sets_map, exercises = sync_view_session_maps(workout_view)
-    bundle = {
+    bundle: dict[str, Any] = {
         "bundle_format_version": sync_merge.BUNDLE_FORMAT_VERSION,
         "bundle_kind": sync_merge.BUNDLE_KIND,
         "exporter_device_id": device_id,
+        "exporter_peer_kind": "computer",
         "exported_at": exported_at,
         "export_seq": next_sync_export_seq(),
         "day_entries": day_entries,
@@ -135,6 +143,9 @@ def build_sync_bundle_from_tracker(
         "workout_sets": [sets_map[sid] for sid in sorted(sets_map)],
         "exercises": [exercises[eid] for eid in sorted(exercises)],
     }
+    display_name = _exporter_display_name_for_this_computer()
+    if display_name:
+        bundle[sync_merge.BUNDLE_EXPORTER_DISPLAY_NAME_KEY] = display_name
     sync_merge.validate_incoming_bundle(bundle)
     return bundle
 

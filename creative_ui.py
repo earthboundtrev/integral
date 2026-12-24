@@ -238,7 +238,9 @@ def show_writing_projects_window(
         dialog = tk.Toplevel(win)
         dialog.title("Set status")
         dialog.transient(win)
-        dialog.grab_set()
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(tracker, dialog)
         choice = tk.StringVar(value=project["status"])
         ttk.Label(dialog, text="Status", padding=12).pack(anchor="w")
         box = ttk.Combobox(dialog, textvariable=choice, values=list(cp.STATUSES), state="readonly")

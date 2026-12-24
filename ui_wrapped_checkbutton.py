@@ -58,22 +58,39 @@ def bind_label_wraplength(
         key = str(label)
         if key in _syncing:
             return
-        container = label.master
-        container.update_idletasks()
-        width = container.winfo_width()
+        use_label_width = getattr(label, "_integral_wrap_from_label_width", False)
         top = label.winfo_toplevel()
         top.update_idletasks()
         top_w = top.winfo_width()
-        if top_w > 1:
-            scroll_chrome = 42
-            cap = max(min_wrap, top_w - scroll_chrome)
+        scroll_chrome = 42
+        top_cap = max(min_wrap, top_w - scroll_chrome) if top_w > 1 else None
+
+        if use_label_width:
+            label.update_idletasks()
+            width = label.winfo_width()
             if width <= 1:
-                width = cap
-            else:
-                width = min(width, cap)
+                row = label.master
+                row.update_idletasks()
+                chk_w = 0
+                for child in row.winfo_children():
+                    if isinstance(child, ttk.Checkbutton):
+                        chk_w = max(chk_w, child.winfo_width())
+                width = max(0, row.winfo_width() - chk_w - 6)
+        else:
+            container = label.master
+            container.update_idletasks()
+            width = container.winfo_width()
+            if top_cap is not None:
+                if width <= 1:
+                    width = top_cap
+                else:
+                    width = min(width, top_cap)
+
+        if top_cap is not None and width > top_cap:
+            width = top_cap
         if width <= 1:
             return
-        inset = _pack_horizontal_inset(label)
+        inset = 0 if use_label_width else _pack_horizontal_inset(label)
         wrap = max(min_wrap, width - inset - width_margin)
         try:
             current = int(label.cget("wraplength") or 0)
@@ -96,11 +113,16 @@ def bind_label_wraplength(
     containers: list[tk.Misc] = []
     seen: set[str] = set()
     for label in label_list:
-        container = label.master
-        key = str(container)
-        if key not in seen:
-            seen.add(key)
-            containers.append(container)
+        if getattr(label, "_integral_wrap_from_label_width", False):
+            row = label.master
+            label.bind("<Configure>", lambda e, lbl=label: _sync_one(lbl, e), add="+")
+            row.bind("<Configure>", lambda e, fn=sync_all: fn(e), add="+")
+        else:
+            container = label.master
+            key = str(container)
+            if key not in seen:
+                seen.add(key)
+                containers.append(container)
         label.after_idle(lambda lbl=label: _sync_one(lbl))
 
     for container in containers:
@@ -168,6 +190,7 @@ def create_wrapped_checkbutton_row(
     if label_style:
         lbl_kwargs["style"] = label_style
     lbl = ttk.Label(row, **lbl_kwargs)
+    setattr(lbl, "_integral_wrap_from_label_width", True)
     lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, anchor=tk.W, padx=(6, 0))
 
     def _activate_indicator(_event: tk.Event | None = None) -> None:

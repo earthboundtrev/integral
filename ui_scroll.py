@@ -559,6 +559,8 @@ def create_dialog_shell(
     bg: str | None = None,
     transient: bool = True,
     grab: bool = False,
+    tracker=None,
+    grab_parent=None,
 ) -> tuple[tk.Toplevel, ttk.Frame, ttk.Frame, tk.Canvas, Callable[[], None]]:
     """
     Standard scrollable dialog layout with a pinned footer.
@@ -576,7 +578,12 @@ def create_dialog_shell(
     if transient:
         dialog.transient(parent)
     if grab:
-        dialog.grab_set()
+        if tracker is not None:
+            from ui_modal_grab import modal_grab_set
+
+            modal_grab_set(tracker, dialog, parent=grab_parent or parent)
+        else:
+            dialog.grab_set()
 
     footer = ttk.Frame(dialog, padding=(12, 10))
     footer.pack(side=tk.BOTTOM, fill=tk.X)

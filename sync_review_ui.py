@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable
 import sync_conflict_resolve as resolve
 import sync_review_copy as review_copy
 from sync_merge import INCOMING_SOURCE_LABEL, LOCAL_SOURCE_LABEL
+from theme import style_text_widget
 SHELL_CONTENT_SYNC = "sync"
 
 if TYPE_CHECKING:
@@ -80,15 +81,7 @@ def mount_sync_review(
 
     def _styled_notes(parent_card: ttk.Labelframe) -> scrolledtext.ScrolledText:
         widget = scrolledtext.ScrolledText(parent_card, height=14, width=1, wrap=tk.WORD)
-        widget.configure(
-            font=theme.get("font", ("Segoe UI", 10)),
-            background=theme.get("card_bg", "#FFFFFF"),
-            foreground=theme.get("fg", "#1A1D21"),
-            relief=tk.FLAT,
-            borderwidth=1,
-            highlightthickness=1,
-            highlightbackground=theme.get("border", "#D1D5DB"),
-        )
+        style_text_widget(widget, theme)
         widget.configure(state=tk.DISABLED)
         return widget
 
@@ -222,32 +215,25 @@ def mount_sync_review(
             child.destroy()
         is_day = str(item.get("kind") or "") == "day_entry"
         btn_keep_both.configure(state=tk.NORMAL if is_day else tk.DISABLED)
-        choice = resolve.rating_choice_for_item(item)
-        if choice is None:
+        row_ui = resolve.rating_row_ui_for_item(item)
+        if row_ui is None:
             rating_frame.pack_forget()
         else:
             if not rating_frame.winfo_ismapped():
                 rating_frame.pack(fill=tk.X, before=actions)
-            rating_var.set(choice.default_rating)
-            ttk.Radiobutton(
-                rating_row,
-                text=review_copy.format_rating_choice_line(
-                    computer=choice.computer,
-                    phone=choice.phone,
-                    default_label=choice.default_label,
-                ),
-                variable=rating_var,
-                value=choice.default_rating,
-            ).pack(side=tk.LEFT)
-            if choice.computer != choice.phone:
-                alt = choice.computer if choice.default_rating == choice.phone else choice.phone
-                ttk.Radiobutton(
-                    rating_row,
-                    text=str(alt),
-                    variable=rating_var,
-                    value=alt,
-                ).pack(side=tk.LEFT, padx=(12, 0))
-        _show_review_body(show_rating=choice is not None)
+            rating_var.set(row_ui.default_rating)
+            if row_ui.matched:
+                ttk.Label(rating_row, text=row_ui.plain_text).pack(side=tk.LEFT)
+            else:
+                for index, (value, label) in enumerate(row_ui.radios):
+                    padx = (12, 0) if index else (0, 0)
+                    ttk.Radiobutton(
+                        rating_row,
+                        text=label,
+                        variable=rating_var,
+                        value=value,
+                    ).pack(side=tk.LEFT, padx=padx)
+        _show_review_body(show_rating=row_ui is not None)
 
     def _review_keys_allowed() -> bool:
         if getattr(tracker, "_shell_content_mode", "") != SHELL_CONTENT_SYNC:

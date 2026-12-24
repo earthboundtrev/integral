@@ -108,7 +108,9 @@ def open_goto_palette(tracker: Any) -> None:
     window.geometry("520x420")
     window.minsize(400, 320)
     window.transient(tracker.root)
-    window.grab_set()
+    from ui_modal_grab import modal_grab_set
+
+    modal_grab_set(tracker, window)
     window.configure(bg=theme.get("bg", "#f5f5f5"))
 
     def close_palette() -> None:

@@ -159,6 +159,7 @@ class GraphWindow:
         on_graph_settings_changed: Callable[[dict], None] | None = None,
         initial_tab: str | None = None,
         host: tk.Toplevel | None = None,
+        tracker=None,
     ) -> None:
         self.entries = entries
         self.categories = categories
@@ -170,6 +171,7 @@ class GraphWindow:
         self._ratings_category_var: tk.StringVar | None = None
         self._tab_index: dict[str, int] = {}
         self._dashboard_refresh: Callable[[], None] | None = None
+        self._tracker = tracker
 
         if host is not None:
             self._deferred_host = True
@@ -500,6 +502,8 @@ class GraphWindow:
             geometry="520x620",
             minsize=(440, 420),
             grab=True,
+            tracker=self._tracker,
+            grab_parent=self.window,
         )
         with guarded_dialog_build(dialog, modal_grab=True):
             intro = ttk.Label(
@@ -872,6 +876,7 @@ def open_graphs(
     on_graph_settings_changed: Callable[[dict], None] | None = None,
     initial_tab: str | None = None,
     host: tk.Toplevel | None = None,
+    tracker=None,
 ) -> None:
     try:
         GraphWindow(
@@ -885,6 +890,7 @@ def open_graphs(
             on_graph_settings_changed=on_graph_settings_changed,
             initial_tab=initial_tab,
             host=host,
+            tracker=tracker,
         )
     except ImportError:
         messagebox.showerror(

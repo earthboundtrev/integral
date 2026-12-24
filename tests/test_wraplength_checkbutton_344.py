@@ -70,13 +70,23 @@ def _checkbox_value(chk: ttk.Checkbutton) -> bool:
     return bool(chk.tk.getboolean(chk.tk.globalgetvar(name)))
 
 
-def _prepare_dialog(dialog: tk.Toplevel) -> None:
+def _prepare_dialog(dialog: tk.Toplevel, root: tk.Misc | None = None) -> None:
+    if root is not None:
+        try:
+            if str(root.state()) == "withdrawn":
+                dialog.transient("")
+        except tk.TclError:
+            pass
     try:
         dialog.deiconify()
         dialog.lift()
     except tk.TclError:
         pass
     dialog.update_idletasks()
+    try:
+        dialog.update()
+    except tk.TclError:
+        pass
 
 
 def _click_label(lbl: ttk.Label, root: tk.Misc) -> None:
@@ -103,16 +113,21 @@ def _assert_wraplength_tracks_dialog_width(
     wraps: list[int] = []
     for width in widths:
         dialog.geometry(f"{width}x{height}")
-        _prepare_dialog(dialog)
+        _prepare_dialog(dialog, root)
+
+        use_label_box = getattr(label, "_integral_wrap_from_label_width", False)
 
         def _layout_settled(target: int = width) -> bool:
             dialog.update_idletasks()
             label.update_idletasks()
             dlg_w = dialog.winfo_width()
+            lbl_w = label.winfo_width()
             cnt_w = label.master.winfo_width()
             wrap = _wraplength(label)
             if wrap <= 0 or wrap >= 1500:
                 return False
+            if use_label_box:
+                return lbl_w > 20 and wrap <= lbl_w + 4
             if dlg_w > 50:
                 return dlg_w >= target - 80 and wrap <= dlg_w + 8
             return cnt_w > 50 and wrap <= cnt_w + 8
@@ -121,8 +136,12 @@ def _assert_wraplength_tracks_dialog_width(
         label.update_idletasks()
         wrap = _wraplength(label)
         dlg_w = dialog.winfo_width()
+        lbl_w = label.winfo_width()
         cnt_w = label.master.winfo_width()
-        bound = max(dlg_w, cnt_w)
+        if use_label_box:
+            bound = lbl_w
+        else:
+            bound = max(dlg_w, cnt_w)
         assert bound > 50, "dialog layout did not settle"
         assert wrap <= bound + 8
         assert wrap < 1500, f"wraplength stuck at full-line width ({wrap}) at dialog {width}px"
@@ -189,7 +208,7 @@ class TestDashboardCustomizerDialog:
         dialogs = [w for w in _find_toplevels(tk_root) if w.winfo_exists() and w.title() == "Customize dashboard panels"]
         assert len(dialogs) == 1
         dialog = dialogs[0]
-        _prepare_dialog(dialog)
+        _prepare_dialog(dialog, tk_root)
 
         checks = _collect_checkbuttons(dialog)
         assert len(checks) >= MIN_DASHBOARD_COUNT
@@ -207,12 +226,15 @@ class TestDashboardCustomizerDialog:
 
         intro = next(lbl for lbl in labels if "Pick" in lbl.cget("text"))
         dialog.geometry("520x620")
-        _prepare_dialog(dialog)
+        _prepare_dialog(dialog, tk_root)
         _assert_wraplength_tracks_dialog_width(
             tk_root, dialog, intro, widths=(520, 440, 600, 520), height=620
         )
 
         row_lbl = next(w for w in first_chk.master.winfo_children() if isinstance(w, ttk.Label))
+        pump_tk_until(tk_root, lambda: row_lbl.winfo_width() > 20, timeout_s=2.0)
+        assert _wraplength(row_lbl) <= row_lbl.winfo_width() + 1
+
         was_selected = _checkbox_value(first_chk)
         _click_label(row_lbl, tk_root)
         assert _checkbox_value(first_chk) != was_selected
@@ -244,7 +266,7 @@ class TestDashboardCustomizerDialog:
                 for w in _find_toplevels(tk_root)
                 if w.winfo_exists() and w.title() == "Customize dashboard panels"
             )
-            _prepare_dialog(dialog)
+            _prepare_dialog(dialog, tk_root)
             checks = _collect_checkbuttons(dialog)
             assert checks
             assert any(_checkbox_value(chk) for chk in checks)
@@ -252,6 +274,41 @@ class TestDashboardCustomizerDialog:
             host.destroy()
         finally:
             orphan.destroy()
+
+    def test_wrapped_checkbox_wraplength_within_label_at_scaled_dpi(self, tk_root) -> None:
+        theme = app_theme.get_theme(False)
+        app_theme.apply_theme(tk_root, theme)
+        host = tk.Toplevel(tk_root)
+        host.withdraw()
+        try:
+            for scaling in (1.0, 2.0):
+                tk_root.tk.call("tk", "scaling", scaling)
+                gw = GraphWindow(
+                    tk_root,
+                    entries={},
+                    categories=_sample_categories(),
+                    theme=theme,
+                    app_settings={},
+                    host=host,
+                )
+                gw._open_dashboard_customizer()
+                pump_tk(tk_root, 40)
+                dialog = next(
+                    w
+                    for w in _find_toplevels(tk_root)
+                    if w.winfo_exists() and w.title() == "Customize dashboard panels"
+                )
+                _prepare_dialog(dialog, tk_root)
+                for chk in _collect_checkbuttons(dialog):
+                    row_lbl = next(
+                        w for w in chk.master.winfo_children() if isinstance(w, ttk.Label)
+                    )
+                    pump_tk_until(tk_root, lambda lbl=row_lbl: lbl.winfo_width() > 20, timeout_s=3.0)
+                    assert int(row_lbl.cget("wraplength")) <= row_lbl.winfo_width() + 1
+                dialog.destroy()
+        finally:
+            tk_root.tk.call("tk", "scaling", 1.0)
+            host.destroy()
 
 
 class TestPlacementDialog:
@@ -284,7 +341,7 @@ class TestPlacementDialog:
         assert len(dialogs) == 1
         dialog = dialogs[0]
         dialog.geometry("560x480")
-        _prepare_dialog(dialog)
+        _prepare_dialog(dialog, tk_root)
         pump_tk_until(
             tk_root,
             lambda: all(
