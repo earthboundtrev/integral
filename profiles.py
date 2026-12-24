@@ -219,7 +219,7 @@ def _load_config_raw() -> tuple[dict | None, bool]:
         if not isinstance(loaded, dict):
             return None, True
         return loaded, False
-    except (json.JSONDecodeError, OSError, TypeError):
+    except (json.JSONDecodeError, OSError, TypeError, UnicodeDecodeError):
         return None, True
 
 

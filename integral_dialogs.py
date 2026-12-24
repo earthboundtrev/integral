@@ -445,6 +445,14 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         except Exception as exc:  # noqa: BLE001
             tracker.settings["encryption_enabled"] = prev_enabled
             tracker.vault_passphrase = prev_passphrase
+            if prev_enabled:
+                try:
+                    profiles_module.set_journal_vault_marker(
+                        profiles_module.get_active_profile_id(),
+                        on=True,
+                    )
+                except OSError:
+                    pass
             from progression.fitness_store_io import configure_fitness_vault
 
             configure_fitness_vault(

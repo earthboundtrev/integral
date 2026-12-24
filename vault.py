@@ -374,7 +374,7 @@ def iter_journal_sweep_targets(*, prepare_layout: bool = True) -> list[tuple[str
                     raw_profiles = loaded.get("profiles")
                     if isinstance(raw_profiles, list):
                         profile_rows = [p for p in raw_profiles if isinstance(p, dict)]
-            except (json.JSONDecodeError, OSError, TypeError):
+            except (json.JSONDecodeError, OSError, TypeError, UnicodeDecodeError):
                 profile_rows = []
 
     for profile in profile_rows:
@@ -743,6 +743,9 @@ _MSG_REENABLE_POST_WRITE = (
     "Your journal is encrypted, but backup or setup did not finish. "
     "Try Turn encryption back on again or restart the app."
 )
+_MSG_REENABLE_WRONG_PASSPHRASE = (
+    "That passphrase didn't work for your encrypted journal."
+)
 
 
 def _finalize_reenable_after_live_encrypted(data_path: str, passphrase: str) -> None:
@@ -759,6 +762,12 @@ def reenable_journal_encryption(data_path: str, passphrase: str) -> tuple[bool, 
     if not CRYPTO_AVAILABLE:
         return False, "Install cryptography first."
     if is_encrypted_file(data_path):
+        try:
+            load_data_file(data_path, passphrase)
+        except WrongPassphraseError:
+            return False, _MSG_REENABLE_WRONG_PASSPHRASE
+        except (PassphraseRequiredError, ValueError, OSError):
+            return False, _MSG_REENABLE_WRONG_PASSPHRASE
         try:
             _finalize_reenable_after_live_encrypted(data_path, passphrase)
             return True, ""

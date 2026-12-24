@@ -274,6 +274,63 @@ def test_malformed_config_marker_shape_fails_closed(tmp_path, monkeypatch, confi
     assert not (app_dir / "profiles").exists()
 
 
+def test_disable_save_exception_restores_vault_marker(tmp_path, monkeypatch, tk_root):
+    pytest.importorskip("cryptography")
+    journal = tmp_path / "data.json"
+    _patch_app(monkeypatch, tmp_path, journal, markers={"default": True})
+    passphrase = "marker-on-exception"
+    save_data_file(str(journal), _minimal_v2_payload(), encrypted=True, passphrase=passphrase)
+    profiles.set_journal_vault_marker("default", on=True)
+
+    def _unlock(tracker):
+        tracker.vault_passphrase = passphrase
+        return True
+
+    with patch("personal_dev_tracker.prompt_vault_unlock", side_effect=_unlock), patch(
+        "personal_dev_tracker.show_onboarding", lambda _self: None
+    ):
+        tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+
+    with patch("integral_dialogs.simpledialog.askstring", return_value=passphrase):
+        with patch("personal_dev_tracker.save_data_file", side_effect=RuntimeError("save exploded")):
+            show_security_dialog(tracker)
+            _click_button(tk_root, "Disable encryption")
+
+    assert profiles.journal_vault_marker_state("default") == "on"
+    assert is_encrypted_file(str(journal))
+
+
+def test_reenable_wrong_passphrase_when_journal_already_encrypted(tmp_path, monkeypatch):
+    pytest.importorskip("cryptography")
+    journal = tmp_path / "data.json"
+    _patch_app(monkeypatch, tmp_path, journal, markers={"default": True})
+    good = "correct-passphrase"
+    save_data_file(str(journal), _minimal_v2_payload(), encrypted=True, passphrase=good)
+
+    from vault import _MSG_REENABLE_WRONG_PASSPHRASE, reenable_journal_encryption
+
+    ok, message = reenable_journal_encryption(str(journal), "wrong-passphrase")
+    assert not ok
+    assert message == _MSG_REENABLE_WRONG_PASSPHRASE
+    ok_good, _ = reenable_journal_encryption(str(journal), good)
+    assert ok_good
+
+
+def test_non_utf8_config_treated_as_unreadable(tmp_path, monkeypatch):
+    journal = tmp_path / "data.json"
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "config.json").write_bytes(b"\xff\xfe not utf8")
+    point_integral_data_dir(monkeypatch, app_dir)
+    monkeypatch.setattr(paths, "user_data_dir", lambda: str(app_dir))
+    monkeypatch.setattr(profiles, "get_app_dir", lambda: str(app_dir))
+    patch_journal_data_file(monkeypatch, journal, data_dir_root=app_dir)
+
+    save_data_file(str(journal), _plaintext_payload(), encrypted=False, passphrase=None)
+    assert profiles.journal_vault_marker_state("default") == "unreadable"
+    assert startup_should_show_vault_off_warning(str(journal))
+
+
 def test_reenable_retry_when_journal_already_encrypted(tmp_path, monkeypatch):
     pytest.importorskip("cryptography")
     journal = tmp_path / "data.json"
