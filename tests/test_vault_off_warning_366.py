@@ -80,6 +80,73 @@ def _plaintext_payload() -> dict:
     return payload
 
 
+def _seed_encrypted_fitness_db(passphrase: str) -> str:
+    from progression.db import FitnessRepository, get_fitness_db_path
+    from progression.fitness_store_io import (
+        clear_all_memory_connections,
+        configure_fitness_vault,
+        is_encrypted_fitness_envelope,
+        migrate_plain_to_encrypted_if_needed,
+    )
+
+    db_path = get_fitness_db_path()
+    FitnessRepository(db_path=db_path).initialize()
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    migrate_plain_to_encrypted_if_needed(db_path, passphrase=passphrase)
+    assert is_encrypted_fitness_envelope(db_path)
+    configure_fitness_vault(encryption_enabled=False, passphrase=None)
+    clear_all_memory_connections()
+    return db_path
+
+
+def _seed_plain_fitness_db() -> str:
+    from progression.db import FitnessRepository, get_fitness_db_path
+    from progression.fitness_store_io import is_plain_sqlite_file
+
+    db_path = get_fitness_db_path()
+    FitnessRepository(db_path=db_path).initialize()
+    assert is_plain_sqlite_file(db_path)
+    return db_path
+
+
+def _fitness_held_paths(app_dir: Path) -> list[Path]:
+    profile_dir = app_dir / "profiles" / "default"
+    return sorted(profile_dir.glob("fitness.db.encrypted-held*"))
+
+
+def _startup_tracker_twice(monkeypatch, journal: Path, *, passphrase: str | None = None) -> None:
+    def _unlock(tracker):
+        if passphrase:
+            tracker.vault_passphrase = passphrase
+        return True
+
+    for _ in range(2):
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with patch("personal_dev_tracker.prompt_vault_unlock", side_effect=_unlock):
+                with patch("personal_dev_tracker.show_onboarding", lambda _self: None):
+                    personal_dev_tracker.PersonalDevelopmentTracker(root)
+            pump_tk(root, steps=5)
+            texts = [w.cget("text") for w in _walk_widgets(root) if isinstance(w, ttk.Label)]
+            assert not any("Encryption is off" in t for t in texts)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_fitness_vault_session():
+    from progression.fitness_store_io import clear_all_memory_connections, configure_fitness_vault
+
+    configure_fitness_vault(encryption_enabled=False, passphrase=None)
+    yield
+    configure_fitness_vault(encryption_enabled=False, passphrase=None)
+    clear_all_memory_connections()
+
+
 @pytest.fixture
 def tk_root():
     root = tk.Tk()
@@ -221,6 +288,90 @@ def test_keep_it_off_confirm_records_marker_and_preserves_encrypted_bak(tmp_path
     assert profiles.journal_vault_marker_state("default") == "off"
     assert list(tmp_path.glob("data.json.bak.encrypted-held*"))
     assert not startup_should_show_vault_off_warning(str(journal))
+
+
+def test_keep_it_off_moves_encrypted_fitness_aside_and_starts_cleanly(tmp_path, monkeypatch):
+    pytest.importorskip("cryptography")
+    journal = tmp_path / "data.json"
+    bak = tmp_path / "data.json.bak"
+    app_dir = _patch_app(monkeypatch, tmp_path, journal, markers={"default": True})
+    save_data_file(str(journal), _plaintext_payload(), encrypted=False, passphrase=None)
+    bak.write_text(json.dumps(encrypt_payload({"old": True}, "secret-bak")), encoding="utf-8")
+    fitness_pass = "workout-held-pass"
+    _seed_encrypted_fitness_db(fitness_pass)
+    bak_before = bak.read_bytes()
+
+    from vault import record_keep_encryption_off_choice
+
+    record_keep_encryption_off_choice(str(journal))
+
+    assert profiles.journal_vault_marker_state("default") == "off"
+    assert _fitness_held_paths(app_dir)
+    from progression.db import get_fitness_db_path
+    from progression.fitness_store_io import is_encrypted_fitness_envelope
+
+    assert not is_encrypted_fitness_envelope(get_fitness_db_path())
+    held_baks = list(tmp_path.glob("data.json.bak.encrypted-held*"))
+    assert held_baks and held_baks[0].read_bytes() == bak_before
+    assert not startup_should_show_vault_off_warning(str(journal))
+    _startup_tracker_twice(monkeypatch, journal)
+
+
+def test_reenable_refuses_wrong_passphrase_when_fitness_encrypted(tmp_path, monkeypatch):
+    pytest.importorskip("cryptography")
+    journal = tmp_path / "data.json"
+    _patch_app(monkeypatch, tmp_path, journal, markers={"default": True})
+    save_data_file(str(journal), _plaintext_payload(), encrypted=False, passphrase=None)
+    old_pass = "prev-workout-pass"
+    db_path = _seed_encrypted_fitness_db(old_pass)
+    original_journal = journal.read_text(encoding="utf-8")
+
+    from progression.fitness_store_io import is_encrypted_fitness_envelope, passphrase_unlocks_encrypted_fitness_db
+    from vault import _MSG_REENABLE_FITNESS_PASSPHRASE, reenable_journal_encryption
+
+    ok, message = reenable_journal_encryption(str(journal), "brand-new-passphrase")
+    assert not ok
+    assert message == _MSG_REENABLE_FITNESS_PASSPHRASE
+    assert journal.read_text(encoding="utf-8") == original_journal
+    assert is_encrypted_fitness_envelope(db_path)
+    assert passphrase_unlocks_encrypted_fitness_db(db_path, old_pass)
+
+
+def test_reenable_previous_passphrase_when_fitness_encrypted(tmp_path, monkeypatch):
+    pytest.importorskip("cryptography")
+    journal = tmp_path / "data.json"
+    _patch_app(monkeypatch, tmp_path, journal, markers={"default": True})
+    save_data_file(str(journal), _plaintext_payload(), encrypted=False, passphrase=None)
+    shared_pass = "shared-vault-passphrase"
+    db_path = _seed_encrypted_fitness_db(shared_pass)
+
+    from progression.fitness_store_io import is_encrypted_fitness_envelope
+    from vault import reenable_journal_encryption
+
+    ok, message = reenable_journal_encryption(str(journal), shared_pass)
+    assert ok, message
+    assert is_encrypted_file(str(journal))
+    assert is_encrypted_fitness_envelope(db_path)
+    assert profiles.journal_vault_marker_state("default") == "on"
+    _startup_tracker_twice(monkeypatch, journal, passphrase=shared_pass)
+
+
+def test_reenable_new_passphrase_when_fitness_plain(tmp_path, monkeypatch):
+    pytest.importorskip("cryptography")
+    journal = tmp_path / "data.json"
+    _patch_app(monkeypatch, tmp_path, journal, markers={"default": True})
+    save_data_file(str(journal), _plaintext_payload(), encrypted=False, passphrase=None)
+    db_path = _seed_plain_fitness_db()
+    new_pass = "fresh-journal-and-fitness"
+
+    from progression.fitness_store_io import is_encrypted_fitness_envelope
+    from vault import reenable_journal_encryption
+
+    ok, message = reenable_journal_encryption(str(journal), new_pass)
+    assert ok, message
+    assert is_encrypted_file(str(journal))
+    assert is_encrypted_fitness_envelope(db_path)
+    _startup_tracker_twice(monkeypatch, journal, passphrase=new_pass)
 
 
 def test_window_close_quits_without_recording(tmp_path, monkeypatch, tk_root):

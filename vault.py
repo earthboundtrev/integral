@@ -746,15 +746,35 @@ _MSG_REENABLE_POST_WRITE = (
 _MSG_REENABLE_WRONG_PASSPHRASE = (
     "That passphrase didn't work for your encrypted journal."
 )
+_MSG_REENABLE_FITNESS_PASSPHRASE = (
+    "Your workout database is still encrypted with your previous passphrase. "
+    "Enter your previous passphrase so both files stay in sync."
+)
+
+
+def _fitness_passphrase_ok_for_reenable(passphrase: str) -> bool:
+    from progression.db import get_fitness_db_path
+    from progression.fitness_store_io import (
+        active_profile_encrypted_fitness_db_present,
+        passphrase_unlocks_encrypted_fitness_db,
+    )
+
+    if not active_profile_encrypted_fitness_db_present():
+        return True
+    fitness_path = get_fitness_db_path()
+    return passphrase_unlocks_encrypted_fitness_db(fitness_path, passphrase)
 
 
 def _finalize_reenable_after_live_encrypted(data_path: str, passphrase: str) -> None:
     """Encrypt plaintext .bak, sweep temps, and set vault marker after live file is encrypted."""
+    from progression.fitness_store_io import sync_fitness_store_after_journal_reenable
+
     _encrypt_plaintext_bak_if_present(data_path, passphrase)
     _remove_plaintext_journal_artifacts(data_path)
     import profiles
 
     profiles.set_journal_vault_marker(profiles.read_active_profile_id(), on=True)
+    sync_fitness_store_after_journal_reenable(passphrase)
 
 
 def reenable_journal_encryption(data_path: str, passphrase: str) -> tuple[bool, str]:
@@ -768,6 +788,8 @@ def reenable_journal_encryption(data_path: str, passphrase: str) -> tuple[bool, 
             return False, _MSG_REENABLE_WRONG_PASSPHRASE
         except (PassphraseRequiredError, ValueError, OSError):
             return False, _MSG_REENABLE_WRONG_PASSPHRASE
+        if not _fitness_passphrase_ok_for_reenable(passphrase):
+            return False, _MSG_REENABLE_FITNESS_PASSPHRASE
         try:
             _finalize_reenable_after_live_encrypted(data_path, passphrase)
             return True, ""
@@ -776,6 +798,8 @@ def reenable_journal_encryption(data_path: str, passphrase: str) -> tuple[bool, 
             return False, _MSG_REENABLE_POST_WRITE
     if not _is_readable_plaintext_journal(data_path):
         return False, _MSG_REENABLE_UNCHANGED
+    if not _fitness_passphrase_ok_for_reenable(passphrase):
+        return False, _MSG_REENABLE_FITNESS_PASSPHRASE
     aside_path: str | None = None
     live_encrypted = False
     try:
@@ -809,10 +833,17 @@ def reenable_journal_encryption(data_path: str, passphrase: str) -> tuple[bool, 
 def record_keep_encryption_off_choice(data_path: str) -> None:
     """Persist user acknowledgment to keep encryption off; preserve encrypted .bak aside."""
     import profiles
+    from progression.db import get_fitness_db_path
+    from progression.fitness_store_io import (
+        clear_all_memory_connections,
+        configure_fitness_vault,
+        move_encrypted_fitness_db_aside,
+    )
 
     profile_id = profiles.get_active_profile_id()
     if not _is_readable_plaintext_journal(data_path):
         raise ValueError("journal_not_plaintext")
+    fitness_aside = move_encrypted_fitness_db_aside(get_fitness_db_path())
     aside_path = move_encrypted_journal_backup_aside(data_path)
     payload = load_data_file(data_path, None)
     if not isinstance(payload, dict):
@@ -830,5 +861,12 @@ def record_keep_encryption_off_choice(data_path: str) -> None:
                 os.replace(aside_path, f"{data_path}.bak")
             except OSError:
                 _logger().warning("journal_bak_aside_rollback_failed")
+        if fitness_aside and not os.path.isfile(get_fitness_db_path()):
+            try:
+                os.replace(fitness_aside, get_fitness_db_path())
+            except OSError:
+                _logger().warning("fitness_db_aside_rollback_failed")
         raise
     profiles.set_journal_vault_marker(profile_id, on=False)
+    configure_fitness_vault(encryption_enabled=False, passphrase=None)
+    clear_all_memory_connections()

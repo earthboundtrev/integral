@@ -6,11 +6,20 @@ import tkinter as tk
 from tkinter import ttk
 from typing import TYPE_CHECKING
 
+from progression.fitness_store_io import active_profile_encrypted_fitness_db_present
 from vault import (
     peek_plaintext_journal_settings,
     reenable_journal_encryption,
     record_keep_encryption_off_choice,
     startup_should_show_vault_off_warning,
+)
+
+_ENCRYPT_INTRO_PLAIN = (
+    "Use your previous passphrase, or choose a new one. This encrypts your journal and its backup."
+)
+_ENCRYPT_INTRO_FITNESS_ENCRYPTED = (
+    "Enter your previous passphrase. This encrypts your journal and its backup and must match "
+    "your encrypted workout store."
 )
 
 if TYPE_CHECKING:
@@ -47,7 +56,7 @@ class VaultOffStartupPanel:
         self._passphrase_block = ttk.Frame(self._frame)
         self._intro = ttk.Label(
             self._passphrase_block,
-            text="Use your previous passphrase, or choose a new one. This encrypts your journal and its backup.",
+            text=_ENCRYPT_INTRO_PLAIN,
             wraplength=720,
             justify=tk.LEFT,
             style="Muted.TLabel",
@@ -159,7 +168,13 @@ class VaultOffStartupPanel:
                 "can read it. You can turn encryption on later in Data & Security."
             )
         )
-        self._hint.configure(text="If an encrypted backup exists, it is kept.")
+        hint = "If an encrypted backup exists, it is kept."
+        if active_profile_encrypted_fitness_db_present():
+            hint += (
+                " If your workout file is encrypted, it will be kept aside as fitness.db.encrypted-held "
+                "so the app can open cleanly."
+            )
+        self._hint.configure(text=hint)
         self._primary.configure(text="Turn encryption back on", command=self._go_passphrase)
         self._secondary.configure(text="Keep it off", command=self._confirm_keep_off)
         self._primary.pack(side=tk.RIGHT)
@@ -175,6 +190,12 @@ class VaultOffStartupPanel:
         self._confirm_entry.delete(0, tk.END)
         self._show_var.set(False)
         self._toggle_show()
+        intro = (
+            _ENCRYPT_INTRO_FITNESS_ENCRYPTED
+            if active_profile_encrypted_fitness_db_present()
+            else _ENCRYPT_INTRO_PLAIN
+        )
+        self._intro.configure(text=intro)
         self._intro.pack(anchor="w", pady=(0, 12))
         self._passphrase_block.pack(fill=tk.X)
         self._pass_row.pack(fill=tk.X, pady=(0, 8))
