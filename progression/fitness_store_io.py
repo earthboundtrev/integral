@@ -199,24 +199,47 @@ def _try_recover_fitness_db_from_install_hold(container_dir: str) -> None:
         return
 
 
+def _fitness_recovery_candidate_kind(path: str) -> str | None:
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    if is_encrypted_fitness_envelope(path):
+        return "encrypted"
+    if is_plain_sqlite_file(path):
+        return "plain"
+    return None
+
+
+def _ordered_fitness_recovery_candidates(
+    container_dir: str,
+    live_path: str,
+) -> list[str]:
+    from vault import confirmed_live_journal_encrypted
+
+    journal_path = os.path.join(container_dir, "data.json")
+    vault_journal_encrypted = confirmed_live_journal_encrypted(journal_path) is True
+    staging_path = f"{live_path}{_ENCRYPTED_STAGING_SUFFIX}"
+    bak_path = f"{live_path}.bak"
+    ranked: list[tuple[tuple[int, int], str]] = []
+    for path in (staging_path, bak_path):
+        kind = _fitness_recovery_candidate_kind(path)
+        if kind is None:
+            continue
+        if vault_journal_encrypted and kind == "plain":
+            continue
+        prefer_encrypted = 0 if kind == "encrypted" else 1
+        prefer_bak = 0 if path == bak_path else 1
+        ranked.append(((prefer_encrypted, prefer_bak), path))
+    ranked.sort(key=lambda item: item[0])
+    return [path for _key, path in ranked]
+
+
 def _recover_fitness_db_from_interrupted_save(container_dir: str) -> bool:
     """Restore missing live workout store from staging or ``.bak`` before open."""
     _try_recover_fitness_db_from_install_hold(container_dir)
     live_path = os.path.join(container_dir, "fitness.db")
     if os.path.isfile(live_path):
         return False
-    staging_path = f"{live_path}{_ENCRYPTED_STAGING_SUFFIX}"
-    bak_path = f"{live_path}.bak"
-    candidates: list[str] = []
-    if os.path.isfile(staging_path):
-        candidates.append(staging_path)
-    if os.path.isfile(bak_path):
-        candidates.append(bak_path)
-    for candidate in candidates:
-        if not (
-            is_encrypted_fitness_envelope(candidate) or is_plain_sqlite_file(candidate)
-        ):
-            continue
+    for candidate in _ordered_fitness_recovery_candidates(container_dir, live_path):
         try:
             with _save_lock:
                 release_fitness_store_path_for_disk_replace(live_path)

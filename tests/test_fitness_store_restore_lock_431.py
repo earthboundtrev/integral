@@ -11,6 +11,7 @@ import pytest
 pytest.importorskip("cryptography")
 
 from progression.fitness_store_io import (
+    _ordered_fitness_recovery_candidates,
     _recover_fitness_db_from_interrupted_save,
     _remove_mismatched_fitness_backup,
     _restore_workout_store_from_rotated_backup,
@@ -19,11 +20,13 @@ from progression.fitness_store_io import (
     configure_fitness_vault,
     get_vault_memory_connection,
     is_encrypted_fitness_envelope,
+    is_plain_sqlite_file,
     migrate_plain_to_encrypted_if_needed,
     prepare_plain_sqlite_for_encrypt_migration,
     save_fitness_store_file,
     sweep_fitness_save_artifacts_at_startup,
 )
+from vault import save_data_file
 
 
 def _seed_plain(path: str) -> None:
@@ -246,3 +249,88 @@ def test_mismatched_backup_not_removed_while_live_missing(tmp_path):
 
     _remove_mismatched_fitness_backup(str(db_path), encrypted=True)
     assert bak_path.is_file()
+
+
+def _encrypted_journal_profile(tmp_path) -> str:
+    journal = tmp_path / "data.json"
+    save_data_file(
+        str(journal),
+        {"version": 2, "entries": {}, "settings": {}},
+        encrypted=True,
+        passphrase="journal-vault-485",
+    )
+    return str(tmp_path)
+
+
+def test_recovery_prefers_encrypted_bak_over_plaintext_staging_when_vault_on(
+    tmp_path,
+):
+    container = _encrypted_journal_profile(tmp_path)
+    db_path = tmp_path / "fitness.db"
+    bak_path = tmp_path / "fitness.db.bak"
+    staging_path = tmp_path / "fitness.db.integral-enc-new"
+    passphrase = "vault-pass-485-r5a"
+
+    _seed_plain(str(db_path))
+    prepare_plain_sqlite_for_encrypt_migration(str(db_path))
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    migrate_plain_to_encrypted_if_needed(str(db_path), passphrase=passphrase)
+    clear_all_memory_connections()
+    encrypted_snapshot = db_path.read_bytes()
+
+    os.replace(db_path, bak_path)
+    _seed_plain(staging_path)
+    assert not db_path.exists()
+    assert is_plain_sqlite_file(str(staging_path))
+    assert is_encrypted_fitness_envelope(str(bak_path))
+
+    assert _recover_fitness_db_from_interrupted_save(container)
+    assert db_path.read_bytes() == encrypted_snapshot
+    assert staging_path.is_file()
+    assert is_plain_sqlite_file(str(staging_path))
+
+
+def test_recovery_does_not_promote_plaintext_bak_when_vault_on(tmp_path):
+    container = _encrypted_journal_profile(tmp_path)
+    db_path = tmp_path / "fitness.db"
+    bak_path = tmp_path / "fitness.db.bak"
+    _seed_plain(str(bak_path))
+    assert not db_path.exists()
+
+    assert _recover_fitness_db_from_interrupted_save(container) is False
+    assert not db_path.exists()
+    assert bak_path.is_file()
+    assert is_plain_sqlite_file(str(bak_path))
+
+
+def test_ordered_candidates_encrypted_bak_before_plaintext_staging(tmp_path):
+    container = _encrypted_journal_profile(tmp_path)
+    live_path = str(tmp_path / "fitness.db")
+    staging = tmp_path / "fitness.db.integral-enc-new"
+    bak = tmp_path / "fitness.db.bak"
+    db_path = tmp_path / "fitness.db"
+    passphrase = "vault-pass-485-r5-order"
+    _seed_plain(str(db_path))
+    prepare_plain_sqlite_for_encrypt_migration(str(db_path))
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    migrate_plain_to_encrypted_if_needed(str(db_path), passphrase=passphrase)
+    clear_all_memory_connections()
+    os.replace(db_path, bak)
+    _seed_plain(staging)
+
+    ordered = _ordered_fitness_recovery_candidates(container, live_path)
+    assert ordered == [str(bak)]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
+def test_recovery_rejects_symlink_candidates(tmp_path):
+    container = str(tmp_path)
+    live_path = tmp_path / "fitness.db"
+    bak_path = tmp_path / "fitness.db.bak"
+    real = tmp_path / "real-fitness.db.bak"
+    _seed_plain(str(real))
+    bak_path.symlink_to(real)
+    assert not live_path.exists()
+
+    assert _recover_fitness_db_from_interrupted_save(container) is False
+    assert not live_path.exists()
