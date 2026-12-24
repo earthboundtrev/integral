@@ -2025,7 +2025,7 @@ def open_placement_dialog(
     from progression.fitness_settings import PLACEMENT_WARNING
     from progression.placement import apply_program_placement, program_key
     from ui_wrapped_checkbutton import (
-        bind_dialog_wraplength,
+        bind_label_wraplength,
         create_wrapped_checkbutton_row,
         guarded_dialog_build,
     )
@@ -2050,7 +2050,7 @@ def open_placement_dialog(
             ),
             step_values[0] if step_values else 1,
         )
-        step_var = tk.IntVar(value=current or 1)
+        step_var = tk.IntVar(master=dialog, value=current or 1)
         ttk.Label(inner, text="I am currently working at step:").pack(anchor="w", padx=16)
         ttk.Spinbox(
             inner,
@@ -2060,7 +2060,7 @@ def open_placement_dialog(
             width=8,
         ).pack(anchor="w", padx=16, pady=6)
 
-        confirm_var = tk.BooleanVar(value=False)
+        confirm_var = tk.BooleanVar(master=dialog, value=False)
         _row, confirm_chk, confirm_lbl = create_wrapped_checkbutton_row(
             inner,
             text=(
@@ -2070,7 +2070,7 @@ def open_placement_dialog(
         )
         _row.pack(anchor="w", fill=tk.X, padx=16, pady=12)
 
-        bind_dialog_wraplength(dialog, [warning, confirm_lbl])
+        bind_label_wraplength(warning, confirm_lbl)
 
         def apply_placement() -> None:
             if not confirm_var.get():

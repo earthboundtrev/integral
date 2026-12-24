@@ -481,7 +481,7 @@ class GraphWindow:
     def _open_dashboard_customizer(self) -> None:
         import ui_scroll
         from ui_wrapped_checkbutton import (
-            bind_dialog_wraplength,
+            bind_label_wraplength,
             create_wrapped_checkbutton_row,
             guarded_dialog_build,
         )
@@ -516,7 +516,7 @@ class GraphWindow:
             checks.pack(fill=tk.BOTH, expand=True)
             wrap_labels: list[ttk.Label] = [intro]
             for category in self.categories:
-                var = tk.BooleanVar(value=category in selected)
+                var = tk.BooleanVar(master=dialog, value=category in selected)
                 vars_by_name[category] = var
                 row, _chk, lbl = create_wrapped_checkbutton_row(
                     checks, text=category, variable=var
@@ -524,7 +524,7 @@ class GraphWindow:
                 wrap_labels.append(lbl)
                 row.pack(anchor="w", fill=tk.X, pady=2)
 
-            bind_dialog_wraplength(dialog, wrap_labels)
+            bind_label_wraplength(intro, *wrap_labels[1:])
 
             def apply_selection(*, use_auto: bool = False) -> None:
                 if use_auto:

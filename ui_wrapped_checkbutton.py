@@ -28,6 +28,49 @@ def _ensure_indicator_only_style(root: tk.Misc) -> str:
     return _INDICATOR_ONLY_STYLE
 
 
+def bind_label_wraplength(
+    *labels: ttk.Label,
+    min_wrap: int = 120,
+    width_margin: int = 2,
+) -> Callable[[tk.Event | None], None]:
+    """Keep each label's wraplength at or below its allocated width (no right-edge clip)."""
+    label_list = list(labels)
+    _syncing: set[str] = set()
+
+    def _sync_one(label: ttk.Label, _event: tk.Event | None = None) -> None:
+        key = str(label)
+        if key in _syncing:
+            return
+        label.update_idletasks()
+        width = label.winfo_width()
+        if width <= 1:
+            return
+        wrap = max(min_wrap, width - width_margin)
+        try:
+            current = int(label.cget("wraplength") or 0)
+        except (tk.TclError, ValueError):
+            current = 0
+        if current == wrap:
+            return
+        _syncing.add(key)
+        try:
+            label.configure(wraplength=wrap)
+        except tk.TclError:
+            pass
+        finally:
+            label.after_idle(lambda k=key: _syncing.discard(k))
+
+    def sync_all(_event: tk.Event | None = None) -> None:
+        for label in label_list:
+            _sync_one(label)
+
+    for label in label_list:
+        label.bind("<Configure>", lambda e, lbl=label: _sync_one(lbl, e), add="+")
+        label.after_idle(lambda lbl=label: _sync_one(lbl))
+
+    return sync_all
+
+
 def bind_dialog_wraplength(
     dialog: tk.Misc,
     labels: Iterable[ttk.Label],
@@ -35,23 +78,9 @@ def bind_dialog_wraplength(
     horizontal_margin: int = 32,
     min_wrap: int = 200,
 ) -> Callable[[tk.Event | None], None]:
-    """Keep label wraplength in sync with dialog width on resize."""
-    label_list = list(labels)
-
-    def sync(_event: tk.Event | None = None) -> None:
-        width = dialog.winfo_width()
-        if width <= 1:
-            return
-        wrap = max(width - horizontal_margin, min_wrap)
-        for label in label_list:
-            try:
-                label.configure(wraplength=wrap)
-            except tk.TclError:
-                pass
-
-    dialog.bind("<Configure>", sync, add="+")
-    dialog.after_idle(sync)
-    return sync
+    """Legacy helper — prefer ``bind_label_wraplength`` for accurate insets (#344)."""
+    del dialog, horizontal_margin
+    return bind_label_wraplength(*labels, min_wrap=min_wrap)
 
 
 @contextmanager
@@ -116,6 +145,8 @@ def create_wrapped_checkbutton_row(
                 pass
 
     def _toggle_from_label(_event: tk.Event | None = None) -> str:
+        if chk.instate(["disabled"]):
+            return "break"
         chk.focus_set()
         variable.set(not variable.get())
         return "break"

@@ -177,6 +177,39 @@ class TestDashboardCustomizerDialog:
         dialog.destroy()
         host.destroy()
 
+    def test_checkbox_vars_work_after_extra_tk_root(self, tk_root) -> None:
+        """BooleanVar must use dialog master when another Tk is _default_root (#344)."""
+        orphan = tk.Tk()
+        orphan.withdraw()
+        try:
+            theme = app_theme.get_theme(False)
+            app_theme.apply_theme(tk_root, theme)
+            host = tk.Toplevel(tk_root)
+            host.withdraw()
+            gw = GraphWindow(
+                tk_root,
+                entries={},
+                categories=_sample_categories(),
+                theme=theme,
+                app_settings={},
+                host=host,
+            )
+            gw._open_dashboard_customizer()
+            pump_tk(tk_root, 40)
+            dialog = next(
+                w
+                for w in _find_toplevels(tk_root)
+                if w.winfo_exists() and w.title() == "Customize dashboard panels"
+            )
+            _prepare_dialog(dialog)
+            checks = _collect_checkbuttons(dialog)
+            assert checks
+            assert any(_checkbox_value(chk) for chk in checks)
+            dialog.destroy()
+            host.destroy()
+        finally:
+            orphan.destroy()
+
 
 class TestPlacementDialog:
     def test_opens_confirm_checkbox_and_dynamic_wrap(self, tk_root, tmp_path) -> None:
@@ -207,7 +240,17 @@ class TestPlacementDialog:
         ]
         assert len(dialogs) == 1
         dialog = dialogs[0]
+        dialog.geometry("560x480")
         _prepare_dialog(dialog)
+        pump_tk_until(
+            tk_root,
+            lambda: all(
+                int(lbl.winfo_width()) > 1
+                for lbl in _collect_labels(dialog)
+                if (lbl.cget("text") or "").strip()
+            ),
+            timeout_s=2.0,
+        )
 
         checks = _collect_checkbuttons(dialog)
         assert len(checks) == 1
@@ -228,13 +271,50 @@ class TestPlacementDialog:
         assert not _checkbox_value(confirm)
 
         warning = next(lbl for lbl in _collect_labels(dialog) if lbl.cget("style") == "Muted.TLabel")
-        dialog.geometry("560x480")
-        pump_tk(tk_root, 15)
+        for lbl in (warning, confirm_lbl):
+            lbl.update_idletasks()
+            width = int(lbl.winfo_width())
+            wrap = int(lbl.cget("wraplength") or 0)
+            assert width > 1
+            assert wrap <= width
+
         wrap_wide = int(warning.cget("wraplength"))
         dialog.geometry("480x360")
-        pump_tk(tk_root, 15)
+        pump_tk(tk_root, 30)
         wrap_narrow = int(warning.cget("wraplength"))
         assert wrap_narrow < wrap_wide
-        assert wrap_narrow >= 200
+        assert wrap_narrow >= 120
 
         dialog.destroy()
+
+    def test_placement_vars_work_after_extra_tk_root(self, tk_root, tmp_path) -> None:
+        orphan = tk.Tk()
+        orphan.withdraw()
+        try:
+            theme = app_theme.get_theme(False)
+            app_theme.apply_theme(tk_root, theme)
+            repo = FitnessRepository(str(tmp_path / "fitness.db"))
+            ensure_fitness_seeded(repo)
+            rows = list_exercise_rows(repo)
+            hierarchy = fitness_programs.build_program_hierarchy(rows)
+            cc1 = next(book for book in hierarchy if book["title"] == "CC1")
+            program = next(p for p in cc1["programs"] if p["title"] == "Push")
+            open_placement_dialog(
+                tk_root,
+                program=program,
+                repo=repo,
+                settings={"placements": {}},
+                on_fitness_settings_changed=None,
+                refresh_list=lambda: None,
+            )
+            pump_tk(tk_root, 40)
+            dialog = next(
+                w
+                for w in _find_toplevels(tk_root)
+                if w.winfo_exists() and w.title().startswith("Set Starting Step")
+            )
+            confirm = _collect_checkbuttons(dialog)[0]
+            assert not _checkbox_value(confirm)
+            dialog.destroy()
+        finally:
+            orphan.destroy()
