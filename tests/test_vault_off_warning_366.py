@@ -177,6 +177,23 @@ def test_turn_encryption_back_on_failure_unchanged(tmp_path, monkeypatch):
     assert journal.read_text(encoding="utf-8") == original
 
 
+def test_turn_encryption_post_write_failure_allows_retry(tmp_path, monkeypatch):
+    pytest.importorskip("cryptography")
+    journal = tmp_path / "data.json"
+    _patch_app(monkeypatch, tmp_path, journal, markers={"default": True})
+    save_data_file(str(journal), _plaintext_payload(), encrypted=False, passphrase=None)
+
+    from vault import _MSG_REENABLE_POST_WRITE, reenable_journal_encryption
+
+    with patch("vault._finalize_reenable_after_live_encrypted", side_effect=OSError("marker boom")):
+        ok, message = reenable_journal_encryption(str(journal), "example-pass-12")
+    assert not ok
+    assert message == _MSG_REENABLE_POST_WRITE
+    assert is_encrypted_file(str(journal))
+    ok_retry, _ = reenable_journal_encryption(str(journal), "example-pass-12")
+    assert ok_retry
+
+
 def test_mismatched_bak_not_dropped_while_marker_on(tmp_path, monkeypatch):
     pytest.importorskip("cryptography")
     journal = tmp_path / "data.json"
@@ -229,6 +246,48 @@ def test_no_marker_plaintext_no_warning(tmp_path, monkeypatch):
     save_data_file(str(journal), _plaintext_payload(), encrypted=False, passphrase=None)
     assert not profiles.journal_vault_marker_expects_warning()
     assert not startup_should_show_vault_off_warning(str(journal))
+
+
+@pytest.mark.parametrize(
+    "config_body",
+    [
+        {"active_profile_id": "default", "profiles": "not-a-list"},
+        {"active_profile_id": "default", "profiles": ["not-a-dict"]},
+        {
+            "active_profile_id": "ghost",
+            "profiles": [{"id": "default", "name": "Default", JOURNAL_VAULT_MARKER_KEY: False}],
+        },
+    ],
+)
+def test_malformed_config_marker_shape_fails_closed(tmp_path, monkeypatch, config_body):
+    journal = tmp_path / "data.json"
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "config.json").write_text(json.dumps(config_body), encoding="utf-8")
+    point_integral_data_dir(monkeypatch, app_dir)
+    monkeypatch.setattr(paths, "user_data_dir", lambda: str(app_dir))
+    monkeypatch.setattr(profiles, "get_app_dir", lambda: str(app_dir))
+    patch_journal_data_file(monkeypatch, journal, data_dir_root=app_dir)
+    save_data_file(str(journal), _plaintext_payload(), encrypted=False, passphrase=None)
+    assert profiles.journal_vault_marker_state("default") == "unreadable"
+    assert startup_should_show_vault_off_warning(str(journal))
+    assert not (app_dir / "profiles").exists()
+
+
+def test_reenable_retry_when_journal_already_encrypted(tmp_path, monkeypatch):
+    pytest.importorskip("cryptography")
+    journal = tmp_path / "data.json"
+    _patch_app(monkeypatch, tmp_path, journal, markers={"default": True})
+    payload = _plaintext_payload()
+    payload["settings"]["encryption_enabled"] = True
+    save_data_file(str(journal), payload, encrypted=True, passphrase="retry-pass-12")
+    assert is_encrypted_file(str(journal))
+
+    from vault import reenable_journal_encryption
+
+    ok, message = reenable_journal_encryption(str(journal), "retry-pass-12")
+    assert ok, message
+    assert profiles.journal_vault_marker_state("default") == "on"
 
 
 def test_unreadable_marker_counts_as_vault_on(tmp_path, monkeypatch):

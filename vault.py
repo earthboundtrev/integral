@@ -736,13 +736,39 @@ def _remove_plaintext_journal_artifacts(data_path: str) -> None:
                 pass
 
 
+_MSG_REENABLE_UNCHANGED = (
+    "The journal couldn't be encrypted. Nothing was changed. Your journal is still unencrypted."
+)
+_MSG_REENABLE_POST_WRITE = (
+    "Your journal is encrypted, but backup or setup did not finish. "
+    "Try Turn encryption back on again or restart the app."
+)
+
+
+def _finalize_reenable_after_live_encrypted(data_path: str, passphrase: str) -> None:
+    """Encrypt plaintext .bak, sweep temps, and set vault marker after live file is encrypted."""
+    _encrypt_plaintext_bak_if_present(data_path, passphrase)
+    _remove_plaintext_journal_artifacts(data_path)
+    import profiles
+
+    profiles.set_journal_vault_marker(profiles.read_active_profile_id(), on=True)
+
+
 def reenable_journal_encryption(data_path: str, passphrase: str) -> tuple[bool, str]:
     """Encrypt plaintext live journal (+ plaintext .bak). Returns ``(ok, user_message)``."""
     if not CRYPTO_AVAILABLE:
         return False, "Install cryptography first."
+    if is_encrypted_file(data_path):
+        try:
+            _finalize_reenable_after_live_encrypted(data_path, passphrase)
+            return True, ""
+        except Exception:
+            _logger().warning("journal_reenable_finalize_failed")
+            return False, _MSG_REENABLE_POST_WRITE
     if not _is_readable_plaintext_journal(data_path):
-        return False, "The journal couldn't be encrypted. Nothing was changed. Your journal is still unencrypted."
+        return False, _MSG_REENABLE_UNCHANGED
     aside_path: str | None = None
+    live_encrypted = False
     try:
         payload = load_data_file(data_path, None)
         if not isinstance(payload, dict):
@@ -755,20 +781,20 @@ def reenable_journal_encryption(data_path: str, passphrase: str) -> tuple[bool, 
         save_data_file(data_path, payload, encrypted=True, passphrase=passphrase)
         if not is_encrypted_file(data_path):
             raise OSError("verify_failed")
-        _encrypt_plaintext_bak_if_present(data_path, passphrase)
-        _remove_plaintext_journal_artifacts(data_path)
-        import profiles
-
-        profiles.set_journal_vault_marker(profiles.get_active_profile_id(), on=True)
+        live_encrypted = True
+        _finalize_reenable_after_live_encrypted(data_path, passphrase)
         return True, ""
     except Exception:
+        if live_encrypted:
+            _logger().warning("journal_reenable_post_write_failed")
+            return False, _MSG_REENABLE_POST_WRITE
         if aside_path and not os.path.exists(f"{data_path}.bak"):
             try:
                 os.replace(aside_path, f"{data_path}.bak")
             except OSError:
                 _logger().warning("journal_bak_aside_rollback_failed")
         _logger().warning("journal_reenable_failed")
-        return False, "The journal couldn't be encrypted. Nothing was changed. Your journal is still unencrypted."
+        return False, _MSG_REENABLE_UNCHANGED
 
 
 def record_keep_encryption_off_choice(data_path: str) -> None:

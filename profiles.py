@@ -223,6 +223,29 @@ def _load_config_raw() -> tuple[dict | None, bool]:
         return None, True
 
 
+def _vault_marker_config_shape_unreadable(config: dict) -> bool:
+    """True when ``config.json`` exists but its profile layout is not trustworthy (#366 F-4)."""
+    raw_profiles = config.get("profiles")
+    if raw_profiles is None:
+        return False
+    if not isinstance(raw_profiles, list):
+        return True
+    profile_ids: set[str] = set()
+    for entry in raw_profiles:
+        if not isinstance(entry, dict):
+            return True
+        pid = entry.get("id")
+        if not isinstance(pid, str) or not pid.strip():
+            return True
+        profile_ids.add(pid)
+    active = config.get("active_profile_id", DEFAULT_PROFILE_ID)
+    if not isinstance(active, str) or not str(active).strip():
+        return True
+    if profile_ids and str(active) not in profile_ids:
+        return True
+    return False
+
+
 def journal_vault_marker_state(profile_id: str) -> str:
     """Marker state: ``absent``, ``on``, ``off``, or ``unreadable`` (#366)."""
     config, unreadable = _load_config_raw()
@@ -230,9 +253,19 @@ def journal_vault_marker_state(profile_id: str) -> str:
         return "unreadable"
     if config is None:
         return "absent"
-    config.setdefault("active_profile_id", DEFAULT_PROFILE_ID)
-    config.setdefault("profiles", default_config()["profiles"])
-    for profile in config.get("profiles") or []:
+    if _vault_marker_config_shape_unreadable(config):
+        return "unreadable"
+    active = str(config.get("active_profile_id") or DEFAULT_PROFILE_ID)
+    profiles_list = config.get("profiles")
+    if profiles_list is None:
+        profiles_list = default_config()["profiles"]
+    if profile_id != active:
+        for profile in profiles_list:
+            if isinstance(profile, dict) and profile.get("id") == profile_id:
+                break
+        else:
+            return "absent"
+    for profile in profiles_list:
         if not isinstance(profile, dict):
             continue
         if profile.get("id") != profile_id:
@@ -288,6 +321,8 @@ def read_active_profile_id() -> str:
     """Active profile id without creating ``config.json`` when absent."""
     config, unreadable = _load_config_raw()
     if unreadable or config is None:
+        return DEFAULT_PROFILE_ID
+    if _vault_marker_config_shape_unreadable(config):
         return DEFAULT_PROFILE_ID
     return str(config.get("active_profile_id") or DEFAULT_PROFILE_ID)
 

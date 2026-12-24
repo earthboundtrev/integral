@@ -411,12 +411,23 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             if not passphrase:
                 return
             tracker.vault_passphrase = passphrase
+        import profiles as profiles_module
+
         try:
+            profiles_module.set_journal_vault_marker(
+                profiles_module.get_active_profile_id(),
+                on=False,
+            )
             tracker.settings["encryption_enabled"] = False
             save_err = _save_security_settings(allow_plaintext_downgrade=True)
             if save_err is not None:
                 tracker.settings["encryption_enabled"] = prev_enabled
                 tracker.vault_passphrase = prev_passphrase
+                if prev_enabled:
+                    profiles_module.set_journal_vault_marker(
+                        profiles_module.get_active_profile_id(),
+                        on=True,
+                    )
                 from progression.fitness_store_io import configure_fitness_vault
 
                 configure_fitness_vault(
@@ -425,12 +436,6 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 )
                 messagebox.showerror("Failed", str(save_err))
                 return
-            import profiles as profiles_module
-
-            profiles_module.set_journal_vault_marker(
-                profiles_module.get_active_profile_id(),
-                on=False,
-            )
             tracker.vault_passphrase = None
             from progression.fitness_store_io import configure_fitness_vault
 
