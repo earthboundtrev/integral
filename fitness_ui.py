@@ -2038,8 +2038,10 @@ def open_placement_dialog(
         grab=True,
     )
     with guarded_dialog_build(dialog, modal_grab=True):
-        warning = ttk.Label(inner, text=PLACEMENT_WARNING, style="Muted.TLabel")
-        warning.pack(anchor="w", padx=16, pady=(16, 12))
+        warning = ttk.Label(
+            inner, text=PLACEMENT_WARNING, style="Muted.TLabel", justify=tk.LEFT
+        )
+        warning.pack(anchor="w", fill=tk.X, padx=16, pady=(16, 12))
 
         step_values = [step.get("step") for step in program["steps"] if step.get("step")]
         current = next(

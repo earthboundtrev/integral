@@ -87,6 +87,40 @@ def _click_label(lbl: ttk.Label, root: tk.Misc) -> None:
     pump_tk(root, 30)
 
 
+def _wraplength(label: ttk.Label) -> int:
+    return int(label.cget("wraplength") or 0)
+
+
+def _assert_wraplength_tracks_dialog_width(
+    root: tk.Misc,
+    dialog: tk.Toplevel,
+    label: ttk.Label,
+    *,
+    widths: tuple[int, ...] = (560, 480, 760, 560),
+    height: int = 480,
+) -> None:
+    """wraplength narrows and widens with dialog geometry; never stuck at single-line width."""
+    wraps: list[int] = []
+    for width in widths:
+        dialog.geometry(f"{width}x{height}")
+        pump_tk_until(
+            root,
+            lambda w=width: dialog.winfo_width() > 1 and _wraplength(label) > 0,
+            timeout_s=3.0,
+        )
+        label.update_idletasks()
+        wrap = _wraplength(label)
+        dlg_w = dialog.winfo_width()
+        assert wrap <= dlg_w + 4
+        assert wrap < 1500, f"wraplength stuck at full-line width ({wrap}) at dialog {width}px"
+        wraps.append(wrap)
+
+    assert wraps[1] < wraps[0], "narrowing 560->480 did not shrink wraplength"
+    assert wraps[2] > wraps[1], "widening 480->760 did not grow wraplength"
+    assert wraps[3] > wraps[1], "restore 560 did not grow above narrowed width"
+    assert wraps[3] >= wraps[0] - 40, "return to 560 should recover most of initial wraplength"
+
+
 def _collect_labels(widget: tk.Misc) -> list[ttk.Label]:
     found: list[ttk.Label] = []
     for child in widget.winfo_children():
@@ -160,14 +194,10 @@ class TestDashboardCustomizerDialog:
 
         intro = next(lbl for lbl in labels if "Pick" in lbl.cget("text"))
         dialog.geometry("520x620")
-        pump_tk(tk_root, 40)
-        wrap_before = int(intro.cget("wraplength") or 0)
-        assert wrap_before >= 200
-        dialog.geometry("600x620")
-        pump_tk(tk_root, 30)
-        wrap_after = int(intro.cget("wraplength") or 0)
-        assert wrap_after >= wrap_before
-        assert wrap_after >= 400
+        _prepare_dialog(dialog)
+        _assert_wraplength_tracks_dialog_width(
+            tk_root, dialog, intro, widths=(520, 440, 600, 520), height=620
+        )
 
         row_lbl = next(w for w in first_chk.master.winfo_children() if isinstance(w, ttk.Label))
         was_selected = _checkbox_value(first_chk)
@@ -271,31 +301,7 @@ class TestPlacementDialog:
         assert not _checkbox_value(confirm)
 
         warning = next(lbl for lbl in _collect_labels(dialog) if lbl.cget("style") == "Muted.TLabel")
-        for lbl in (warning, confirm_lbl):
-            lbl.update_idletasks()
-            width = int(lbl.winfo_width())
-            wrap = int(lbl.cget("wraplength") or 0)
-            assert width > 1
-            assert wrap <= width
-
-        wrap_wide = int(warning.cget("wraplength"))
-        width_wide = int(warning.winfo_width())
-        dialog.geometry("480x360")
-        pump_tk_until(
-            tk_root,
-            lambda: (
-                warning.update_idletasks()
-                or int(warning.winfo_width()) < width_wide - 4
-                or int(warning.cget("wraplength") or 0) < wrap_wide - 4
-            ),
-            timeout_s=3.0,
-        )
-        warning.update_idletasks()
-        wrap_narrow = int(warning.cget("wraplength") or 0)
-        width_narrow = int(warning.winfo_width())
-        assert wrap_narrow <= width_narrow
-        assert wrap_narrow >= 120
-        assert wrap_narrow < wrap_wide or width_narrow < width_wide - 4
+        _assert_wraplength_tracks_dialog_width(tk_root, dialog, warning)
 
         dialog.destroy()
 

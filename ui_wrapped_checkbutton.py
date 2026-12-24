@@ -28,12 +28,29 @@ def _ensure_indicator_only_style(root: tk.Misc) -> str:
     return _INDICATOR_ONLY_STYLE
 
 
+def _pack_horizontal_inset(widget: tk.Misc) -> int:
+    try:
+        padx = widget.pack_info().get("padx", 0)
+    except tk.TclError:
+        return 0
+    if isinstance(padx, str):
+        parts = padx.split()
+        if len(parts) == 2:
+            return int(parts[0]) + int(parts[1])
+        if len(parts) == 1:
+            return int(parts[0]) * 2
+        return 0
+    if isinstance(padx, (tuple, list)):
+        return int(padx[0]) + int(padx[-1])
+    return int(padx) * 2
+
+
 def bind_label_wraplength(
     *labels: ttk.Label,
     min_wrap: int = 120,
     width_margin: int = 2,
 ) -> Callable[[tk.Event | None], None]:
-    """Keep each label's wraplength at or below its allocated width (no right-edge clip)."""
+    """Keep each label's wraplength in sync with its parent's width (dialog grow/shrink)."""
     label_list = list(labels)
     _syncing: set[str] = set()
 
@@ -41,11 +58,13 @@ def bind_label_wraplength(
         key = str(label)
         if key in _syncing:
             return
-        label.update_idletasks()
-        width = label.winfo_width()
+        container = label.master
+        container.update_idletasks()
+        width = container.winfo_width()
         if width <= 1:
             return
-        wrap = max(min_wrap, width - width_margin)
+        inset = _pack_horizontal_inset(label)
+        wrap = max(min_wrap, width - inset - width_margin)
         try:
             current = int(label.cget("wraplength") or 0)
         except (tk.TclError, ValueError):
@@ -64,9 +83,19 @@ def bind_label_wraplength(
         for label in label_list:
             _sync_one(label)
 
+    containers: list[tk.Misc] = []
+    seen: set[str] = set()
     for label in label_list:
-        label.bind("<Configure>", lambda e, lbl=label: _sync_one(lbl, e), add="+")
+        container = label.master
+        key = str(container)
+        if key not in seen:
+            seen.add(key)
+            containers.append(container)
         label.after_idle(lambda lbl=label: _sync_one(lbl))
+
+    for container in containers:
+        container.bind("<Configure>", lambda e, fn=sync_all: fn(e), add="+")
+        container.after_idle(sync_all)
 
     for top in {label.winfo_toplevel() for label in label_list}:
         top.bind("<Configure>", lambda e, fn=sync_all: fn(e), add="+")

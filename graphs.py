@@ -508,8 +508,9 @@ class GraphWindow:
                     f"Pick {MIN_DASHBOARD_COUNT}–{MAX_DASHBOARD_COUNT} life areas to show as chart panels. "
                     "Others stay one click away in “More life areas”."
                 ),
+                justify=tk.LEFT,
             )
-            intro.pack(anchor="w", padx=16, pady=(16, 10))
+            intro.pack(anchor="w", fill=tk.X, padx=16, pady=(16, 10))
 
             vars_by_name: dict[str, tk.BooleanVar] = {}
             checks = ttk.Frame(inner, padding=(16, 0))
