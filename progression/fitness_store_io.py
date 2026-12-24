@@ -914,6 +914,71 @@ def clear_all_memory_connections() -> None:
         drop_memory_connection(path)
 
 
+def _next_nonexistent_fitness_sibling(path: str) -> str:
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    if not ext:
+        base = path
+        ext = ""
+    n = 1
+    while True:
+        candidate = f"{base}.aside-{n}{ext}"
+        if not os.path.exists(candidate):
+            return candidate
+        n += 1
+
+
+def move_encrypted_fitness_db_aside(db_path: str) -> str | None:
+    """Move an encrypted on-disk ``fitness.db`` aside without overwriting an existing held file."""
+    if os.path.islink(db_path):
+        return None
+    if not os.path.isfile(db_path) or not is_encrypted_fitness_envelope(db_path):
+        return None
+    aside = _next_nonexistent_fitness_sibling(f"{db_path}.encrypted-held")
+    os.replace(db_path, aside)
+    for suffix in ("-wal", "-shm", "-journal"):
+        side = f"{db_path}{suffix}"
+        if os.path.isfile(side) and not os.path.islink(side):
+            with contextlib.suppress(OSError):
+                os.remove(side)
+    return aside
+
+
+def active_profile_encrypted_fitness_db_present() -> bool:
+    from progression.db import get_fitness_db_path
+
+    path = get_fitness_db_path()
+    if os.path.islink(path):
+        return False
+    return os.path.isfile(path) and is_encrypted_fitness_envelope(path)
+
+
+def passphrase_unlocks_encrypted_fitness_db(db_path: str, passphrase: str) -> bool:
+    if os.path.islink(db_path):
+        return False
+    return fitness_store_complete(db_path, passphrase=passphrase) is True
+
+
+def sync_fitness_store_after_journal_reenable(passphrase: str) -> None:
+    """Align workout store encryption with a re-enabled journal under the same passphrase."""
+    from progression.db import get_fitness_db_path
+
+    db_path = get_fitness_db_path()
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    if os.path.islink(db_path):
+        return
+    if is_encrypted_fitness_envelope(db_path):
+        if not passphrase_unlocks_encrypted_fitness_db(db_path, passphrase):
+            raise FitnessStorePassphraseError("Workout store passphrase mismatch.")
+        drop_memory_connection(db_path)
+        get_vault_memory_connection(db_path)
+        return
+    if is_plain_sqlite_file(db_path):
+        migrate_plain_to_encrypted_if_needed(db_path, passphrase=passphrase)
+        return
+
+
 def get_vault_memory_connection(db_path: str, *, timeout: float = 5.0) -> sqlite3.Connection:
     if not fitness_vault_active():
         raise RuntimeError("Vault memory connection requested while vault is off.")

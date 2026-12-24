@@ -302,6 +302,12 @@ class PersonalDevelopmentTracker:
             root.destroy()
             return
 
+        from vault_off_warning_ui import run_vault_off_startup_warning_if_needed
+
+        if not run_vault_off_startup_warning_if_needed(self):
+            root.destroy()
+            return
+
         self.load_data()
         self.apply_current_theme()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -950,6 +956,13 @@ class PersonalDevelopmentTracker:
             on_disk_encrypted = is_encrypted_file(journal_path)
             if on_disk_encrypted and not self.settings.get("encryption_enabled"):
                 self.settings["encryption_enabled"] = True
+            if on_disk_encrypted:
+                import profiles as profiles_module
+
+                profiles_module.set_journal_vault_marker(
+                    profiles_module.get_active_profile_id(),
+                    on=True,
+                )
             configure_fitness_vault(
                 encryption_enabled=bool(self.settings.get("encryption_enabled")),
                 passphrase=self.vault_passphrase,
@@ -1032,6 +1045,16 @@ class PersonalDevelopmentTracker:
             elif dirty:
                 self.save_data(flush=True)
         else:
+            envelope = encrypted_journal_envelope_path(journal_path)
+            if envelope is not None and not os.path.exists(journal_path):
+                if not self.vault_passphrase:
+                    from vault import PassphraseRequiredError
+
+                    raise PassphraseRequiredError("Passphrase required for encrypted journal.")
+                from integral_io import atomic_copy_file
+
+                atomic_copy_file(envelope, journal_path)
+                return self.load_data()
             self.categories = self.get_default_categories()
             self.entries = {}
             self.settings = normalize_notification_settings(
