@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -11,6 +12,7 @@ import sync_net
 import sync_pane_copy as copy
 import sync_pairing_store as pairing_store
 import ui_scroll
+from theme import FONTS
 
 if TYPE_CHECKING:
     from personal_dev_tracker import PersonalDevelopmentTracker
@@ -28,6 +30,12 @@ def mount_phone_pairing(
 ) -> dict[str, Any]:
     """Phone row + pairing panels; stops listener on destroy."""
     theme = tracker.theme
+    match_code_font = tkfont.Font(
+        root=parent,
+        family=FONTS["body"][0],
+        size=_MATCH_CODE_FONT_SIZE,
+        weight="bold",
+    )
     listener = sync_net.shared_listener()
     ui: dict[str, Any] = {"mode": "summary", "selected_device_id": None}
 
@@ -259,7 +267,6 @@ def mount_phone_pairing(
         )
         body = copy.PAIRING_CONFIRM_BODY.format(name=pending.display_name)
         ttk.Label(confirm_frame, text=body, wraplength=560).pack(anchor="w", pady=(4, 0))
-        code_font = (theme.get("font_family", "Segoe UI"), _MATCH_CODE_FONT_SIZE, "bold")
         code_host = tk.Frame(
             confirm_frame,
             highlightbackground=theme.get("card_border", theme.get("border", "#CBD5E1")),
@@ -270,7 +277,7 @@ def mount_phone_pairing(
         tk.Label(
             code_host,
             text=code_text,
-            font=code_font,
+            font=match_code_font,
             bg=theme.get("card_bg", theme.get("bg", "#FFFFFF")),
             fg=theme.get("fg", "#111827"),
             padx=16,
@@ -406,6 +413,7 @@ def mount_phone_pairing(
             "bind_unpair_link": bind_unpair_link,
             "unpair_selected": unpair_selected,
             "pairing_code_font_size": _MATCH_CODE_FONT_SIZE,
+            "pairing_code_font": match_code_font,
         }
     )
     return ui
