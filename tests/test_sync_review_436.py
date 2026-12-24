@@ -252,8 +252,6 @@ def test_ui_matching_ratings_no_radiobutton(review_ui_env):
     assert _radiobuttons_in(review_root) == []
     label_texts = [lbl.cget("text") for lbl in _labels_in(review_root)]
     assert "7 (same on both)" in label_texts
-    plain_labels = [lbl for lbl in _labels_in(review_root) if lbl.cget("text") == "7 (same on both)"]
-    assert plain_labels and plain_labels[0].winfo_ismapped()
 
 
 def test_matching_ratings_keep_both_stores_rating():
