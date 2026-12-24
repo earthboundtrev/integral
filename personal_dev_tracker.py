@@ -289,6 +289,10 @@ class PersonalDevelopmentTracker:
 
         sweep_journal_save_artifacts_at_startup()
 
+        from progression.fitness_store_io import sweep_fitness_save_artifacts_at_startup
+
+        sweep_fitness_save_artifacts_at_startup()
+
         from backup import sweep_replace_aside_pending_at_startup
         from backup_dialog_ui import sweep_pre_restore_journal_snaps_at_startup
 

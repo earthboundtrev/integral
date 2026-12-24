@@ -154,6 +154,8 @@ def _assert_plain_fitness_save_allowed(path: str, *, encrypted: bool) -> None:
 
 def _remove_mismatched_fitness_backup(path: str, *, encrypted: bool) -> None:
     bak_path = f"{path}.bak"
+    if not os.path.isfile(path):
+        return
     if not os.path.exists(bak_path):
         return
     bak_encrypted = is_encrypted_fitness_envelope(bak_path)
@@ -197,9 +199,56 @@ def _try_recover_fitness_db_from_install_hold(container_dir: str) -> None:
         return
 
 
+def _recover_fitness_db_from_interrupted_save(container_dir: str) -> bool:
+    """Restore missing live workout store from staging or ``.bak`` before open."""
+    _try_recover_fitness_db_from_install_hold(container_dir)
+    live_path = os.path.join(container_dir, "fitness.db")
+    if os.path.isfile(live_path):
+        return False
+    staging_path = f"{live_path}{_ENCRYPTED_STAGING_SUFFIX}"
+    bak_path = f"{live_path}.bak"
+    candidates: list[str] = []
+    if os.path.isfile(staging_path):
+        candidates.append(staging_path)
+    if os.path.isfile(bak_path):
+        candidates.append(bak_path)
+    for candidate in candidates:
+        if not (
+            is_encrypted_fitness_envelope(candidate) or is_plain_sqlite_file(candidate)
+        ):
+            continue
+        try:
+            with _save_lock:
+                release_fitness_store_path_for_disk_replace(live_path)
+                _os_replace_with_lock_retry(candidate, live_path, lock_path=candidate)
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def sweep_fitness_save_artifacts_at_startup() -> None:
+    """Recover interrupted encrypted saves before any profile workout store opens."""
+    import profiles
+
+    profiles.ensure_app_structure()
+    seen: set[str] = set()
+    for row in profiles.list_profiles():
+        try:
+            profile_id = profiles.require_safe_profile_id(row.get("id"))
+        except (ValueError, TypeError, AttributeError):
+            continue
+        container_dir = profiles.get_profile_dir(profile_id)
+        key = os.path.normcase(os.path.normpath(container_dir))
+        if key in seen:
+            continue
+        seen.add(key)
+        _recover_fitness_db_from_interrupted_save(container_dir)
+
+
 def sweep_fitness_migrate_backups(container_dir: str) -> None:
     """Remove leftover pre-vault / encrypt migrate copies in a profile folder."""
-    _try_recover_fitness_db_from_install_hold(container_dir)
+    _recover_fitness_db_from_interrupted_save(container_dir)
     live_path = os.path.join(container_dir, "fitness.db")
     live_encrypted = os.path.isfile(live_path) and is_encrypted_fitness_envelope(live_path)
     try:
@@ -290,6 +339,25 @@ def _os_replace_with_lock_retry(
         raise last_exc
 
 
+def _atomic_copy_to_path(src: str, dst: str) -> None:
+    """Copy ``src`` to ``dst`` via a flushed temp file and ``os.replace``."""
+    directory = os.path.dirname(dst) or "."
+    os.makedirs(directory, exist_ok=True)
+    temp_path = f"{dst}.copy-{os.getpid()}-{os.urandom(4).hex()}"
+    try:
+        with open(src, "rb") as reader:
+            payload = reader.read()
+        with open(temp_path, "wb") as writer:
+            writer.write(payload)
+            writer.flush()
+            os.fsync(writer.fileno())
+        _os_replace_with_lock_retry(temp_path, dst, lock_path=dst)
+    finally:
+        if os.path.lexists(temp_path):
+            with contextlib.suppress(OSError):
+                os.remove(temp_path)
+
+
 def _restore_workout_store_from_rotated_backup(bak_path: str, live_path: str) -> None:
     """Put the pre-save live store back when staging install fails after rotate."""
     if not os.path.isfile(bak_path):
@@ -297,7 +365,7 @@ def _restore_workout_store_from_rotated_backup(bak_path: str, live_path: str) ->
     try:
         _os_replace_with_lock_retry(bak_path, live_path, lock_path=bak_path)
     except OSError:
-        shutil.copy2(bak_path, live_path)
+        _atomic_copy_to_path(bak_path, live_path)
 
 
 def _rotate_live_fitness_to_backup(live_path: str, bak_path: str) -> None:
@@ -573,8 +641,6 @@ def save_fitness_store_file(
 
         temp_path = f"{path}{_ENCRYPTED_STAGING_SUFFIX}"
         bak_path = f"{path}.bak"
-        rotated_live = False
-        overwrote_plain_sqlite = False
         try:
             if os.path.lexists(temp_path):
                 os.remove(temp_path)
@@ -582,32 +648,30 @@ def save_fitness_store_file(
                 json.dump(to_write, handle, indent=2, ensure_ascii=False)
                 handle.flush()
                 os.fsync(handle.fileno())
-            if os.path.exists(path):
-                overwrote_plain_sqlite = is_plain_sqlite_file(path)
-                if overwrote_plain_sqlite:
-                    _install_encrypted_envelope_over_plain(
-                        path, temp_path, assume_plain_dest=True
-                    )
-                else:
-                    _rotate_live_fitness_to_backup(path, bak_path)
-                    rotated_live = True
-                    _os_replace_with_lock_retry(temp_path, path, lock_path=path)
+            if os.path.exists(path) and is_plain_sqlite_file(path):
+                _install_encrypted_envelope_over_plain(
+                    path, temp_path, assume_plain_dest=True
+                )
+            elif os.path.exists(path):
+                if os.path.exists(bak_path):
+                    _remove_path_with_lock_retry(bak_path)
+                _atomic_copy_to_path(path, bak_path)
+                _os_replace_with_lock_retry(temp_path, path, lock_path=path)
             else:
                 _os_replace_with_lock_retry(temp_path, path, lock_path=path)
             _remove_fitness_sqlite_sidecars(path)
-            _remove_mismatched_fitness_backup(path, encrypted=True)
-            with contextlib.suppress(OSError):
-                if os.path.exists(bak_path):
-                    os.remove(bak_path)
+            if os.path.isfile(path):
+                _remove_mismatched_fitness_backup(path, encrypted=True)
+                with contextlib.suppress(OSError):
+                    if os.path.exists(bak_path):
+                        os.remove(bak_path)
         except Exception:
             if os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
                 except OSError:
                     pass
-            if rotated_live and not os.path.lexists(path) and os.path.exists(bak_path):
-                _restore_workout_store_from_rotated_backup(bak_path, path)
-            elif not os.path.lexists(path) and os.path.exists(bak_path):
+            if not os.path.lexists(path) and os.path.exists(bak_path):
                 _restore_workout_store_from_rotated_backup(bak_path, path)
             raise
 

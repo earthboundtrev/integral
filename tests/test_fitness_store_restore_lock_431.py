@@ -11,6 +11,10 @@ import pytest
 pytest.importorskip("cryptography")
 
 from progression.fitness_store_io import (
+    _recover_fitness_db_from_interrupted_save,
+    _remove_mismatched_fitness_backup,
+    _restore_workout_store_from_rotated_backup,
+    _rotate_live_fitness_to_backup,
     clear_all_memory_connections,
     configure_fitness_vault,
     get_vault_memory_connection,
@@ -18,6 +22,7 @@ from progression.fitness_store_io import (
     migrate_plain_to_encrypted_if_needed,
     prepare_plain_sqlite_for_encrypt_migration,
     save_fitness_store_file,
+    sweep_fitness_save_artifacts_at_startup,
 )
 
 
@@ -143,3 +148,101 @@ def test_move_aside_releases_live_fitness_path(monkeypatch, tmp_path):
     aside = _move_unreadable_artifact_aside(str(db_path))
     assert aside is not None
     assert str(db_path) in released
+
+
+def test_startup_recovers_missing_live_from_bak_preserves_workouts(tmp_path):
+    db_path = tmp_path / "fitness.db"
+    bak_path = tmp_path / "fitness.db.bak"
+    passphrase = "vault-pass-485-r1"
+    _seed_plain(str(db_path))
+    prepare_plain_sqlite_for_encrypt_migration(str(db_path))
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    assert migrate_plain_to_encrypted_if_needed(str(db_path), passphrase=passphrase)
+
+    conn = get_vault_memory_connection(str(db_path))
+    save_fitness_store_file(str(db_path), conn, encrypted=True, passphrase=passphrase)
+    clear_all_memory_connections()
+    live_snapshot = db_path.read_bytes()
+
+    _rotate_live_fitness_to_backup(str(db_path), str(bak_path))
+    assert not db_path.is_file()
+    assert bak_path.is_file()
+
+    assert _recover_fitness_db_from_interrupted_save(str(tmp_path))
+    assert db_path.read_bytes() == live_snapshot
+    assert is_encrypted_fitness_envelope(str(db_path))
+
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    assert get_vault_memory_connection(str(db_path)) is not None
+
+
+def test_sweep_fitness_save_artifacts_recovers_missing_live(tmp_path, monkeypatch):
+    db_path = tmp_path / "fitness.db"
+    bak_path = tmp_path / "fitness.db.bak"
+    passphrase = "vault-pass-485-sweep"
+    _seed_plain(str(db_path))
+    prepare_plain_sqlite_for_encrypt_migration(str(db_path))
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    migrate_plain_to_encrypted_if_needed(str(db_path), passphrase=passphrase)
+    clear_all_memory_connections()
+
+    os.replace(db_path, bak_path)
+    assert not db_path.exists()
+
+    import profiles
+
+    monkeypatch.setattr(
+        profiles,
+        "list_profiles",
+        lambda: [{"id": "default"}],
+    )
+    monkeypatch.setattr(
+        profiles,
+        "require_safe_profile_id",
+        lambda value: "default",
+    )
+    monkeypatch.setattr(
+        profiles,
+        "get_profile_dir",
+        lambda _profile_id: str(tmp_path),
+    )
+    monkeypatch.setattr(profiles, "ensure_app_structure", lambda: None)
+
+    sweep_fitness_save_artifacts_at_startup()
+    assert db_path.is_file()
+    assert is_encrypted_fitness_envelope(str(db_path))
+
+
+def test_restore_backup_uses_atomic_copy_when_replace_blocked(tmp_path, monkeypatch):
+    bak_path = tmp_path / "fitness.db.bak"
+    live_path = tmp_path / "fitness.db"
+    payload = b"SQLite format 3\x00" + b"\x00" * 80 + b"atomic-restore-485"
+    bak_path.write_bytes(payload)
+
+    real_replace = os.replace
+    calls = {"bak_replace": 0}
+
+    def selective_replace(src, dst, *args, **kwargs):
+        src_s, dst_s = str(src), str(dst)
+        if src_s == str(bak_path) and dst_s == str(live_path):
+            calls["bak_replace"] += 1
+            raise PermissionError("share lock")
+        if ".copy-" in src_s and dst_s == str(live_path):
+            return real_replace(src, dst, *args, **kwargs)
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", selective_replace)
+
+    _restore_workout_store_from_rotated_backup(str(bak_path), str(live_path))
+    assert calls["bak_replace"] >= 1
+    assert live_path.read_bytes() == payload
+
+
+def test_mismatched_backup_not_removed_while_live_missing(tmp_path):
+    db_path = tmp_path / "fitness.db"
+    bak_path = tmp_path / "fitness.db.bak"
+    _seed_plain(str(bak_path))
+    assert not db_path.exists()
+
+    _remove_mismatched_fitness_backup(str(db_path), encrypted=True)
+    assert bak_path.is_file()
