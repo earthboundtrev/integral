@@ -135,6 +135,7 @@ a = Analysis(
         "integral_dialogs",
         "integral_logging",
         "vault",
+        "vault_off_warning_ui",
         "milestones",
         "cryptography",
         "cryptography.fernet",

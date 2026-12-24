@@ -102,7 +102,7 @@ def _profile_id_for_data_path(data_path: str) -> str | None:
     if os.path.normcase(os.path.normpath(data_path)) == os.path.normcase(
         os.path.normpath(paths.data_file())
     ):
-        return profiles.get_active_profile_id()
+        return profiles.read_active_profile_id()
     profile_dir = os.path.dirname(data_path)
     pid = os.path.basename(profile_dir)
     try:
@@ -289,7 +289,10 @@ def _remove_mismatched_journal_backup(data_path: str, *, encrypted: bool) -> boo
         return False
     if not os.path.exists(bak_path):
         return True
-    if _preserve_encrypted_bak_for_vault_marker(data_path):
+    if (
+        _preserve_encrypted_bak_for_vault_marker(data_path)
+        and not plaintext_journal_downgrade_allowed()
+    ):
         return True
     bak_encrypted = is_encrypted_file(bak_path)
     mismatch = (encrypted and not bak_encrypted) or (not encrypted and bak_encrypted)

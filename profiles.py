@@ -249,7 +249,7 @@ def journal_vault_marker_state(profile_id: str) -> str:
 
 
 def journal_vault_marker_expects_warning(profile_id: str | None = None) -> bool:
-    pid = profile_id or get_active_profile_id()
+    pid = profile_id or read_active_profile_id()
     state = journal_vault_marker_state(pid)
     return state in ("on", "unreadable")
 
@@ -282,6 +282,14 @@ def set_journal_vault_marker(profile_id: str, *, on: bool) -> None:
 
 def list_profiles() -> list[dict]:
     return load_config()["profiles"]
+
+
+def read_active_profile_id() -> str:
+    """Active profile id without creating ``config.json`` when absent."""
+    config, unreadable = _load_config_raw()
+    if unreadable or config is None:
+        return DEFAULT_PROFILE_ID
+    return str(config.get("active_profile_id") or DEFAULT_PROFILE_ID)
 
 
 def get_active_profile_id() -> str:
