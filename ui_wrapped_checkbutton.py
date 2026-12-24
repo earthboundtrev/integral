@@ -68,6 +68,10 @@ def bind_label_wraplength(
         label.bind("<Configure>", lambda e, lbl=label: _sync_one(lbl, e), add="+")
         label.after_idle(lambda lbl=label: _sync_one(lbl))
 
+    for top in {label.winfo_toplevel() for label in label_list}:
+        top.bind("<Configure>", lambda e, fn=sync_all: fn(e), add="+")
+        top.after_idle(sync_all)
+
     return sync_all
 
 

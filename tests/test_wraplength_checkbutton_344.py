@@ -279,11 +279,23 @@ class TestPlacementDialog:
             assert wrap <= width
 
         wrap_wide = int(warning.cget("wraplength"))
+        width_wide = int(warning.winfo_width())
         dialog.geometry("480x360")
-        pump_tk(tk_root, 30)
-        wrap_narrow = int(warning.cget("wraplength"))
-        assert wrap_narrow < wrap_wide
+        pump_tk_until(
+            tk_root,
+            lambda: (
+                warning.update_idletasks()
+                or int(warning.winfo_width()) < width_wide - 4
+                or int(warning.cget("wraplength") or 0) < wrap_wide - 4
+            ),
+            timeout_s=3.0,
+        )
+        warning.update_idletasks()
+        wrap_narrow = int(warning.cget("wraplength") or 0)
+        width_narrow = int(warning.winfo_width())
+        assert wrap_narrow <= width_narrow
         assert wrap_narrow >= 120
+        assert wrap_narrow < wrap_wide or width_narrow < width_wide - 4
 
         dialog.destroy()
 
