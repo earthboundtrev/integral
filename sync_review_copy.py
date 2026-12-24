@@ -113,5 +113,42 @@ def kept_one_success_message(*, side: str) -> str:
     return "Kept the computer version."
 
 
-def format_rating_choice_line(*, computer: int, phone: int, default_label: str) -> str:
-    return f"{computer} computer / {phone} phone, {default_label}"
+def format_rating_same_line(rating: int) -> str:
+    return f"{rating} (same on both)"
+
+
+def format_rating_radio_label(
+    *,
+    rating: int,
+    side: str,
+    is_default: bool,
+    default_label: str,
+) -> str:
+    text = f"{rating} {side}"
+    if is_default and default_label:
+        text = f"{text}, {default_label}"
+    return text
+
+
+def rating_radio_option_labels(
+    *,
+    computer: int,
+    incoming: int,
+    incoming_side: str,
+    default_rating: int,
+    default_label: str,
+) -> tuple[tuple[int, str], tuple[int, str]]:
+    """Computer option first, incoming second — each label's number matches its value."""
+    computer_label = format_rating_radio_label(
+        rating=computer,
+        side="computer",
+        is_default=default_rating == computer,
+        default_label=default_label,
+    )
+    incoming_label = format_rating_radio_label(
+        rating=incoming,
+        side=incoming_side,
+        is_default=default_rating == incoming,
+        default_label=default_label,
+    )
+    return (computer, computer_label), (incoming, incoming_label)

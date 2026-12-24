@@ -1515,9 +1515,13 @@ def merge_sync_bundle(
     prior = sync_state.normalize_sync_conflicts(existing_sync_conflicts)
     prior_ids = {str(it.get("conflict_id")) for it in prior.get("items", []) if isinstance(it, dict)}
     added = [c for c in new_conflicts if str(c.get("conflict_id")) not in prior_ids]
+    peer_exporter_id = str(incoming_bundle.get("exporter_device_id") or "").strip()
     if stale_peer_bundle:
         for conflict in added:
             conflict["review_context"] = "stale_older_bundle"
+    if peer_exporter_id:
+        for conflict in added:
+            conflict.setdefault("incoming_exporter_device_id", peer_exporter_id)
     all_items = list(prior.get("items", [])) + added
     merged_conflicts = {"items": all_items}
 
