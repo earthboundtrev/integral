@@ -178,19 +178,25 @@ def incoming_rating_side_label(item: dict[str, Any]) -> str:
     """Side word for the incoming rating radio (never ``phone`` for a computer peer)."""
     if review_copy.item_is_stale_older_review(item):
         return "sync file"
+    peer_id = str(item.get("incoming_exporter_device_id") or "").strip()
+    if not peer_id:
+        return "phone"
+    kind = str(item.get("incoming_peer_kind") or "").strip().lower()
     name = str(item.get("incoming_exporter_display_name") or "").strip()
+    if kind == "phone":
+        return "phone"
+    if kind == "computer":
+        return name or "other computer"
     if name:
         return name
-    if str(item.get("incoming_peer_kind") or "").strip().lower() == "computer":
-        return "other computer"
-    peer_id = str(item.get("incoming_exporter_device_id") or "").strip()
     if peer_id:
         try:
             for peer in pairing_store.list_paired_peers():
                 if peer.device_id == peer_id:
                     return "phone"
         except pairing_store.PairingStoreError:
-            return "phone"
+            pass
+        return "other computer"
     return "phone"
 
 

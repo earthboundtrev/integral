@@ -26,6 +26,10 @@ OLDER_PEER_BUNDLE_MSG = (
     "Re-export from that device or choose a newer file."
 )
 
+BUNDLE_EXPORTER_PEER_KIND_KEY = "exporter_peer_kind"
+BUNDLE_EXPORTER_DISPLAY_NAME_KEY = "exporter_display_name"
+_EXPORTER_PEER_KINDS = frozenset({"phone", "computer"})
+
 BUNDLE_REQUIRED_KEYS = frozenset(
     {
         "bundle_format_version",
@@ -155,6 +159,7 @@ def validate_incoming_bundle(bundle: Any) -> None:
     if _bundle_byte_size(bundle) > MAX_BUNDLE_BYTES:
         raise SyncMergeRefused("bundle_too_large", "Sync bundle is too large.")
     _validate_exporter_device_id_field(bundle)
+    _validate_optional_exporter_metadata_fields(bundle)
     _validate_exported_at_field(bundle)
     if bundle.get("export_seq") is not None:
         parse_bundle_export_seq(bundle, malformed=True)
@@ -165,6 +170,60 @@ def _validate_exporter_device_id_field(bundle: dict[str, Any]) -> None:
     raw = bundle.get("exporter_device_id")
     if not isinstance(raw, str) or not raw.strip():
         raise SyncMergeRefused("malformed_bundle", _INVALID_EXPORTER_DEVICE_MSG)
+
+
+def _validate_optional_exporter_metadata_fields(bundle: dict[str, Any]) -> None:
+    raw_kind = bundle.get(BUNDLE_EXPORTER_PEER_KIND_KEY)
+    if raw_kind is not None:
+        kind = str(raw_kind).strip().lower()
+        if kind not in _EXPORTER_PEER_KINDS:
+            raise SyncMergeRefused("malformed_bundle", "Sync bundle exporter peer kind is not supported.")
+    raw_name = bundle.get(BUNDLE_EXPORTER_DISPLAY_NAME_KEY)
+    if raw_name is not None and not isinstance(raw_name, str):
+        raise SyncMergeRefused("malformed_bundle", "Sync bundle exporter display name is invalid.")
+    if isinstance(raw_name, str) and len(raw_name.strip()) > 120:
+        raise SyncMergeRefused("malformed_bundle", "Sync bundle exporter display name is too long.")
+
+
+def peer_metadata_for_incoming_bundle(bundle: dict[str, Any]) -> dict[str, str]:
+    """Non-secret exporter metadata stamped onto new keep-both conflict items."""
+    peer_id = str(bundle.get("exporter_device_id") or "").strip()
+    kind = str(bundle.get(BUNDLE_EXPORTER_PEER_KIND_KEY) or "").strip().lower()
+    display = str(bundle.get(BUNDLE_EXPORTER_DISPLAY_NAME_KEY) or "").strip()
+    if peer_id and kind not in _EXPORTER_PEER_KINDS:
+        try:
+            import sync_pairing_store as pairing_store
+
+            for peer in pairing_store.list_paired_peers():
+                if peer.device_id == peer_id:
+                    kind = "phone"
+                    break
+        except pairing_store.PairingStoreError:
+            pass
+    if peer_id and kind not in _EXPORTER_PEER_KINDS:
+        kind = "computer"
+    out: dict[str, str] = {}
+    if peer_id:
+        out["incoming_exporter_device_id"] = peer_id
+    if kind in _EXPORTER_PEER_KINDS:
+        out["incoming_peer_kind"] = kind
+    if display:
+        out["incoming_exporter_display_name"] = display[:120]
+    return out
+
+
+def stamp_incoming_peer_metadata_on_conflicts(
+    conflicts: list[dict[str, Any]],
+    incoming_bundle: dict[str, Any],
+    *,
+    stale_peer_bundle: bool,
+) -> None:
+    meta = peer_metadata_for_incoming_bundle(incoming_bundle)
+    for conflict in conflicts:
+        if stale_peer_bundle:
+            conflict["review_context"] = "stale_older_bundle"
+        for key, value in meta.items():
+            conflict[key] = value
 
 
 def _check_duplicate_ids(bundle: dict[str, Any]) -> None:
@@ -1515,13 +1574,11 @@ def merge_sync_bundle(
     prior = sync_state.normalize_sync_conflicts(existing_sync_conflicts)
     prior_ids = {str(it.get("conflict_id")) for it in prior.get("items", []) if isinstance(it, dict)}
     added = [c for c in new_conflicts if str(c.get("conflict_id")) not in prior_ids]
-    peer_exporter_id = str(incoming_bundle.get("exporter_device_id") or "").strip()
-    if stale_peer_bundle:
-        for conflict in added:
-            conflict["review_context"] = "stale_older_bundle"
-    if peer_exporter_id:
-        for conflict in added:
-            conflict.setdefault("incoming_exporter_device_id", peer_exporter_id)
+    stamp_incoming_peer_metadata_on_conflicts(
+        added,
+        incoming_bundle,
+        stale_peer_bundle=stale_peer_bundle,
+    )
     all_items = list(prior.get("items", [])) + added
     merged_conflicts = {"items": all_items}
 

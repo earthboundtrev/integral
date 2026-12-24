@@ -124,8 +124,12 @@ def format_rating_radio_label(
     is_default: bool,
     default_label: str,
 ) -> str:
+    if side == "sync file":
+        if is_default and default_label == "from sync file":
+            return f"{rating} from sync file"
+        return f"{rating} sync file"
     text = f"{rating} {side}"
-    if is_default and default_label:
+    if is_default and default_label and default_label != "same on both":
         text = f"{text}, {default_label}"
     return text
 

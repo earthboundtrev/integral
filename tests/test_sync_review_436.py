@@ -9,11 +9,18 @@ from unittest.mock import MagicMock
 
 import pytest
 import sync_conflict_resolve as resolve
+import sync_merge
 import sync_pairing_store as pairing_store
 import sync_review_copy as review_copy
 import sync_review_ui as review_ui
+import sync_state
 from sync_merge import INCOMING_SOURCE_LABEL, LOCAL_SOURCE_LABEL
 from theme import get_theme
+
+_MERGE_DATE = "2026-06-11"
+_MERGE_CAT = "Spiritual Development"
+_PHONE_EXPORTER = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+_OTHER_COMPUTER_EXPORTER = "cccccccc-cccc-cccc-cccc-cccccccccccc"
 
 
 def _day_conflict(
@@ -123,28 +130,190 @@ def test_unnamed_computer_peer_falls_back_to_other_computer(monkeypatch):
     assert "phone" not in row.radios[1][1]
 
 
-def test_merge_stamped_phone_exporter_id_without_pairing_still_phone(monkeypatch):
-    """File/USB phone imports get exporter id stamped but may not be WiFi-paired."""
-    item = _day_conflict(computer_rating=8, phone_rating=3)
-    item["incoming_exporter_device_id"] = "phone-usb-export-uuid"
+def _day_entry(rating: int) -> dict:
+    return {
+        "rating": rating,
+        "checklist": {},
+        "metrics": {},
+        "notes": "ok",
+    }
 
+
+def _merge_rating_disagreement_bundle(**overrides: object) -> dict:
+    bundle = {
+        "bundle_format_version": 1,
+        "bundle_kind": "integral_sync_v1",
+        "exporter_device_id": _OTHER_COMPUTER_EXPORTER,
+        "exported_at": "2026-06-10T12:00:00Z",
+        "day_entries": [
+            {
+                "date": _MERGE_DATE,
+                "category": _MERGE_CAT,
+                "rating": 3,
+                "checklist": {},
+                "metrics": {},
+                "notes": "ok",
+            }
+        ],
+        "todos": [],
+        "workout_sessions": [],
+        "workout_sets": [],
+        "exercises": [],
+    }
+    bundle.update(overrides)
+    return bundle
+
+
+def _merge_rating_disagreement(bundle: dict) -> dict:
+    base = {
+        "entries": {_MERGE_DATE: {_MERGE_CAT: _day_entry(5)}},
+        "todos": {"items": []},
+    }
+    local = {
+        "entries": {_MERGE_DATE: {_MERGE_CAT: _day_entry(8)}},
+        "todos": {"items": []},
+    }
+    snapshots = sync_state.build_record_snapshots_from_merge_state(base)
+    hashes = sync_state.build_day_entry_hash_map(base["entries"])
+    outcome = sync_merge.merge_sync_bundle(local, hashes, snapshots, bundle)
+    assert outcome.sync_conflicts_new == 1
+    item = outcome.sync_conflicts["items"][0]
+    assert item["kind"] == "day_entry"
+    return item
+
+
+def test_merge_phone_metadata_labels_incoming_phone(monkeypatch):
     monkeypatch.setattr(pairing_store, "list_paired_peers", lambda: [])
-
+    item = _merge_rating_disagreement(
+        _merge_rating_disagreement_bundle(
+            exporter_device_id=_PHONE_EXPORTER,
+            exporter_peer_kind="phone",
+        ),
+    )
+    assert item["incoming_peer_kind"] == "phone"
     row = resolve.rating_row_ui_for_item(item)
     assert row is not None
     assert row.radios[1] == (3, "3 phone, newer")
 
 
-def test_pairing_store_unreadable_falls_back_to_phone(monkeypatch):
+def test_merge_paired_phone_infers_phone_kind(monkeypatch):
+    monkeypatch.setattr(
+        pairing_store,
+        "list_paired_peers",
+        lambda: [
+            pairing_store.PairedPeer(
+                device_id=_PHONE_EXPORTER,
+                display_name="Pixel",
+                cert_fingerprint="aa" * 32,
+                cert_pem="pem",
+                pinned_at="",
+            )
+        ],
+    )
+    item = _merge_rating_disagreement(
+        _merge_rating_disagreement_bundle(exporter_device_id=_PHONE_EXPORTER),
+    )
+    assert item["incoming_peer_kind"] == "phone"
+    row = resolve.rating_row_ui_for_item(item)
+    assert row is not None
+    assert row.radios[1] == (3, "3 phone, newer")
+
+
+def test_merge_other_computer_unnamed_labels_other_computer(monkeypatch):
+    monkeypatch.setattr(pairing_store, "list_paired_peers", lambda: [])
+    item = _merge_rating_disagreement(
+        _merge_rating_disagreement_bundle(exporter_peer_kind="computer"),
+    )
+    assert item["incoming_peer_kind"] == "computer"
+    row = resolve.rating_row_ui_for_item(item)
+    assert row is not None
+    assert row.radios[1] == (3, "3 other computer, newer")
+    assert "phone" not in row.radios[1][1].lower()
+
+
+def test_merge_named_computer_uses_display_name(monkeypatch):
+    monkeypatch.setattr(pairing_store, "list_paired_peers", lambda: [])
+    item = _merge_rating_disagreement(
+        _merge_rating_disagreement_bundle(
+            exporter_peer_kind="computer",
+            exporter_display_name="Office Laptop",
+        ),
+    )
+    assert item["incoming_exporter_display_name"] == "Office Laptop"
+    row = resolve.rating_row_ui_for_item(item)
+    assert row is not None
+    assert row.radios[1] == (3, "3 Office Laptop, newer")
+
+
+def test_stale_older_sync_file_label_not_duplicated():
     item = _day_conflict(computer_rating=8, phone_rating=3)
-    item["incoming_exporter_device_id"] = "any-id"
+    item["review_context"] = review_copy.REVIEW_CONTEXT_STALE_OLDER
+    row = resolve.rating_row_ui_for_item(item)
+    assert row is not None
+    assert row.radios[1] == (3, "3 from sync file")
+    assert "sync file, from sync file" not in row.radios[1][1]
 
-    def _broken():
-        raise pairing_store.PairingStoreError("bad store")
 
-    monkeypatch.setattr(pairing_store, "list_paired_peers", _broken)
+def test_stale_without_exporter_id_uses_sync_file_side():
+    item = _day_conflict(computer_rating=8, phone_rating=3)
+    item["review_context"] = review_copy.REVIEW_CONTEXT_STALE_OLDER
+    item.pop("incoming_exporter_device_id", None)
+    assert resolve.incoming_rating_side_label(item) == "sync file"
 
-    assert resolve.incoming_rating_side_label(item) == "phone"
+
+def test_merge_stale_bundle_stamps_metadata_and_clean_sync_file_label(monkeypatch):
+    newer = _merge_rating_disagreement_bundle(
+        exporter_device_id=_OTHER_COMPUTER_EXPORTER,
+        exporter_peer_kind="computer",
+        exported_at="2026-06-10T12:00:02Z",
+        export_seq=2,
+    )
+    base_local = {
+        "entries": {_MERGE_DATE: {_MERGE_CAT: _day_entry(8)}},
+        "todos": {"items": []},
+    }
+    snapshots = sync_state.build_record_snapshots_from_merge_state(
+        {"entries": {_MERGE_DATE: {_MERGE_CAT: _day_entry(5)}}, "todos": {"items": []}}
+    )
+    base_entries = {_MERGE_DATE: {_MERGE_CAT: _day_entry(5)}}
+    hashes = sync_state.build_day_entry_hash_map(base_entries)
+    monkeypatch.setattr(pairing_store, "list_paired_peers", lambda: [])
+    first = sync_merge.merge_sync_bundle(base_local, hashes, snapshots, newer)
+    older = _merge_rating_disagreement_bundle(
+        exporter_device_id=_OTHER_COMPUTER_EXPORTER,
+        exporter_peer_kind="computer",
+        exported_at="2026-06-10T12:00:00Z",
+        export_seq=1,
+        day_entries=[
+            {
+                "date": _MERGE_DATE,
+                "category": _MERGE_CAT,
+                "rating": 3,
+                "checklist": {},
+                "metrics": {},
+                "notes": "older",
+            }
+        ],
+    )
+    second = sync_merge.merge_sync_bundle(
+        {"entries": first.entries, "todos": first.todos},
+        sync_state.peer_hashes(first.sync_state, _OTHER_COMPUTER_EXPORTER),
+        sync_state.peer_snapshots(first.sync_state, _OTHER_COMPUTER_EXPORTER),
+        older,
+        existing_sync_state=first.sync_state,
+    )
+    assert second.stale_peer_bundle is True
+    conflicts = [
+        it
+        for it in second.sync_conflicts.get("items") or []
+        if it.get("kind") == "day_entry" and it.get("status") == "needs_review"
+    ]
+    assert conflicts
+    item = conflicts[-1]
+    assert item.get("review_context") == review_copy.REVIEW_CONTEXT_STALE_OLDER
+    row = resolve.rating_row_ui_for_item(item)
+    assert row is not None
+    assert row.radios[1][1] == "3 from sync file"
 
 
 def test_paired_phone_device_still_uses_phone(monkeypatch):
