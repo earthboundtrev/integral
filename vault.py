@@ -210,6 +210,129 @@ def encrypted_journal_envelope_path(data_path: str) -> str | None:
     return None
 
 
+def _live_journal_present_for_startup(data_path: str) -> bool:
+    if os.path.islink(data_path):
+        return False
+    return os.path.isfile(data_path)
+
+
+def startup_should_offer_missing_journal_restore(data_path: str) -> bool:
+    """True when live ``data.json`` is absent but an encrypted ``data.json.bak`` exists (#364)."""
+    if os.path.basename(data_path) != _JOURNAL_BASENAME:
+        return False
+    if _live_journal_present_for_startup(data_path):
+        return False
+    bak_path = f"{data_path}.bak"
+    if os.path.islink(bak_path):
+        return False
+    return is_encrypted_file(bak_path)
+
+
+def format_encrypted_backup_saved_display(bak_path: str, *, include_days_ago: bool = False) -> str | None:
+    """Local date/time label for an encrypted backup file (mtime), or None when unknown."""
+    from datetime import date, datetime, timezone
+
+    try:
+        st = os.stat(bak_path)
+    except OSError:
+        return None
+    local = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).astimezone()
+    try:
+        time_part = local.strftime("%-I:%M %p")
+    except ValueError:
+        time_part = local.strftime("%I:%M %p").lstrip("0")
+    try:
+        date_part = local.strftime("%b %-d, %Y")
+    except ValueError:
+        date_part = local.strftime("%b %d, %Y")
+    display = f"{date_part} at {time_part}"
+    if include_days_ago:
+        days = (date.today() - local.date()).days
+        if days >= 1:
+            display += f" ({days} days ago)"
+    return display
+
+
+MSG_MISSING_JOURNAL_RESTORE_FAILED = (
+    "The backup couldn't be restored. Nothing was changed. Your backup is still there."
+)
+RESTORE_WRONG_PASSPHRASE_SENTINEL = "wrong_passphrase"
+
+
+def restore_missing_live_from_encrypted_backup(data_path: str, passphrase: str) -> tuple[bool, str]:
+    """Verify passphrase and promote encrypted ``.bak`` to live without modifying the backup (#364)."""
+    if not startup_should_offer_missing_journal_restore(data_path):
+        return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+    if not CRYPTO_AVAILABLE:
+        return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+    bak_path = f"{data_path}.bak"
+    try:
+        with open(bak_path, encoding="utf-8") as handle:
+            envelope = json.load(handle)
+        if not isinstance(envelope, dict) or not envelope.get("integral_encrypted"):
+            return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+        decrypt_payload(envelope, passphrase)
+    except WrongPassphraseError:
+        return False, RESTORE_WRONG_PASSPHRASE_SENTINEL
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+
+    if not _fitness_passphrase_ok_for_reenable(passphrase):
+        return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+
+    try:
+        bak_bytes = open(bak_path, "rb").read()
+    except OSError:
+        return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+
+    from integral_io import atomic_copy_file
+
+    try:
+        if os.path.lexists(data_path):
+            if os.path.islink(data_path):
+                try:
+                    os.unlink(data_path)
+                except OSError:
+                    return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+            elif os.path.isfile(data_path):
+                return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+        atomic_copy_file(bak_path, data_path)
+        if not is_encrypted_file(data_path):
+            raise OSError("live_not_encrypted")
+    except Exception:
+        if os.path.lexists(data_path) and not os.path.islink(data_path):
+            try:
+                os.remove(data_path)
+            except OSError:
+                pass
+        return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+
+    try:
+        if open(bak_path, "rb").read() != bak_bytes:
+            return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+    except OSError:
+        return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
+
+    try:
+        _finalize_missing_journal_restore(data_path, passphrase)
+    except Exception:
+        _logger().warning("missing_journal_restore_finalize_failed")
+    return True, ""
+
+
+def _finalize_missing_journal_restore(data_path: str, passphrase: str) -> None:
+    from progression.fitness_store_io import configure_fitness_vault, sync_fitness_store_after_journal_reenable
+
+    import profiles
+
+    profiles.set_journal_vault_marker(profiles.read_active_profile_id(), on=True)
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    try:
+        sync_fitness_store_after_journal_reenable(passphrase)
+    except Exception:
+        _logger().warning("missing_journal_restore_fitness_sync_failed")
+
+
 def _logger():
     from integral_logging import get_logger
 

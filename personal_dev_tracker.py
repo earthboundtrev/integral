@@ -297,7 +297,17 @@ class PersonalDevelopmentTracker:
         sweep_pre_restore_journal_snaps_at_startup()
         sweep_fitness_save_artifacts_at_startup()
 
-        if encrypted_journal_envelope_path(self.data_path) and not prompt_vault_unlock(self):
+        from missing_journal_restore_ui import run_missing_journal_restore_if_needed
+
+        if not run_missing_journal_restore_if_needed(self):
+            root.destroy()
+            return
+
+        if (
+            encrypted_journal_envelope_path(self.data_path)
+            and not self.vault_passphrase
+            and not prompt_vault_unlock(self)
+        ):
             messagebox.showerror("Locked", "Cannot open encrypted journal without passphrase.")
             root.destroy()
             return
@@ -1045,16 +1055,15 @@ class PersonalDevelopmentTracker:
             elif dirty:
                 self.save_data(flush=True)
         else:
-            envelope = encrypted_journal_envelope_path(journal_path)
-            if envelope is not None and not os.path.exists(journal_path):
-                if not self.vault_passphrase:
-                    from vault import PassphraseRequiredError
+            from vault import (
+                PassphraseRequiredError,
+                startup_should_offer_missing_journal_restore,
+            )
 
-                    raise PassphraseRequiredError("Passphrase required for encrypted journal.")
-                from integral_io import atomic_copy_file
-
-                atomic_copy_file(envelope, journal_path)
-                return self.load_data()
+            if startup_should_offer_missing_journal_restore(journal_path):
+                raise PassphraseRequiredError(
+                    "Passphrase required to restore encrypted journal backup."
+                )
             self.categories = self.get_default_categories()
             self.entries = {}
             self.settings = normalize_notification_settings(

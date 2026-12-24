@@ -516,7 +516,7 @@ def test_profile_b_does_not_warn_when_marker_only_on_a(tmp_path, monkeypatch):
     assert not startup_should_show_vault_off_warning(str(journal))
 
 
-def test_encrypted_bak_wins_unlock_not_warning(tmp_path, monkeypatch, tk_root):
+def test_encrypted_bak_wins_restore_panel_not_warning(tmp_path, monkeypatch, tk_root):
     pytest.importorskip("cryptography")
     journal = tmp_path / "data.json"
     bak = tmp_path / "data.json.bak"
@@ -528,19 +528,29 @@ def test_encrypted_bak_wins_unlock_not_warning(tmp_path, monkeypatch, tk_root):
     bak.write_text(json.dumps(encrypt_payload(payload, "unlock-me")), encoding="utf-8")
 
     unlock_calls = {"n": 0}
+    panel_seen = {"n": 0}
 
     def _unlock(tracker):
         unlock_calls["n"] += 1
         tracker.vault_passphrase = "unlock-me"
         return True
 
+    import missing_journal_restore_ui as mj_ui
+
+    def _run(self) -> bool:
+        panel_seen["n"] += 1
+        texts = [w.cget("text") for w in _walk_widgets(tk_root) if isinstance(w, ttk.Label)]
+        assert any("Your journal is missing" in t for t in texts)
+        self._finish("quit")
+        return False
+
     with patch("personal_dev_tracker.prompt_vault_unlock", side_effect=_unlock), patch(
         "personal_dev_tracker.show_onboarding", lambda _self: None
     ):
-        personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+        with patch.object(mj_ui.MissingJournalRestorePanel, "run", _run):
+            personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     pump_tk(tk_root, steps=5)
 
-    assert unlock_calls["n"] == 1
-    texts = [w.cget("text") for w in _walk_widgets(tk_root) if isinstance(w, ttk.Label)]
-    assert not any("Encryption is off" in t for t in texts)
-    assert journal.is_file()
+    assert panel_seen["n"] == 1
+    assert unlock_calls["n"] == 0
+    assert not journal.is_file()
