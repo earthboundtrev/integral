@@ -457,6 +457,7 @@ def _release_fitness_disk_handles(live_path: str) -> None:
 
 def _replace_under_save_lock(src: str, dst: str) -> None:
     with _save_lock:
+        _release_fitness_disk_handles(src)
         _release_fitness_disk_handles(dst)
         os.replace(src, dst)
 

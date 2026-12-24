@@ -121,3 +121,25 @@ def test_encrypted_save_restores_live_from_bak_when_staging_replace_fails(
     assert db_path.is_file()
     assert db_path.read_bytes() == before
     assert is_encrypted_fitness_envelope(str(db_path))
+
+
+def test_move_aside_releases_live_fitness_path(monkeypatch, tmp_path):
+    from backup_dialog_ui import _move_unreadable_artifact_aside
+
+    db_path = tmp_path / "fitness.db"
+    _seed_plain(str(db_path))
+    released: list[str] = []
+    real_release = None
+
+    def tracking_release(path: str) -> None:
+        released.append(path)
+        real_release(path)
+
+    import progression.fitness_store_io as fsi
+
+    real_release = fsi.release_fitness_store_path_for_disk_replace
+    monkeypatch.setattr(fsi, "release_fitness_store_path_for_disk_replace", tracking_release)
+
+    aside = _move_unreadable_artifact_aside(str(db_path))
+    assert aside is not None
+    assert str(db_path) in released
