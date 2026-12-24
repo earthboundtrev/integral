@@ -61,6 +61,16 @@ def bind_label_wraplength(
         container = label.master
         container.update_idletasks()
         width = container.winfo_width()
+        top = label.winfo_toplevel()
+        top.update_idletasks()
+        top_w = top.winfo_width()
+        if top_w > 1:
+            scroll_chrome = 42
+            cap = max(min_wrap, top_w - scroll_chrome)
+            if width <= 1:
+                width = cap
+            else:
+                width = min(width, cap)
         if width <= 1:
             return
         inset = _pack_horizontal_inset(label)

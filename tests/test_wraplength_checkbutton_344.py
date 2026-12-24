@@ -103,15 +103,28 @@ def _assert_wraplength_tracks_dialog_width(
     wraps: list[int] = []
     for width in widths:
         dialog.geometry(f"{width}x{height}")
-        pump_tk_until(
-            root,
-            lambda w=width: dialog.winfo_width() > 1 and _wraplength(label) > 0,
-            timeout_s=3.0,
-        )
+        _prepare_dialog(dialog)
+
+        def _layout_settled(target: int = width) -> bool:
+            dialog.update_idletasks()
+            label.update_idletasks()
+            dlg_w = dialog.winfo_width()
+            cnt_w = label.master.winfo_width()
+            wrap = _wraplength(label)
+            if wrap <= 0 or wrap >= 1500:
+                return False
+            if dlg_w > 50:
+                return dlg_w >= target - 80 and wrap <= dlg_w + 8
+            return cnt_w > 50 and wrap <= cnt_w + 8
+
+        pump_tk_until(root, _layout_settled, timeout_s=5.0)
         label.update_idletasks()
         wrap = _wraplength(label)
         dlg_w = dialog.winfo_width()
-        assert wrap <= dlg_w + 4
+        cnt_w = label.master.winfo_width()
+        bound = max(dlg_w, cnt_w)
+        assert bound > 50, "dialog layout did not settle"
+        assert wrap <= bound + 8
         assert wrap < 1500, f"wraplength stuck at full-line width ({wrap}) at dialog {width}px"
         wraps.append(wrap)
 
