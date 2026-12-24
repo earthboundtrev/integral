@@ -130,6 +130,7 @@ a = Analysis(
         "today_build_errors",
         "ui_accent",
         "ui_scroll",
+        "ui_wrapped_checkbutton",
         "ui_theme",
         "integral_io",
         "integral_dialogs",

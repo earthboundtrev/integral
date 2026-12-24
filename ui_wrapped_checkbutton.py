@@ -1,0 +1,129 @@
+"""Wrapped ttk checkbox rows and dialog wraplength helpers (#344)."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from collections.abc import Callable, Iterable
+from contextlib import contextmanager
+from tkinter import ttk
+
+_INDICATOR_ONLY_STYLE = "IndicatorOnly.TCheckbutton"
+_style_roots: set[int] = set()
+
+
+def _ensure_indicator_only_style(root: tk.Misc) -> str:
+    key = root.winfo_toplevel().winfo_id()
+    if key in _style_roots:
+        return _INDICATOR_ONLY_STYLE
+    style = ttk.Style(root)
+    style.configure(_INDICATOR_ONLY_STYLE, width=0)
+    _style_roots.add(key)
+    return _INDICATOR_ONLY_STYLE
+
+
+def bind_dialog_wraplength(
+    dialog: tk.Misc,
+    labels: Iterable[ttk.Label],
+    *,
+    horizontal_margin: int = 32,
+    min_wrap: int = 200,
+) -> Callable[[tk.Event | None], None]:
+    """Keep label wraplength in sync with dialog width on resize."""
+    label_list = list(labels)
+
+    def sync(_event: tk.Event | None = None) -> None:
+        width = dialog.winfo_width()
+        if width <= 1:
+            return
+        wrap = max(width - horizontal_margin, min_wrap)
+        for label in label_list:
+            try:
+                label.configure(wraplength=wrap)
+            except tk.TclError:
+                pass
+
+    dialog.bind("<Configure>", sync, add="+")
+    dialog.after_idle(sync)
+    return sync
+
+
+@contextmanager
+def guarded_dialog_build(dialog: tk.Toplevel, *, modal_grab: bool):
+    """Destroy dialog and release grab if building modal content raises."""
+    try:
+        yield
+    except Exception:
+        if modal_grab:
+            try:
+                dialog.grab_release()
+            except tk.TclError:
+                pass
+        try:
+            dialog.destroy()
+        except tk.TclError:
+            pass
+        raise
+
+
+def create_wrapped_checkbutton_row(
+    parent: tk.Misc,
+    *,
+    text: str,
+    variable: tk.BooleanVar,
+    label_style: str | None = None,
+) -> tuple[ttk.Frame, ttk.Checkbutton, ttk.Label]:
+    """
+    Indicator-only ttk checkbutton beside a wrapping label that toggles on click.
+
+    The checkbutton keeps focus, Tab, and Space; the label is not a tab stop.
+    Row hover drives the checkbutton ``active`` state for accent outline (#338).
+    """
+    chk_style = _ensure_indicator_only_style(parent)
+    row = ttk.Frame(parent)
+
+    chk = ttk.Checkbutton(row, variable=variable, style=chk_style)
+    chk.pack(side=tk.LEFT, anchor=tk.N)
+
+    lbl_kwargs: dict = {"text": text, "justify": tk.LEFT, "takefocus": 0, "wraplength": 1}
+    if label_style:
+        lbl_kwargs["style"] = label_style
+    lbl = ttk.Label(row, **lbl_kwargs)
+    lbl.pack(side=tk.LEFT, fill=tk.X, expand=True, anchor=tk.W, padx=(6, 0))
+
+    def _activate_indicator(_event: tk.Event | None = None) -> None:
+        try:
+            chk.state(["active"])
+        except tk.TclError:
+            pass
+
+    def _deactivate_indicator(_event: tk.Event | None = None) -> None:
+        try:
+            focused = chk.focus_get()
+        except (tk.TclError, KeyError):
+            focused = None
+        if focused is not chk:
+            try:
+                chk.state(["!active"])
+            except tk.TclError:
+                pass
+
+    def _toggle_from_label(_event: tk.Event | None = None) -> str:
+        chk.focus_set()
+        variable.set(not variable.get())
+        return "break"
+
+    def _toggle_from_row(event: tk.Event) -> str | None:
+        if event.widget is chk:
+            return None
+        return _toggle_from_label(event)
+
+    for widget in (row, lbl, chk):
+        widget.bind("<Enter>", _activate_indicator, add="+")
+        widget.bind("<Leave>", _deactivate_indicator, add="+")
+
+    lbl.bind("<Button-1>", _toggle_from_label, add="+")
+    row.bind("<Button-1>", _toggle_from_row, add="+")
+
+    chk.bind("<Leave>", _deactivate_indicator, add="+")
+
+    return row, chk, lbl

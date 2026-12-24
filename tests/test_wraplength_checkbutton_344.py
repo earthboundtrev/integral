@@ -1,0 +1,214 @@
+"""Regression tests for ttk checkbox wraplength crash (#344)."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+import tkinter as tk
+from tkinter import ttk
+
+import fitness_programs
+import theme as app_theme
+from fitness_ui import ensure_fitness_seeded, list_exercise_rows, open_placement_dialog
+from graphs import GraphWindow, MIN_DASHBOARD_COUNT
+from progression.db import FitnessRepository
+from tests.conftest import create_tk_root, pump_tk
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def tk_root():
+    root = create_tk_root()
+    yield root
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
+def _sample_categories() -> dict:
+    names = [
+        "Money/Freedom",
+        "Body & Presence",
+        "Burnout Prevention & Energy Management",
+        "Creative/Mental Work",
+        "Family/Logistics",
+        "Search Practice",
+        "Spiritual Development",
+        "Emotional Wellbeing",
+    ]
+    return {name: {} for name in names}
+
+
+def _find_toplevels(root: tk.Misc) -> list[tk.Toplevel]:
+    out: list[tk.Toplevel] = []
+    for child in root.winfo_children():
+        if isinstance(child, tk.Toplevel):
+            out.append(child)
+            out.extend(_find_toplevels(child))
+    return out
+
+
+def _collect_checkbuttons(widget: tk.Misc) -> list[ttk.Checkbutton]:
+    found: list[ttk.Checkbutton] = []
+    for child in widget.winfo_children():
+        if isinstance(child, ttk.Checkbutton):
+            found.append(child)
+        found.extend(_collect_checkbuttons(child))
+    return found
+
+
+def _collect_labels(widget: tk.Misc) -> list[ttk.Label]:
+    found: list[ttk.Label] = []
+    for child in widget.winfo_children():
+        if isinstance(child, ttk.Label):
+            found.append(child)
+        found.extend(_collect_labels(child))
+    return found
+
+
+def test_no_wraplength_on_ttk_checkable_widgets() -> None:
+    offenders: list[str] = []
+    for path in sorted(REPO_ROOT.rglob("*.py")):
+        if "node_modules" in path.parts or path.parts[0].startswith("."):
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (OSError, SyntaxError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = None
+            if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+                if func.value.id == "ttk" and func.attr in ("Checkbutton", "Radiobutton"):
+                    name = func.attr
+            if name is None:
+                continue
+            for kw in node.keywords:
+                if kw.arg == "wraplength":
+                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno} ttk.{name}")
+    assert offenders == []
+
+
+class TestDashboardCustomizerDialog:
+    def test_opens_with_wrapped_checkboxes(self, tk_root) -> None:
+        theme = app_theme.get_theme(False)
+        app_theme.apply_theme(tk_root, theme)
+        host = tk.Toplevel(tk_root)
+        host.withdraw()
+        categories = _sample_categories()
+        gw = GraphWindow(
+            tk_root,
+            entries={},
+            categories=categories,
+            theme=theme,
+            app_settings={},
+            host=host,
+        )
+        gw._open_dashboard_customizer()
+        pump_tk(tk_root, 40)
+
+        dialogs = [w for w in _find_toplevels(tk_root) if w.winfo_exists() and w.title() == "Customize dashboard panels"]
+        assert len(dialogs) == 1
+        dialog = dialogs[0]
+
+        checks = _collect_checkbuttons(dialog)
+        assert len(checks) >= MIN_DASHBOARD_COUNT
+        for chk in checks:
+            assert not (chk.cget("text") or "").strip()
+
+        labels = [lbl for lbl in _collect_labels(dialog) if (lbl.cget("text") or "").strip()]
+        assert len(labels) >= MIN_DASHBOARD_COUNT + 1
+
+        first_chk = checks[0]
+        assert first_chk.instate(["selected"])
+        first_chk.invoke()
+        pump_tk(tk_root, 25)
+        assert not first_chk.instate(["selected"])
+
+        intro = next(lbl for lbl in labels if "Pick" in lbl.cget("text"))
+        dialog.geometry("520x620")
+        pump_tk(tk_root, 40)
+        wrap_before = int(intro.cget("wraplength") or 0)
+        assert wrap_before >= 200
+        dialog.geometry("600x620")
+        pump_tk(tk_root, 30)
+        wrap_after = int(intro.cget("wraplength") or 0)
+        assert wrap_after >= wrap_before
+        assert wrap_after >= 400
+
+        row_lbl = next(w for w in first_chk.master.winfo_children() if isinstance(w, ttk.Label))
+        was_selected = first_chk.instate(["selected"])
+        row_lbl.event_generate("<Button-1>", x=5, y=5)
+        pump_tk(tk_root, 25)
+        assert first_chk.instate(["selected"]) != was_selected
+
+        dialog.destroy()
+        host.destroy()
+
+
+class TestPlacementDialog:
+    def test_opens_confirm_checkbox_and_dynamic_wrap(self, tk_root, tmp_path) -> None:
+        theme = app_theme.get_theme(False)
+        app_theme.apply_theme(tk_root, theme)
+        repo = FitnessRepository(str(tmp_path / "fitness.db"))
+        ensure_fitness_seeded(repo)
+        rows = list_exercise_rows(repo)
+        hierarchy = fitness_programs.build_program_hierarchy(rows)
+        cc1 = next(book for book in hierarchy if book["title"] == "CC1")
+        program = next(p for p in cc1["programs"] if p["title"] == "Push")
+        settings: dict = {"placements": {}}
+
+        open_placement_dialog(
+            tk_root,
+            program=program,
+            repo=repo,
+            settings=settings,
+            on_fitness_settings_changed=None,
+            refresh_list=lambda: None,
+        )
+        pump_tk(tk_root, 40)
+
+        dialogs = [
+            w
+            for w in _find_toplevels(tk_root)
+            if w.winfo_exists() and w.title().startswith("Set Starting Step")
+        ]
+        assert len(dialogs) == 1
+        dialog = dialogs[0]
+
+        checks = _collect_checkbuttons(dialog)
+        assert len(checks) == 1
+        confirm = checks[0]
+        assert not confirm.instate(["selected"])
+
+        confirm_lbl = next(
+            lbl
+            for lbl in _collect_labels(dialog)
+            if "prior training experience" in (lbl.cget("text") or "")
+        )
+        confirm_lbl.event_generate("<Button-1>", x=5, y=5)
+        pump_tk(tk_root, 25)
+        assert confirm.instate(["selected"])
+
+        confirm.invoke()
+        pump_tk(tk_root, 25)
+        assert not confirm.instate(["selected"])
+
+        warning = next(lbl for lbl in _collect_labels(dialog) if lbl.cget("style") == "Muted.TLabel")
+        dialog.geometry("560x480")
+        pump_tk(tk_root, 15)
+        wrap_wide = int(warning.cget("wraplength"))
+        dialog.geometry("480x360")
+        pump_tk(tk_root, 15)
+        wrap_narrow = int(warning.cget("wraplength"))
+        assert wrap_narrow < wrap_wide
+        assert wrap_narrow >= 200
+
+        dialog.destroy()
