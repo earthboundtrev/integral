@@ -1,0 +1,36 @@
+package com.earthboundtrev.integral.spike.reminders
+
+import java.time.LocalTime
+
+object ReminderConstants {
+    const val PREFS_NAME = "integral_logging_reminders"
+    const val KEY_ENABLED = "reminders_enabled"
+    const val KEY_STATE_DATE = "reminder_state_date"
+    const val KEY_SENT_SLOTS = "reminder_sent_slots"
+
+    const val CHANNEL_ID = "logging_reminders"
+    const val CHANNEL_NAME = "Logging reminders"
+
+    const val ACTION_ALARM = "com.earthboundtrev.integral.spike.action.REMINDER_ALARM"
+
+    val DEFAULT_SLOT_TIMES: List<LocalTime> = listOf(
+        LocalTime.of(9, 0),
+        LocalTime.of(12, 0),
+        LocalTime.of(15, 0),
+        LocalTime.of(18, 0),
+    )
+
+    /** Quiet hours [21:00, 09:00) — no notifications posted in this window. */
+    val QUIET_START: LocalTime = LocalTime.of(21, 0)
+    val QUIET_END: LocalTime = LocalTime.of(9, 0)
+
+    val SLOT_KEYS: List<String> = listOf("09:00", "12:00", "15:00", "18:00")
+
+    val SYSTEM_RESCHEDULE_ACTIONS: Set<String> = setOf(
+        android.content.Intent.ACTION_BOOT_COMPLETED,
+        android.content.Intent.ACTION_LOCKED_BOOT_COMPLETED,
+        android.content.Intent.ACTION_MY_PACKAGE_REPLACED,
+        android.content.Intent.ACTION_TIME_CHANGED,
+        android.content.Intent.ACTION_TIMEZONE_CHANGED,
+    )
+}

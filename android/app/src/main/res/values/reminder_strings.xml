@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reminder_notification_title">Integral</string>
+    <string name="reminder_channel_description">Gentle reminders to check in with Integral during the day.</string>
+    <string-array name="reminder_message_bodies">
+        <item>Integral is here when you want it — one quick rating is enough.</item>
+        <item>No pressure to fill every domain. A single honest check-in counts.</item>
+        <item>Whenever you\'re ready: open Integral and capture whatever matters today.</item>
+        <item>Light days are valid. Log one thing — or skip — without guilt.</item>
+    </string-array>
+</resources>

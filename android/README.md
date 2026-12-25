@@ -83,6 +83,8 @@ After sideloading, turn **USB debugging** off (and revoke **Install unknown apps
 |------------|-----|
 | `INTERNET` | User-initiated pairing and Wi-Fi sync only (no background network) |
 | `CAMERA` | Reserved for future desktop QR pairing; today pairing uses paste only (Scan QR has no code to read until the desktop shows a real QR) |
+| `RECEIVE_BOOT_COMPLETED` | Reschedule local logging reminders after reboot (no network) |
+| `POST_NOTIFICATIONS` | Android 13+ optional runtime permission for gentle daytime logging reminders (default on; no personal data in notifications) |
 
 ## Tests
 
