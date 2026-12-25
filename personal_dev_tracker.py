@@ -126,6 +126,7 @@ from entry_payload import (
     collect_touched_metrics,
     merge_entry_updates,
 )
+from ollama_client import apply_assistant_settings
 from todays_log import (
     CATEGORY_SHORT_LABELS,
     apply_todays_log_settings,
@@ -956,6 +957,7 @@ class PersonalDevelopmentTracker:
                 quick_capture.normalize_quick_capture_settings(self.settings),
             )
             self.settings = apply_todays_log_settings(self.settings)
+            self.settings = apply_assistant_settings(self.settings)
             self.settings["fitness"] = get_fitness_settings(self.settings)
             self._pending_unreadable_reps_warnings = self._collect_unread_unreadable_reps_warnings(
                 drained_unreadable_reps_warnings
@@ -1074,6 +1076,7 @@ class PersonalDevelopmentTracker:
                 quick_capture.default_quick_capture_settings(),
             )
             self.settings = apply_todays_log_settings(self.settings)
+            self.settings = apply_assistant_settings(self.settings)
             self.settings["fitness"] = get_fitness_settings(self.settings)
             self.sessions = []
             self._invalidate_session_counts()
@@ -4553,7 +4556,14 @@ class PersonalDevelopmentTracker:
         self._track_window("graphs", win)
 
     def _save_graph_settings(self, payload: dict) -> None:
-        self.settings["graphs"] = payload.get("graphs", {})
+        if "graphs" in payload:
+            self.settings["graphs"] = payload.get("graphs", {})
+        if "assistant" in payload:
+            self.settings = apply_assistant_settings(self.settings, payload.get("assistant"))
+        self.save_data(flush=True)
+
+    def _save_assistant_settings(self, payload: dict) -> None:
+        self.settings = apply_assistant_settings(self.settings, payload.get("assistant"))
         self.save_data(flush=True)
 
     def show_graphs_ai(self) -> None:
@@ -4583,6 +4593,8 @@ class PersonalDevelopmentTracker:
             journal_data=self.journal,
             fitness_settings=self.settings.get("fitness"),
             default_days=default_days,
+            app_settings=self.settings,
+            on_assistant_settings_changed=self._save_assistant_settings,
         )
 
     def _on_fitness_session_saved(
