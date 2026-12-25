@@ -1216,6 +1216,11 @@ class PersonalDevelopmentTracker:
         """
         import time
 
+        from backup_dialog_ui import restore_operation_in_progress
+
+        if restore_operation_in_progress():
+            return False, OSError("Cannot save while a restore is in progress")
+
         done = threading.Event()
         outcome: list[tuple[bool, BaseException | None]] = [(False, None)]
 
@@ -1323,15 +1328,17 @@ class PersonalDevelopmentTracker:
         self._show_save_error_banner(error)
         self._notify_save_complete(False, error)
 
-    def _schedule_chained_flush(self, *, sync: bool) -> None:
+    def _schedule_chained_flush(
+        self, *, sync: bool
+    ) -> tuple[bool, BaseException | None] | None:
         if self._pending_save_payload is None and not self._save_after_callbacks:
-            return
+            return (True, None) if sync else None
         if sync:
-            self._flush_save(sync=True)
-            return
+            return self._flush_save(sync=True)
         if self._save_after_id:
-            return
+            return None
         self._save_after_id = self.root.after(0, lambda: self._flush_save(sync=False))
+        return None
 
     def _flush_save(self, sync: bool = False) -> tuple[bool, BaseException | None] | None:
         from backup_dialog_ui import restore_operation_in_progress
@@ -1425,10 +1432,14 @@ class PersonalDevelopmentTracker:
                     path,
                     payload,
                     app_data_dir=app_data_dir,
+                    encrypted=encrypted,
+                    passphrase=passphrase,
                 )
                 save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
 
-        def on_done(ok: bool, error: BaseException | None) -> None:
+        def on_done(
+            ok: bool, error: BaseException | None
+        ) -> tuple[bool, BaseException | None] | None:
             try:
                 if hasattr(self, "_restore_flush_vault_passphrase"):
                     self._restore_flush_vault_passphrase = None
@@ -1440,12 +1451,17 @@ class PersonalDevelopmentTracker:
                     self._show_save_error_banner(error)
                     if self._pending_save_payload is payload:
                         self._pending_save_payload = None
-                self._schedule_chained_flush(sync=sync)
             finally:
                 self._save_write_in_progress = False
                 idle = getattr(self, "_save_idle_event", None)
                 if idle is not None:
                     idle.set()
+            if sync:
+                if not ok:
+                    return False, error
+                return self._schedule_chained_flush(sync=True) or (True, None)
+            self._schedule_chained_flush(sync=False)
+            return None
 
         def run_async() -> None:
             global _BACKGROUND_SAVE_COUNT
@@ -1472,16 +1488,15 @@ class PersonalDevelopmentTracker:
         try:
             persist_fitness_store()
         except Exception as exc:  # noqa: BLE001
-            on_done(False, exc)
-            return (False, exc) if sync else None
+            result = on_done(False, exc)
+            return result if sync else None
         if sync:
             try:
                 write_journal()
             except Exception as exc:  # noqa: BLE001
-                on_done(False, exc)
-                return False, exc
-            on_done(True, None)
-            return True, None
+                return on_done(False, exc) or (False, exc)
+            result = on_done(True, None)
+            return result if result is not None else (True, None)
         global _BACKGROUND_SAVE_COUNT
         with _BACKGROUND_SAVE_LOCK:
             _BACKGROUND_SAVE_COUNT += 1
@@ -3531,12 +3546,13 @@ class PersonalDevelopmentTracker:
                     ):
 
                         def _persist_review_cleared() -> None:
-                            try:
-                                self.save_data(flush=True)
-                            except OSError:
-                                self.ensure_status_banner().show_error(
-                                    "Saved your edit, but review status could not be updated."
-                                )
+                            def on_saved(ok: bool, _err: BaseException | None) -> None:
+                                if not ok:
+                                    self.ensure_status_banner().show_error(
+                                        "Saved your edit, but review status could not be updated."
+                                    )
+
+                            self.save_data(flush=True, on_complete=on_saved)
 
                         self.root.after_idle(_persist_review_cleared)
             self.refresh_dashboard()
