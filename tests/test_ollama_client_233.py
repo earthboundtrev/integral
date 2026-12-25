@@ -160,6 +160,17 @@ def test_validate_host_rejects_missing_scheme():
     assert err
 
 
+def test_validate_host_rejects_out_of_range_port():
+    host, err = validate_host_url("http://127.0.0.1:99999")
+    assert host is None
+    assert err
+
+
+def test_bad_port_in_settings_does_not_crash_normalize():
+    normalized = normalize_assistant_settings({"assistant": {"host": "http://127.0.0.1:99999"}})
+    assert normalized["host"] == DEFAULT_OLLAMA_HOST
+
+
 def test_apply_assistant_settings_rejects_invalid_host_patch():
     base = apply_assistant_settings({"assistant": {"host": DEFAULT_OLLAMA_HOST}})
     updated = apply_assistant_settings(base, {"host": "not-a-valid-host"})

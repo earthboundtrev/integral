@@ -40,7 +40,10 @@ def validate_host_url(raw: str) -> tuple[str | None, str | None]:
     hostname = parsed.hostname
     if not hostname:
         return None, "Host URL must include a hostname."
-    port = parsed.port
+    try:
+        port = parsed.port
+    except ValueError:
+        return None, "Port must be between 1 and 65535."
     if port is not None and not (1 <= int(port) <= 65535):
         return None, "Port must be between 1 and 65535."
     path_ok = parsed.path in ("", "/")

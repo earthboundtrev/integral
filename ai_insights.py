@@ -723,15 +723,15 @@ def mount_insight_panel(
             persist_assistant({"confirmed_remote_hosts": confirmed})
             _destroy_confirm_bar()
             status_var.set("Ready.")
+            _refresh_model_list()
 
         cancel_btn = ttk.Button(btn_row, text="Cancel", command=on_cancel)
         cancel_btn.pack(side=tk.RIGHT, padx=(8, 0))
         ttk.Button(btn_row, text="Use this host", command=on_use).pack(side=tk.RIGHT)
         confirm_holder.pack(fill=tk.X, before=status)
+        confirm_bar.bind("<Return>", lambda _e: on_cancel())
+        confirm_bar.bind("<Escape>", lambda _e: on_cancel())
         cancel_btn.focus_set()
-        top = parent.winfo_toplevel()
-        top.bind("<Return>", lambda _e: on_cancel(), add="+")
-        top.bind("<Escape>", lambda _e: on_cancel(), add="+")
 
     if _remote_pending():
         _show_confirm_bar()
@@ -770,7 +770,8 @@ def mount_insight_panel(
 
         threading.Thread(target=worker, daemon=True).start()
 
-    _refresh_model_list()
+    if not _remote_pending():
+        _refresh_model_list()
 
     def on_click() -> None:
         if _remote_pending():
