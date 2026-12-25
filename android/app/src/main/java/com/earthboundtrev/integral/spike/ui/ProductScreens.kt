@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material3.Button
@@ -45,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -55,6 +57,7 @@ import com.earthboundtrev.integral.spike.R
 import com.earthboundtrev.integral.spike.local.LocalTodo
 import com.earthboundtrev.integral.spike.local.PhoneCategories
 import com.earthboundtrev.integral.spike.local.PhoneLocalState
+import com.earthboundtrev.integral.spike.reminders.ReminderPreferences
 
 private val PassphraseKeyboardOptions =
     KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrect = false)
@@ -179,9 +182,16 @@ fun MainAppScreen(
     onWifiSync: () -> Unit,
     onLaunchQrScan: () -> Unit,
     onLock: () -> Unit,
+    onRequestPostNotifications: () -> Unit,
 ) {
     var workoutError by remember { mutableStateOf<String?>(null) }
     val interactionsEnabled = !main.importInProgress
+    ReminderPermissionExplainer(
+        remindersEnabled = ReminderPreferences.isRemindersEnabled(
+            LocalContext.current.applicationContext,
+        ),
+        onRequestPostNotifications = onRequestPostNotifications,
+    )
     Scaffold(
         bottomBar = {
             NavigationBar {
@@ -212,6 +222,13 @@ fun MainAppScreen(
                     onClick = { onTab(IntegralViewModel.MainTab.Sync) },
                     icon = { Icon(Icons.Default.Sync, contentDescription = null) },
                     label = { Text("Sync") },
+                )
+                NavigationBarItem(
+                    selected = main.selectedTab == IntegralViewModel.MainTab.Settings,
+                    enabled = interactionsEnabled,
+                    onClick = { onTab(IntegralViewModel.MainTab.Settings) },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    label = { Text("Settings") },
                 )
             }
         },
@@ -262,6 +279,7 @@ fun MainAppScreen(
                     onLaunchQrScan = onLaunchQrScan,
                     onLock = onLock,
                 )
+                IntegralViewModel.MainTab.Settings -> SettingsTab()
             }
             }
             if (main.importInProgress) {

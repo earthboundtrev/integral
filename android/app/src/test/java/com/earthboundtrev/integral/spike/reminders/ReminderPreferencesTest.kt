@@ -36,4 +36,11 @@ class ReminderPreferencesTest {
         ReminderPreferences.setRemindersEnabled(context, true)
         assertTrue(ReminderPreferences.isRemindersEnabled(context))
     }
+
+    @Test
+    fun postNotificationPromptShown_persists() {
+        assertFalse(ReminderPreferences.wasPostNotificationPromptShown(context))
+        ReminderPreferences.markPostNotificationPromptShown(context)
+        assertTrue(ReminderPreferences.wasPostNotificationPromptShown(context))
+    }
 }

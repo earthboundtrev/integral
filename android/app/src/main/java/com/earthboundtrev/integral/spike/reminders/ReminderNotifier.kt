@@ -68,4 +68,9 @@ object ReminderNotifier {
     remindersEnabled: Boolean,
     areNotificationsEnabled: Boolean,
   ): Boolean = remindersEnabled && areNotificationsEnabled
+
+  /** Clears the active logging-reminder notification from the tray (#482). */
+  fun cancelActiveReminder(context: Context) {
+    NotificationManagerCompat.from(context.applicationContext).cancel(NOTIFICATION_ID)
+  }
 }

@@ -2,6 +2,16 @@
 <resources>
     <string name="reminder_notification_title">Integral</string>
     <string name="reminder_channel_description">Gentle reminders to check in with Integral during the day.</string>
+    <string name="reminders_card_title">Reminders</string>
+    <string name="reminders_switch_label">Daily logging reminders</string>
+    <string name="reminders_schedule_line">About 9:00, 12:00, 15:00, and 18:00. Quiet hours: 9:00 PM – 9:00 AM.</string>
+    <string name="reminders_privacy_note">Reminders stay on this device only. Notification text never includes your ratings, notes, or other personal data.</string>
+    <string name="reminders_notifications_off_banner">Notifications are off for Integral in Android settings.</string>
+    <string name="reminders_open_android_settings">Open Android notification settings</string>
+    <string name="reminder_permission_dialog_title">Daily reminders</string>
+    <string name="reminder_permission_dialog_body">Integral can remind you to log during the day. You can turn this off in Settings → Reminders.</string>
+    <string name="reminder_permission_allow">Allow reminders</string>
+    <string name="reminder_permission_not_now">Not now</string>
     <string-array name="reminder_message_bodies">
         <item>Integral is here when you want it — one quick rating is enough.</item>
         <item>No pressure to fill every domain. A single honest check-in counts.</item>

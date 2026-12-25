@@ -5,6 +5,7 @@ import java.time.LocalTime
 object ReminderConstants {
     const val PREFS_NAME = "integral_logging_reminders"
     const val KEY_ENABLED = "reminders_enabled"
+    const val KEY_POST_NOTIFICATION_PROMPT_SHOWN = "post_notification_prompt_shown"
     const val KEY_STATE_DATE = "reminder_state_date"
     const val KEY_SENT_SLOTS = "reminder_sent_slots"
 

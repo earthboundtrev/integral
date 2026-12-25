@@ -1,5 +1,6 @@
 package com.earthboundtrev.integral.spike
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -56,6 +57,12 @@ class MainActivity : ComponentActivity() {
         if (!contents.isNullOrBlank()) {
             viewModel.submitPairingInvite(contents)
         }
+    }
+
+    private val requestPostNotifications = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        // Deny is handled via the notifications-off banner; never re-show the explainer.
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -133,6 +140,11 @@ class MainActivity : ComponentActivity() {
                                     qrScan.launch(options)
                                 },
                                 onLock = viewModel::lock,
+                                onRequestPostNotifications = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        requestPostNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
                             )
                         }
                     }
