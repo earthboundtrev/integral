@@ -1,0 +1,166 @@
+"""Regression #326 — Replace/Keep bar question stays visible after dialog builder returns."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk
+
+import pytest
+import theme as app_theme
+
+from fitness_ui import (
+    REPLACE_QUEUED_SETS_QUESTION,
+    ensure_fitness_seeded,
+    open_new_session_dialog,
+)
+from progression.db import FitnessRepository
+from tests.conftest import create_tk_root, pump_tk
+from tests.test_repeat_session_259_regressions import _listbox_texts, _seed_push_vs_bridge
+
+
+def make_repo(tmp_path) -> FitnessRepository:
+    return FitnessRepository(str(tmp_path / "fitness.db"))
+
+
+def _replace_bar_question_label(dialog: tk.Misc) -> tk.Widget:
+    stack = [dialog]
+    while stack:
+        widget = stack.pop()
+        if isinstance(widget, ttk.Button) and widget.cget("text") == "Replace":
+            row = widget.master
+            for child in row.winfo_children():
+                if isinstance(child, (tk.Label, ttk.Label)):
+                    return child
+            raise AssertionError("Replace row has no question label")
+        try:
+            stack.extend(widget.winfo_children())
+        except tk.TclError:
+            pass
+    raise AssertionError("Replace/Keep bar not found")
+
+
+def _show_replace_bar(dialog, tk_root, first_session: str, second_session: str) -> None:
+    dialog._integral_repeat_session(first_session)
+    pump_tk(tk_root, 20)
+    dialog._integral_repeat_session(second_session)
+    pump_tk(tk_root, 20)
+
+
+@pytest.fixture
+def tk_root():
+    root = create_tk_root()
+    yield root
+    try:
+        for w in list(root.winfo_children()):
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+        root.destroy()
+    except tk.TclError:
+        pass
+
+
+def test_replace_keep_question_non_empty_after_dialog_returned(tmp_path, tk_root):
+    repo = make_repo(tmp_path)
+    ensure_fitness_seeded(repo)
+    push_id, bridge_id = _seed_push_vs_bridge(repo)
+    theme = app_theme.get_theme(False)
+
+    dialog = open_new_session_dialog(
+        tk_root,
+        repo,
+        initial_date="2026-11-22",
+        theme=theme,
+    )
+    pump_tk(tk_root, 40)
+    _show_replace_bar(dialog, tk_root, push_id, bridge_id)
+
+    lab = _replace_bar_question_label(dialog)
+    displayed = str(lab.cget("text"))
+    assert displayed == REPLACE_QUEUED_SETS_QUESTION
+    assert displayed.strip()
+    pump_tk(tk_root, 5)
+    assert lab.winfo_reqwidth() > 10
+
+
+def test_replace_bar_keep_current_retains_queued_sets(tmp_path, tk_root):
+    repo = make_repo(tmp_path)
+    ensure_fitness_seeded(repo)
+    push_id, bridge_id = _seed_push_vs_bridge(repo)
+    theme = app_theme.get_theme(False)
+
+    dialog = open_new_session_dialog(
+        tk_root,
+        repo,
+        initial_date="2026-11-22",
+        theme=theme,
+    )
+    pump_tk(tk_root, 40)
+    _show_replace_bar(dialog, tk_root, push_id, bridge_id)
+    lines_before = _listbox_texts(dialog)
+
+    for w in dialog.winfo_children():
+        _click_keep(w)
+    pump_tk(tk_root, 20)
+
+    assert _listbox_texts(dialog) == lines_before
+    assert not _replace_row_mapped(dialog)
+
+
+def _replace_row_mapped(dialog: tk.Misc) -> bool:
+    try:
+        lab = _replace_bar_question_label(dialog)
+        return bool(lab.master.winfo_ismapped())
+    except AssertionError:
+        return False
+
+
+def _click_keep(widget: tk.Misc) -> bool:
+    if isinstance(widget, ttk.Button) and widget.cget("text") == "Keep current":
+        widget.invoke()
+        return True
+    try:
+        for child in widget.winfo_children():
+            if _click_keep(child):
+                return True
+    except tk.TclError:
+        pass
+    return False
+
+
+def test_replace_bar_replace_swaps_queued_sets(tmp_path, tk_root):
+    repo = make_repo(tmp_path)
+    ensure_fitness_seeded(repo)
+    push_id, bridge_id = _seed_push_vs_bridge(repo)
+    theme = app_theme.get_theme(False)
+
+    dialog = open_new_session_dialog(
+        tk_root,
+        repo,
+        initial_date="2026-11-22",
+        theme=theme,
+    )
+    pump_tk(tk_root, 40)
+    _show_replace_bar(dialog, tk_root, push_id, bridge_id)
+
+    for w in dialog.winfo_children():
+        _click_replace(w)
+    pump_tk(tk_root, 20)
+
+    lines = _listbox_texts(dialog)
+    assert any("3x3" in line or "bridge" in line.lower() for line in lines)
+    assert not any("9x9" in line for line in lines)
+
+
+def _click_replace(widget: tk.Misc) -> bool:
+    if isinstance(widget, ttk.Button) and widget.cget("text") == "Replace":
+        widget.invoke()
+        return True
+    try:
+        for child in widget.winfo_children():
+            if _click_replace(child):
+                return True
+    except tk.TclError:
+        pass
+    return False

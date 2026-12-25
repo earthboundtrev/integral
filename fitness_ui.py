@@ -995,6 +995,9 @@ def repeat_session_into_log(
     return dialog
 
 
+REPLACE_QUEUED_SETS_QUESTION = "Replace queued sets with your last session?"
+
+
 def open_new_session_dialog(
     parent,
     repo: FitnessRepository,
@@ -1319,8 +1322,7 @@ def open_new_session_dialog(
     draft_btns.pack(fill=tk.X, pady=(0, 4))
 
     replace_row = ttk.Frame(form)
-    replace_var = tk.StringVar(value="Replace queued sets with your last session?")
-    ttk.Label(replace_row, textvariable=replace_var).pack(side=tk.LEFT, padx=(0, 8))
+    ttk.Label(replace_row, text=REPLACE_QUEUED_SETS_QUESTION).pack(side=tk.LEFT, padx=(0, 8))
 
     def rebuild_preview() -> None:
         refresh_pending_set_lock_metadata(
