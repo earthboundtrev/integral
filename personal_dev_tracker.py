@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import queue
+import weakref
 from typing import Any, Callable
 import os
 import sys
@@ -16,11 +17,37 @@ _BACKGROUND_SAVE_LOCK = threading.Lock()
 _BACKGROUND_SAVE_COUNT = 0
 _BACKGROUND_SAVES_IDLE = threading.Event()
 _BACKGROUND_SAVES_IDLE.set()
+_PYTEST_TRACKERS: weakref.WeakSet[PersonalDevelopmentTracker] = weakref.WeakSet()
 
 
 def wait_for_background_saves_idle(*, timeout_s: float = 30.0) -> bool:
     """Wait for in-flight daemon-thread journal saves from any tracker."""
     return _BACKGROUND_SAVES_IDLE.wait(timeout=timeout_s)
+
+
+def finalize_all_tracker_saves_for_pytest(*, timeout_s: float = 30.0) -> bool:
+    """Drain debounced/async saves so the next pytest case cannot race journal I/O."""
+    for tracker in list(_PYTEST_TRACKERS):
+        try:
+            after_id = getattr(tracker, "_save_after_id", None)
+            if after_id:
+                try:
+                    tracker.root.after_cancel(after_id)
+                except tk.TclError:
+                    pass
+                tracker._save_after_id = None
+            tracker.wait_for_save_idle(timeout_s=timeout_s)
+            tracker._drain_save_completion_queue()
+        except (tk.TclError, AttributeError):
+            continue
+    if not wait_for_background_saves_idle(timeout_s=timeout_s):
+        return False
+    for tracker in list(_PYTEST_TRACKERS):
+        try:
+            tracker._drain_save_completion_queue()
+        except (tk.TclError, AttributeError):
+            continue
+    return wait_for_background_saves_idle(timeout_s=min(timeout_s, 5.0))
 import tkinter as tk
 from datetime import datetime, timedelta
 from tkinter import messagebox, scrolledtext, simpledialog, ttk
@@ -273,6 +300,7 @@ class PersonalDevelopmentTracker:
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
+        _PYTEST_TRACKERS.add(self)
         title = f"{APP_NAME} {APP_VERSION}"
         if show_test_build_window_marker():
             title = f"{title} — TEST BUILD"
@@ -1497,6 +1525,15 @@ class PersonalDevelopmentTracker:
                 return on_done(False, exc) or (False, exc)
             result = on_done(True, None)
             return result if result is not None else (True, None)
+        # GHA windows-latest: daemon-thread vault I/O while Tk pumps can fatal-exit (0x80000003).
+        if sys.platform == "win32" and os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
+            try:
+                write_journal()
+            except Exception as exc:  # noqa: BLE001
+                on_done(False, exc)
+                return None
+            on_done(True, None)
+            return None
         global _BACKGROUND_SAVE_COUNT
         with _BACKGROUND_SAVE_LOCK:
             _BACKGROUND_SAVE_COUNT += 1
