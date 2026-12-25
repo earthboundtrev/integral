@@ -314,23 +314,14 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
     def _save_security_settings(*, allow_plaintext_downgrade: bool = False) -> BaseException | None:
         """Flush settings to disk; return an error when the write fails."""
-        err_holder: list[BaseException | None] = [None]
-        ok_holder: list[bool] = [False]
-
-        def on_complete(ok: bool, err: BaseException | None) -> None:
-            ok_holder[0] = ok
-            err_holder[0] = err
-
         if not wait_for_tracker_save_idle(tracker):
             return OSError("Another save is still in progress. Try again in a moment.")
-        tracker.save_data(
-            flush=True,
-            on_complete=on_complete,
+        ok, err = tracker.save_data_flush_and_wait(
             allow_plaintext_downgrade=allow_plaintext_downgrade,
         )
-        if ok_holder[0]:
+        if ok:
             return None
-        return err_holder[0] or OSError("Could not save data.")
+        return err or OSError("Could not save data.")
 
     enc_busy = {"active": False}
     enc_action_buttons: list[ttk.Button] = []

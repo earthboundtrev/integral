@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import queue
 from typing import Any, Callable
 import os
 import sys
@@ -207,6 +208,7 @@ class PersonalDevelopmentTracker:
         self._save_write_in_progress = False
         self._save_idle_event = threading.Event()
         self._save_idle_event.set()
+        self._save_completion_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._status_banner: StatusBanner | None = None
         self._today_build_error_state = TodayBuildErrorState()
         self._fitness_state_dirty = False
@@ -322,6 +324,7 @@ class PersonalDevelopmentTracker:
         self.apply_current_theme()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.create_dashboard()
+        self.root.after(100, self._poll_save_completions)
         import user_data_migration
 
         for notice in user_data_migration.consume_user_notices():
@@ -763,7 +766,10 @@ class PersonalDevelopmentTracker:
         from creative_ui import flush_open_document_windows
 
         flush_open_document_windows()
-        save_result = self._flush_save(sync=True)
+        if not self.wait_for_save_idle():
+            save_result = (False, TimeoutError("Journal save did not finish before quit"))
+        else:
+            save_result = self._flush_save(sync=True)
         if save_result is not None and not save_result[0]:
             quit_anyway = messagebox.askyesno(
                 "Save failed",
@@ -1105,6 +1111,25 @@ class PersonalDevelopmentTracker:
             payload["settings"] = quick_capture.settings_for_save(self.settings)
         return payload
 
+    def _drain_save_completion_queue(self) -> None:
+        while True:
+            try:
+                work = self._save_completion_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                work()
+            except Exception:  # noqa: BLE001
+                logging.exception("Async save completion handler failed")
+
+    def _poll_save_completions(self) -> None:
+        """Drain async journal save completions on the UI thread (#97)."""
+        self._drain_save_completion_queue()
+        try:
+            self.root.after(100, self._poll_save_completions)
+        except tk.TclError:
+            pass
+
     def cancel_pending_save(self) -> None:
         """Drop debounced save state so a restore cannot be overwritten by stale memory."""
         if self._save_after_id:
@@ -1162,9 +1187,10 @@ class PersonalDevelopmentTracker:
         import time
 
         deadline = time.monotonic() + timeout_s
-        while getattr(self, "_save_write_in_progress", False):
+        while getattr(self, "_save_write_in_progress", False) or not self._save_completion_queue.empty():
             if time.monotonic() > deadline:
                 return False
+            self._drain_save_completion_queue()
             idle = getattr(self, "_save_idle_event", None)
             if idle is not None:
                 idle.wait(timeout=0.05)
@@ -1173,7 +1199,52 @@ class PersonalDevelopmentTracker:
                 self.root.update()
             except tk.TclError:
                 return True
+        self._drain_save_completion_queue()
         return True
+
+    def save_data_flush_and_wait(
+        self,
+        *,
+        timeout_s: float = 30.0,
+        recompute_fitness: bool = False,
+        allow_plaintext_downgrade: bool = False,
+    ) -> tuple[bool, BaseException | None]:
+        """Queue an immediate background save and block until it finishes (#97).
+
+        Use for export/restore-adjacent paths that must read a consistent journal
+        from disk. Interactive toggles should use ``save_data(flush=True)`` instead.
+        """
+        import time
+
+        done = threading.Event()
+        outcome: list[tuple[bool, BaseException | None]] = [(False, None)]
+
+        def on_complete(ok: bool, err: BaseException | None) -> None:
+            outcome[0] = (ok, err)
+            done.set()
+
+        self.save_data(
+            flush=True,
+            recompute_fitness=recompute_fitness,
+            allow_plaintext_downgrade=allow_plaintext_downgrade,
+            on_complete=on_complete,
+        )
+        deadline = time.monotonic() + timeout_s
+        while not done.is_set():
+            if time.monotonic() > deadline:
+                return False, TimeoutError("Timed out waiting for journal save")
+            self._drain_save_completion_queue()
+            if (
+                not self._save_write_in_progress
+                and self._pending_save_payload is not None
+            ):
+                self._flush_save(sync=False)
+            try:
+                self.root.update_idletasks()
+            except tk.TclError:
+                break
+            time.sleep(0.01)
+        return outcome[0]
 
     def save_data(
         self,
@@ -1209,7 +1280,7 @@ class PersonalDevelopmentTracker:
             if self._save_after_id:
                 self.root.after_cancel(self._save_after_id)
                 self._save_after_id = None
-            self._flush_save(sync=True)
+            self._flush_save(sync=False)
             return
         if self._save_after_id:
             self.root.after_cancel(self._save_after_id)
@@ -1285,11 +1356,16 @@ class PersonalDevelopmentTracker:
                 )
             return (False, None) if sync else None
         if self._save_write_in_progress:
-            self._pending_save_payload = pending_payload
+            if pending_payload is not None:
+                self._pending_save_payload = pending_payload
             if hasattr(self, "_pending_save_allow_plaintext_downgrade"):
                 self._pending_save_allow_plaintext_downgrade = pending_allow
             self._save_after_callbacks = pending_callbacks
-            return (False, None) if sync else None
+            if sync:
+                if not self.wait_for_save_idle():
+                    return False, TimeoutError("Another save is still in progress")
+                return self._flush_save(sync=True)
+            return None
         payload = pending_payload
         if payload is None:
             if pending_callbacks:
@@ -1386,10 +1462,8 @@ class PersonalDevelopmentTracker:
                     if _BACKGROUND_SAVE_COUNT <= 0:
                         _BACKGROUND_SAVE_COUNT = 0
                         _BACKGROUND_SAVES_IDLE.set()
-            try:
-                self.root.after(0, lambda o=save_ok, e=save_err: on_done(o, e))
-            except (tk.TclError, RuntimeError):
-                on_done(save_ok, save_err)
+            ok, err = save_ok, save_err
+            self._save_completion_queue.put(lambda o=ok, e=err: on_done(o, e))
 
         self._save_write_in_progress = True
         idle = getattr(self, "_save_idle_event", None)

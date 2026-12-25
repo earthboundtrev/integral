@@ -177,6 +177,27 @@ def mount_sync_review(
             except Exception:
                 pass
 
+    review_action_buttons = (
+        btn_keep_both,
+        btn_keep_computer,
+        btn_keep_phone,
+        btn_edit,
+        btn_later,
+        confirm_keep_both,
+        confirm_proceed,
+        confirm_cancel,
+    )
+    state["save_busy"] = False
+
+    def _set_review_save_busy(active: bool) -> None:
+        state["save_busy"] = active
+        if active:
+            for btn in review_action_buttons:
+                try:
+                    btn.configure(state=tk.DISABLED)
+                except tk.TclError:
+                    pass
+
     def _load_current_item() -> None:
         items = resolve.needs_review_items(getattr(tracker, "sync_conflicts", None))
         if not items:
@@ -284,6 +305,8 @@ def mount_sync_review(
             pass
 
     def _apply_keep_both() -> None:
+        if state.get("save_busy"):
+            return
         item = state.get("current_item")
         if not isinstance(item, dict):
             return
@@ -296,35 +319,52 @@ def mount_sync_review(
         except ValueError:
             tracker.ensure_status_banner().show_error("This item could not be joined.")
             return
-        try:
-            tracker.save_data(flush=True)
-        except OSError:
-            snapshot.restore(tracker)
-            tracker.ensure_status_banner().show_error("Could not save your choice.")
-            return
-        _after_journal_write()
-        on_queue_changed()
-        tracker.ensure_status_banner().show_success(
-            review_copy.kept_both_success_message(rating=rating),
-            undo_label="Undo",
-            undo_callback=lambda: _undo_keep(snapshot),
-            closable=True,
-            auto_hide_ms=0,
-        )
-        _load_current_item()
+
+        _set_review_save_busy(True)
+
+        def on_saved(ok: bool, _err: BaseException | None) -> None:
+            try:
+                if not ok:
+                    snapshot.restore(tracker)
+                    tracker.ensure_status_banner().show_error("Could not save your choice.")
+                    return
+                _after_journal_write()
+                on_queue_changed()
+                tracker.ensure_status_banner().show_success(
+                    review_copy.kept_both_success_message(rating=rating),
+                    undo_label="Undo",
+                    undo_callback=lambda: _undo_keep(snapshot),
+                    closable=True,
+                    auto_hide_ms=0,
+                )
+                _load_current_item()
+            finally:
+                state["save_busy"] = False
+
+        tracker.save_data(flush=True, on_complete=on_saved)
 
     def _undo_keep(snap: resolve.TrackerUndoSnapshot) -> None:
-        snap.restore(tracker)
-        try:
-            tracker.save_data(flush=True)
-        except OSError:
-            tracker.ensure_status_banner().show_error("Undo could not save.")
+        if state.get("save_busy"):
             return
-        _after_journal_write()
-        on_queue_changed()
-        _load_current_item()
+        snap.restore(tracker)
+        _set_review_save_busy(True)
+
+        def on_saved(ok: bool, _err: BaseException | None) -> None:
+            try:
+                if not ok:
+                    tracker.ensure_status_banner().show_error("Undo could not save.")
+                    return
+                _after_journal_write()
+                on_queue_changed()
+                _load_current_item()
+            finally:
+                state["save_busy"] = False
+
+        tracker.save_data(flush=True, on_complete=on_saved)
 
     def _apply_keep_one(*, side: str) -> None:
+        if state.get("save_busy"):
+            return
         item = state.get("current_item")
         if not isinstance(item, dict):
             return
@@ -336,22 +376,29 @@ def mount_sync_review(
         except ValueError:
             tracker.ensure_status_banner().show_error("This item could not be updated.")
             return
-        try:
-            tracker.save_data(flush=True)
-        except OSError:
-            snapshot.restore(tracker)
-            tracker.ensure_status_banner().show_error("Could not save your choice.")
-            return
-        _after_journal_write()
-        on_queue_changed()
-        tracker.ensure_status_banner().show_success(
-            review_copy.kept_one_success_message(side=side),
-            undo_label="Undo",
-            undo_callback=lambda: _undo_keep(snapshot),
-            closable=True,
-            auto_hide_ms=0,
-        )
-        _load_current_item()
+
+        _set_review_save_busy(True)
+
+        def on_saved(ok: bool, _err: BaseException | None) -> None:
+            try:
+                if not ok:
+                    snapshot.restore(tracker)
+                    tracker.ensure_status_banner().show_error("Could not save your choice.")
+                    return
+                _after_journal_write()
+                on_queue_changed()
+                tracker.ensure_status_banner().show_success(
+                    review_copy.kept_one_success_message(side=side),
+                    undo_label="Undo",
+                    undo_callback=lambda: _undo_keep(snapshot),
+                    closable=True,
+                    auto_hide_ms=0,
+                )
+                _load_current_item()
+            finally:
+                state["save_busy"] = False
+
+        tracker.save_data(flush=True, on_complete=on_saved)
 
     def _cancel_keep_one_confirm() -> None:
         item = state.get("current_item")

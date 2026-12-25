@@ -191,8 +191,9 @@ def test_tracker_refused_save_keeps_in_memory_edits(tk_root):
     marker_day = "2099-01-01"
     tracker.entries[marker_day] = {"Body & Presence": {"rating": 9}}
 
-    tracker.save_data(flush=True)
-    pump_tk(tk_root, steps=5)
+    from tests.conftest import await_flush_save
+
+    await_flush_save(tracker, tk_root)
 
     assert tracker.entries[marker_day]["Body & Presence"]["rating"] == 9
     assert _file_sha256(data_path) == live_hash
@@ -247,8 +248,9 @@ def test_flush_deferred_replay_allow_true_permits_disable_style_downgrade(tk_roo
     finally:
         backup_dialog_ui.end_restore_operation(replay_queued_saves=True)
 
-    pump_tk(tk_root, steps=5)
-    assert not is_encrypted_file(data_path)
+    from tests.conftest import pump_tk_until
+
+    assert pump_tk_until(tk_root, lambda: not is_encrypted_file(data_path), timeout_s=3.0)
     load_data_file(data_path, None)
 
 
@@ -283,8 +285,9 @@ def test_flush_deferred_allow_false_regression_fails_if_allow_forced_true(tk_roo
     finally:
         backup_dialog_ui.end_restore_operation(replay_queued_saves=True)
 
-    pump_tk(tk_root, steps=5)
-    assert not is_encrypted_file(data_path)
+    from tests.conftest import pump_tk_until
+
+    assert pump_tk_until(tk_root, lambda: not is_encrypted_file(data_path), timeout_s=3.0)
     assert _file_sha256(data_path) != live_hash
 
 
@@ -314,8 +317,9 @@ def test_deferred_save_replay_does_not_reuse_downgrade_allow_flag(tk_root):
     tracker.settings["encryption_enabled"] = False
     tracker.vault_passphrase = None
     tracker.entries["2099-03-01"] = {"Body & Presence": {"rating": 6}}
-    tracker.save_data(flush=True)
-    pump_tk(tk_root, steps=5)
+    from tests.conftest import await_flush_save
+
+    await_flush_save(tracker, tk_root)
 
     assert _file_sha256(data_path) == live_hash
     assert tracker._pending_save_allow_plaintext_downgrade is False

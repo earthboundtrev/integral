@@ -151,9 +151,10 @@ def test_restore_rollback_replays_queued_save(temp_app, tmp_path, monkeypatch, t
     tracker.entries["2099-01-01"] = {
         "Emotional Wellbeing": {"rating": 5, "checklist": {}, "metrics": {}, "notes": "replay-me"}
     }
-    tracker.save_data(flush=True)
+    from tests.conftest import await_flush_save
+
+    await_flush_save(tracker, tk_root, timeout_s=2.0)
     backup_dialog_ui.end_restore_operation(replay_queued_saves=True)
-    assert tracker.wait_for_save_idle(timeout_s=2.0)
     assert "replay-me" in open(data_path, encoding="utf-8").read()
 
 

@@ -400,8 +400,9 @@ def test_enable_waits_for_slow_in_flight_save(tk_root, request):
     assert tracker.settings.get("encryption_enabled") is True
     assert _had_showinfo_title(request, "Enabled")
     assert not tracker._save_write_in_progress
-    tracker.save_data(flush=True)
-    pump_tk(tk_root, steps=3)
+    from tests.conftest import await_flush_save
+
+    await_flush_save(tracker, tk_root)
     assert not tracker._save_write_in_progress
 
 

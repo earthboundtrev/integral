@@ -159,7 +159,7 @@ def test_encrypted_export_success_banner_extra_actions(tk_root, temp_app, tmp_pa
         patch("backup_dialog_ui.filedialog.asksaveasfilename", return_value=out_enc),
         patch("backup_dialog_ui.backup.export_backup", export_mock),
         patch("backup_dialog_ui.profile_journal_sync.sync_tracker_journal_to_active_profile"),
-        patch.object(tracker, "save_data"),
+        patch.object(tracker, "save_data_flush_and_wait", return_value=(True, None)),
     ):
         backup_dialog_ui.show_backup_dialog(tracker)
         pump_tk(tk_root)
@@ -294,7 +294,7 @@ def test_encrypted_export_worker_error_shows_generic_banner(tk_root, temp_app, t
     with (
         patch("backup_dialog_ui.filedialog.asksaveasfilename", return_value=out_enc),
         patch("backup_dialog_ui.backup.export_backup", side_effect=OSError("simulated")),
-        patch.object(tracker, "save_data"),
+        patch.object(tracker, "save_data_flush_and_wait", return_value=(True, None)),
     ):
         backup_dialog_ui.show_backup_dialog(tracker)
         pump_tk(tk_root)
