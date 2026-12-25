@@ -185,6 +185,9 @@ def test_tracker_refused_save_keeps_in_memory_edits(tk_root):
     _seed_data_file(_minimal_v2_payload(), encrypted=True, passphrase=passphrase)
 
     tracker = _load_tracker_encrypted(tk_root, passphrase)
+    assert tracker.wait_for_save_idle(), "load-time journal save did not finish"
+    tracker._drain_save_completion_queue()
+    pump_tk(tk_root, steps=5)
     live_hash = _file_sha256(data_path)
     tracker.settings["encryption_enabled"] = False
     tracker.vault_passphrase = None
