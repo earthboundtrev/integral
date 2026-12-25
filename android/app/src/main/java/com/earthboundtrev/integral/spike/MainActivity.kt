@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
+import com.earthboundtrev.integral.spike.reminders.ReminderScheduler
 import com.earthboundtrev.integral.spike.ui.MainAppScreen
 import com.earthboundtrev.integral.spike.ui.SetupPassphraseScreen
 import com.earthboundtrev.integral.spike.ui.VaultUnlockScreen
@@ -74,6 +75,7 @@ class MainActivity : ComponentActivity() {
             lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         }
         viewModel.recordColdStart(android.os.Process.getStartElapsedRealtime())
+        ReminderScheduler.ensureReminderScheduled(applicationContext)
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
