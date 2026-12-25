@@ -812,7 +812,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         data class Ok(val bundle: SyncBundle) : SyncDecrypt
     }
 
-    enum class MainTab { Capture, Workout, Today, Sync }
+    enum class MainTab { Capture, Workout, Today, Sync, Settings }
 
     sealed interface UiState {
         data class SetupPassphrase(val error: String? = null, val saving: Boolean = false) : UiState
