@@ -355,9 +355,6 @@ _GHA_WINDOWS_EXE_SKIP_NODEIDS = frozenset(
         "tests/test_more_menu_130.py::test_esc_closes_and_returns_focus_to_anchor",
         "tests/test_more_menu_130.py::test_popup_x_clamped_to_root_window",
         "tests/test_more_menu_130.py::test_home_end_move_focus",
-        "tests/test_async_ui_saves_97.py::test_quick_capture_toggle_returns_before_slow_disk_write",
-        "tests/test_async_ui_saves_97.py::test_rapid_settings_toggles_coalesce_to_final_value",
-        "tests/test_async_ui_saves_97.py::test_save_error_banner_after_background_write_fails",
     }
 )
 

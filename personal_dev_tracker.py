@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import json
 import logging
 import queue
@@ -37,6 +38,7 @@ def finalize_all_tracker_saves_for_pytest(*, timeout_s: float = 30.0) -> bool:
                     pass
                 tracker._save_after_id = None
             tracker.wait_for_save_idle(timeout_s=timeout_s)
+            tracker._drain_disk_save_results()
             tracker._drain_save_completion_queue()
         except (tk.TclError, AttributeError):
             continue
@@ -44,6 +46,7 @@ def finalize_all_tracker_saves_for_pytest(*, timeout_s: float = 30.0) -> bool:
         return False
     for tracker in list(_PYTEST_TRACKERS):
         try:
+            tracker._drain_disk_save_results()
             tracker._drain_save_completion_queue()
         except (tk.TclError, AttributeError):
             continue
@@ -166,6 +169,57 @@ from todays_log import (
 INLINE_TODO_PLACEHOLDER = "Add a todo… (Enter to save, Ctrl+Shift+T from anywhere)"
 
 
+def _disk_write_journal_payload(
+    path: str,
+    payload: dict[str, Any],
+    *,
+    encrypted: bool,
+    passphrase: str | None,
+    allow_plaintext_downgrade: bool,
+) -> None:
+    """Persist payload to disk (no Tk / tracker — safe on a worker thread)."""
+    ctx = (
+        allow_plaintext_journal_downgrade()
+        if allow_plaintext_downgrade
+        else contextlib.nullcontext()
+    )
+    with ctx:
+        save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
+
+
+def _background_journal_disk_write_worker(
+    path: str,
+    payload: dict[str, Any],
+    *,
+    encrypted: bool,
+    passphrase: str | None,
+    allow_plaintext_downgrade: bool,
+    result_queue: queue.Queue[tuple[bool, BaseException | None]],
+) -> None:
+    """Module-level journal writer: plain data only, no tracker/root/Tk refs."""
+    global _BACKGROUND_SAVE_COUNT
+    ok = False
+    err: BaseException | None = None
+    try:
+        _disk_write_journal_payload(
+            path,
+            payload,
+            encrypted=encrypted,
+            passphrase=passphrase,
+            allow_plaintext_downgrade=allow_plaintext_downgrade,
+        )
+        ok = True
+    except Exception as exc:  # noqa: BLE001
+        err = exc
+    finally:
+        with _BACKGROUND_SAVE_LOCK:
+            _BACKGROUND_SAVE_COUNT -= 1
+            if _BACKGROUND_SAVE_COUNT <= 0:
+                _BACKGROUND_SAVE_COUNT = 0
+                _BACKGROUND_SAVES_IDLE.set()
+    result_queue.put((ok, err))
+
+
 def __getattr__(name: str):
     if name == "DATA_FILE":
         return paths.data_file()
@@ -235,6 +289,13 @@ class PersonalDevelopmentTracker:
         self._save_write_in_progress = False
         self._save_idle_event = threading.Event()
         self._save_idle_event.set()
+        self._disk_save_result_queue: queue.Queue[tuple[bool, BaseException | None]] = (
+            queue.Queue()
+        )
+        self._disk_save_flight_callbacks: list[
+            Callable[[bool, BaseException | None], None]
+        ] | None = None
+        self._disk_save_flight_payload: dict | None = None
         self._save_completion_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._status_banner: StatusBanner | None = None
         self._today_build_error_state = TodayBuildErrorState()
@@ -1150,11 +1211,87 @@ class PersonalDevelopmentTracker:
             except Exception:  # noqa: BLE001
                 logging.exception("Async save completion handler failed")
 
+    def _guard_journal_before_disk_write(
+        self,
+        *,
+        path: str,
+        payload: dict[str, Any],
+        app_data_dir: str,
+        encrypted: bool,
+        passphrase: str | None,
+        allow_downgrade: bool,
+    ) -> None:
+        """Main-thread sync intro / safety backup before any worker disk write."""
+        from sync_journal_intro import guard_sync_keys_introduction_write
+
+        guard_sync_keys_introduction_write(
+            self,
+            path,
+            payload,
+            app_data_dir=app_data_dir,
+            encrypted=encrypted,
+            passphrase=passphrase,
+        )
+
+    def _finish_in_flight_save_on_main(
+        self,
+        ok: bool,
+        error: BaseException | None,
+        callbacks: list[Callable[[bool, BaseException | None], None]],
+        *,
+        payload: dict,
+        sync: bool,
+    ) -> tuple[bool, BaseException | None] | None:
+        try:
+            if hasattr(self, "_restore_flush_vault_passphrase"):
+                self._restore_flush_vault_passphrase = None
+            self._invoke_save_callbacks(callbacks, ok, error)
+            if ok:
+                if self._pending_save_payload is payload:
+                    self._pending_save_payload = None
+            else:
+                self._show_save_error_banner(error)
+                if self._pending_save_payload is payload:
+                    self._pending_save_payload = None
+        finally:
+            self._save_write_in_progress = False
+            self._disk_save_flight_callbacks = None
+            self._disk_save_flight_payload = None
+            idle = getattr(self, "_save_idle_event", None)
+            if idle is not None:
+                idle.set()
+        if sync:
+            if not ok:
+                return False, error
+            return self._schedule_chained_flush(sync=True) or (True, None)
+        self._schedule_chained_flush(sync=False)
+        return None
+
+    def _drain_disk_save_results(self) -> None:
+        while True:
+            try:
+                ok, err = self._disk_save_result_queue.get_nowait()
+            except queue.Empty:
+                break
+            flight_payload = self._disk_save_flight_payload
+            callbacks = list(self._disk_save_flight_callbacks or [])
+            if flight_payload is None:
+                continue
+            self._finish_in_flight_save_on_main(
+                ok,
+                err,
+                callbacks,
+                payload=flight_payload,
+                sync=False,
+            )
+
     def _poll_save_completions(self) -> None:
         """Drain async journal save completions on the UI thread (#97)."""
+        self._drain_disk_save_results()
         self._drain_save_completion_queue()
+        delay = 15 if getattr(self, "_save_write_in_progress", False) else 100
         try:
-            self.root.after(100, self._poll_save_completions)
+            self.root.after(delay, self._poll_save_completions)
         except tk.TclError:
             pass
 
@@ -1215,9 +1352,14 @@ class PersonalDevelopmentTracker:
         import time
 
         deadline = time.monotonic() + timeout_s
-        while getattr(self, "_save_write_in_progress", False) or not self._save_completion_queue.empty():
+        while (
+            getattr(self, "_save_write_in_progress", False)
+            or not self._disk_save_result_queue.empty()
+            or not self._save_completion_queue.empty()
+        ):
             if time.monotonic() > deadline:
                 return False
+            self._drain_disk_save_results()
             self._drain_save_completion_queue()
             idle = getattr(self, "_save_idle_event", None)
             if idle is not None:
@@ -1227,6 +1369,7 @@ class PersonalDevelopmentTracker:
                 self.root.update()
             except tk.TclError:
                 return True
+        self._drain_disk_save_results()
         self._drain_save_completion_queue()
         return True
 
@@ -1266,6 +1409,7 @@ class PersonalDevelopmentTracker:
         while not done.is_set():
             if time.monotonic() > deadline:
                 return False, TimeoutError("Timed out waiting for journal save")
+            self._drain_disk_save_results()
             self._drain_save_completion_queue()
             if (
                 not self._save_write_in_progress
@@ -1274,6 +1418,7 @@ class PersonalDevelopmentTracker:
                 self._flush_save(sync=False)
             try:
                 self.root.update_idletasks()
+                self.root.update()
             except tk.TclError:
                 break
             time.sleep(0.01)
@@ -1446,68 +1591,12 @@ class PersonalDevelopmentTracker:
                     passphrase=fitness_passphrase,
                 )
 
-        def write_journal() -> None:
-            from sync_journal_intro import guard_sync_keys_introduction_write
-
-            ctx = (
-                allow_plaintext_journal_downgrade()
-                if allow_downgrade
-                else contextlib.nullcontext()
-            )
-            with ctx:
-                guard_sync_keys_introduction_write(
-                    self,
-                    path,
-                    payload,
-                    app_data_dir=app_data_dir,
-                    encrypted=encrypted,
-                    passphrase=passphrase,
-                )
-                save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
-
-        def on_done(
+        def finish_local(
             ok: bool, error: BaseException | None
         ) -> tuple[bool, BaseException | None] | None:
-            try:
-                if hasattr(self, "_restore_flush_vault_passphrase"):
-                    self._restore_flush_vault_passphrase = None
-                self._invoke_save_callbacks(callbacks, ok, error)
-                if ok:
-                    if self._pending_save_payload is payload:
-                        self._pending_save_payload = None
-                else:
-                    self._show_save_error_banner(error)
-                    if self._pending_save_payload is payload:
-                        self._pending_save_payload = None
-            finally:
-                self._save_write_in_progress = False
-                idle = getattr(self, "_save_idle_event", None)
-                if idle is not None:
-                    idle.set()
-            if sync:
-                if not ok:
-                    return False, error
-                return self._schedule_chained_flush(sync=True) or (True, None)
-            self._schedule_chained_flush(sync=False)
-            return None
-
-        def run_async() -> None:
-            global _BACKGROUND_SAVE_COUNT
-            save_ok = False
-            save_err: BaseException | None = None
-            try:
-                write_journal()
-                save_ok = True
-            except Exception as exc:  # noqa: BLE001
-                save_err = exc
-            finally:
-                with _BACKGROUND_SAVE_LOCK:
-                    _BACKGROUND_SAVE_COUNT -= 1
-                    if _BACKGROUND_SAVE_COUNT <= 0:
-                        _BACKGROUND_SAVE_COUNT = 0
-                        _BACKGROUND_SAVES_IDLE.set()
-            ok, err = save_ok, save_err
-            self._save_completion_queue.put(lambda o=ok, e=err: on_done(o, e))
+            return self._finish_in_flight_save_on_main(
+                ok, error, callbacks, payload=payload, sync=sync
+            )
 
         self._save_write_in_progress = True
         idle = getattr(self, "_save_idle_event", None)
@@ -1516,29 +1605,52 @@ class PersonalDevelopmentTracker:
         try:
             persist_fitness_store()
         except Exception as exc:  # noqa: BLE001
-            result = on_done(False, exc)
+            result = finish_local(False, exc)
+            return result if sync else None
+        try:
+            self._guard_journal_before_disk_write(
+                path=path,
+                payload=payload,
+                app_data_dir=app_data_dir,
+                encrypted=encrypted,
+                passphrase=passphrase,
+                allow_downgrade=allow_downgrade,
+            )
+        except Exception as exc:  # noqa: BLE001
+            result = finish_local(False, exc)
             return result if sync else None
         if sync:
             try:
-                write_journal()
+                _disk_write_journal_payload(
+                    path,
+                    payload,
+                    encrypted=encrypted,
+                    passphrase=passphrase,
+                    allow_plaintext_downgrade=allow_downgrade,
+                )
             except Exception as exc:  # noqa: BLE001
-                return on_done(False, exc) or (False, exc)
-            result = on_done(True, None)
+                return finish_local(False, exc) or (False, exc)
+            result = finish_local(True, None)
             return result if result is not None else (True, None)
-        # GHA windows-latest: daemon-thread vault I/O while Tk pumps can fatal-exit (0x80000003).
-        if sys.platform == "win32" and os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
-            try:
-                write_journal()
-            except Exception as exc:  # noqa: BLE001
-                on_done(False, exc)
-                return None
-            on_done(True, None)
-            return None
+        disk_payload = copy.deepcopy(payload)
+        self._disk_save_flight_callbacks = callbacks
+        self._disk_save_flight_payload = payload
         global _BACKGROUND_SAVE_COUNT
         with _BACKGROUND_SAVE_LOCK:
             _BACKGROUND_SAVE_COUNT += 1
             _BACKGROUND_SAVES_IDLE.clear()
-        threading.Thread(target=run_async, daemon=True).start()
+        threading.Thread(
+            target=_background_journal_disk_write_worker,
+            kwargs={
+                "path": path,
+                "payload": disk_payload,
+                "encrypted": encrypted,
+                "passphrase": passphrase,
+                "allow_plaintext_downgrade": allow_downgrade,
+                "result_queue": self._disk_save_result_queue,
+            },
+            daemon=True,
+        ).start()
         return None
 
     def _collect_unread_unreadable_reps_warnings(
