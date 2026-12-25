@@ -159,6 +159,12 @@ def mount_sync_review(
         confirm_body.configure(text=body)
         confirm_frame.pack(fill=tk.BOTH, expand=True)
         confirm_actions.pack(fill=tk.X)
+        if not state.get("save_busy"):
+            for btn in (confirm_keep_both, confirm_proceed, confirm_cancel):
+                try:
+                    btn.configure(state=tk.NORMAL)
+                except tk.TclError:
+                    pass
         try:
             confirm_keep_both.focus_set()
         except tk.TclError:
@@ -189,6 +195,24 @@ def mount_sync_review(
     )
     state["save_busy"] = False
 
+    def _restore_review_action_button_states() -> None:
+        item = state.get("current_item")
+        is_day = isinstance(item, dict) and str(item.get("kind") or "") == "day_entry"
+        try:
+            btn_keep_both.configure(state=tk.NORMAL if is_day else tk.DISABLED)
+        except tk.TclError:
+            pass
+        for btn in (btn_keep_computer, btn_keep_phone, btn_edit, btn_later):
+            try:
+                btn.configure(state=tk.NORMAL)
+            except tk.TclError:
+                pass
+        for btn in (confirm_keep_both, confirm_proceed, confirm_cancel):
+            try:
+                btn.configure(state=tk.NORMAL)
+            except tk.TclError:
+                pass
+
     def _set_review_save_busy(active: bool) -> None:
         state["save_busy"] = active
         if active:
@@ -197,6 +221,8 @@ def mount_sync_review(
                     btn.configure(state=tk.DISABLED)
                 except tk.TclError:
                     pass
+            return
+        _restore_review_action_button_states()
 
     def _load_current_item() -> None:
         items = resolve.needs_review_items(getattr(tracker, "sync_conflicts", None))
@@ -235,9 +261,8 @@ def mount_sync_review(
         for child in rating_row.winfo_children():
             child.destroy()
         is_day = str(item.get("kind") or "") == "day_entry"
-        btn_keep_both.configure(state=tk.NORMAL if is_day else tk.DISABLED)
-        for btn in (btn_keep_computer, btn_keep_phone, btn_edit, btn_later):
-            btn.configure(state=tk.NORMAL)
+        if not state.get("save_busy"):
+            _restore_review_action_button_states()
         row_ui = resolve.rating_row_ui_for_item(item)
         if row_ui is None:
             rating_frame.pack_forget()
@@ -340,7 +365,7 @@ def mount_sync_review(
                     auto_hide_ms=0,
                 )
             finally:
-                state["save_busy"] = False
+                _set_review_save_busy(False)
                 _load_current_item()
 
         tracker.save_data(flush=True, on_complete=on_saved)
@@ -359,7 +384,7 @@ def mount_sync_review(
                 _after_journal_write()
                 on_queue_changed()
             finally:
-                state["save_busy"] = False
+                _set_review_save_busy(False)
                 _load_current_item()
 
         tracker.save_data(flush=True, on_complete=on_saved)
@@ -397,7 +422,7 @@ def mount_sync_review(
                     auto_hide_ms=0,
                 )
             finally:
-                state["save_busy"] = False
+                _set_review_save_busy(False)
                 _load_current_item()
 
         tracker.save_data(flush=True, on_complete=on_saved)

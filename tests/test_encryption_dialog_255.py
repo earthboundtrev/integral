@@ -86,6 +86,8 @@ def _load_tracker_encrypted(tk_root: tk.Tk, passphrase: str):
 def test_enable_failure_shows_error_and_rolls_back(tk_root, request):
     data_path = _seed_data_file(_minimal_v2_payload())
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    assert tracker.wait_for_save_idle(timeout_s=10.0), "load-time journal save did not finish"
+    tracker._drain_save_completion_queue()
     plain_before = open(data_path, encoding="utf-8").read()
 
     with patch(
@@ -108,6 +110,8 @@ def test_disable_final_replace_failure_restores_data_file(tk_root, request):
     passphrase = "keep-me"
     data_path = paths.data_file()
     tracker = _load_tracker_encrypted(tk_root, passphrase)
+    assert tracker.wait_for_save_idle(timeout_s=10.0), "load-time journal save did not finish"
+    tracker._drain_save_completion_queue()
     before_bytes = open(data_path, "rb").read()
     real_replace = os.replace
 
@@ -132,6 +136,8 @@ def test_disable_failure_shows_error_and_rolls_back(tk_root, request):
     passphrase = "keep-me"
     data_path = paths.data_file()
     tracker = _load_tracker_encrypted(tk_root, passphrase)
+    assert tracker.wait_for_save_idle(timeout_s=10.0), "load-time journal save did not finish"
+    tracker._drain_save_completion_queue()
     session_pass = tracker.vault_passphrase
     encrypted_before = open(data_path, encoding="utf-8").read()
 
