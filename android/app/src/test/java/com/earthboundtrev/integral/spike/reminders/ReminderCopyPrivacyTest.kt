@@ -1,11 +1,19 @@
 package com.earthboundtrev.integral.spike.reminders
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.earthboundtrev.integral.spike.R
 import org.junit.Assert.assertFalse
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * Notification copy must stay generic — no life-area names or logging fields.
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class ReminderCopyPrivacyTest {
     private val forbidden = listOf(
         "Money/Freedom",
@@ -28,17 +36,12 @@ class ReminderCopyPrivacyTest {
         "reps",
     )
 
-    private val bodies = listOf(
-        "Integral is here when you want it — one quick rating is enough.",
-        "No pressure to fill every domain. A single honest check-in counts.",
-        "Whenever you're ready: open Integral and capture whatever matters today.",
-        "Light days are valid. Log one thing — or skip — without guilt.",
-    )
-
     @Test
-    fun reminderBodies_contain_no_personal_data_tokens() {
-        val title = "Integral"
-        val all = bodies + title
+    fun reminderBodies_fromResources_contain_no_personal_data_tokens() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val bodies = context.resources.getStringArray(R.array.reminder_message_bodies)
+        val title = context.getString(R.string.reminder_notification_title)
+        val all = bodies.toList() + title
         for (text in all) {
             val lower = text.lowercase()
             for (token in forbidden) {

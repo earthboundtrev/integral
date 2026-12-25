@@ -9,13 +9,15 @@ import android.content.Intent
  * Strictly allowlists [ReminderConstants.SYSTEM_RESCHEDULE_ACTIONS].
  */
 class ReminderRescheduleReceiver : BroadcastReceiver() {
-  override fun onReceive(context: Context, intent: Intent?) {
-    val action = intent?.action ?: return
-    if (action !in ReminderConstants.SYSTEM_RESCHEDULE_ACTIONS) return
-    if (!ReminderPreferences.isRemindersEnabled(context)) {
-      ReminderScheduler.cancelReminders(context)
-      return
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action !in ReminderConstants.SYSTEM_RESCHEDULE_ACTIONS) return
+        val app = context.applicationContext
+        if (!ReminderPreferences.isRemindersEnabled(app)) {
+            ReminderScheduler.cancelReminders(app)
+            return
+        }
+        ReminderWakeUp.processDueReminderWakeUp(app)
+        ReminderScheduler.scheduleNextReminder(app)
     }
-    ReminderScheduler.scheduleNextReminder(context)
-  }
 }

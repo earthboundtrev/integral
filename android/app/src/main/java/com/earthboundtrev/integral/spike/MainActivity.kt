@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
             lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         }
         viewModel.recordColdStart(android.os.Process.getStartElapsedRealtime())
-        ReminderScheduler.scheduleNextReminder(applicationContext)
+        ReminderScheduler.ensureReminderScheduled(applicationContext)
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
