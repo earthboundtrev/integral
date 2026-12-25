@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import queue
 import threading
 import time
 import tkinter as tk
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -123,3 +125,30 @@ def test_chained_sync_flush_propagates_write_error(tk_root):
 
     assert ok is False
     assert err is not None
+
+
+def test_orphan_disk_save_result_clears_busy_without_flight_metadata():
+    """Worker completion must not leave ``_save_write_in_progress`` stuck (#97)."""
+    idle = threading.Event()
+    stub = SimpleNamespace(
+        _disk_save_result_queue=queue.Queue(),
+        _disk_save_flight_payload=None,
+        _disk_save_flight_callbacks=None,
+        _save_write_in_progress=True,
+        _save_idle_event=idle,
+        _pending_save_payload=None,
+        _finish_calls=[],
+    )
+
+    def finish(ok, err, callbacks, *, payload, sync):
+        stub._finish_calls.append((ok, err, payload, sync))
+        return None
+
+    stub._finish_in_flight_save_on_main = finish
+    stub._disk_save_result_queue.put((True, None))
+
+    personal_dev_tracker.PersonalDevelopmentTracker._drain_disk_save_results(stub)
+
+    assert stub._save_write_in_progress is False
+    assert idle.is_set()
+    assert stub._finish_calls == []

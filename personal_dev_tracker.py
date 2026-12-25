@@ -22,8 +22,32 @@ _PYTEST_TRACKERS: weakref.WeakSet[PersonalDevelopmentTracker] = weakref.WeakSet(
 
 
 def wait_for_background_saves_idle(*, timeout_s: float = 30.0) -> bool:
-    """Wait for in-flight daemon-thread journal saves from any tracker."""
-    return _BACKGROUND_SAVES_IDLE.wait(timeout=timeout_s)
+    """Wait for in-flight daemon-thread journal saves from any tracker.
+
+    Drains per-tracker save queues on the main thread while waiting so a
+  completed worker cannot leave ``_save_write_in_progress`` stuck (#97).
+    """
+    deadline = time.monotonic() + timeout_s
+    while not _BACKGROUND_SAVES_IDLE.is_set():
+        if time.monotonic() > deadline:
+            return False
+        for tracker in list(_PYTEST_TRACKERS):
+            try:
+                tracker._drain_disk_save_results()
+                tracker._drain_save_completion_queue()
+                root = tracker.root
+                root.update_idletasks()
+                root.update()
+            except (tk.TclError, AttributeError):
+                continue
+        time.sleep(0.01)
+    for tracker in list(_PYTEST_TRACKERS):
+        try:
+            tracker._drain_disk_save_results()
+            tracker._drain_save_completion_queue()
+        except (tk.TclError, AttributeError):
+            continue
+    return True
 
 
 def finalize_all_tracker_saves_for_pytest(*, timeout_s: float = 30.0) -> bool:
@@ -38,6 +62,11 @@ def finalize_all_tracker_saves_for_pytest(*, timeout_s: float = 30.0) -> bool:
                     pass
                 tracker._save_after_id = None
             tracker.wait_for_save_idle(timeout_s=timeout_s)
+            pending = getattr(tracker, "_pending_save_payload", None)
+            pending_callbacks = getattr(tracker, "_save_after_callbacks", None)
+            if pending is not None or pending_callbacks:
+                tracker._flush_save(sync=True)
+                tracker.wait_for_save_idle(timeout_s=timeout_s)
             tracker._drain_disk_save_results()
             tracker._drain_save_completion_queue()
         except (tk.TclError, AttributeError):
@@ -1276,6 +1305,18 @@ class PersonalDevelopmentTracker:
             flight_payload = self._disk_save_flight_payload
             callbacks = list(self._disk_save_flight_callbacks or [])
             if flight_payload is None:
+                if getattr(self, "_save_write_in_progress", False):
+                    self._save_write_in_progress = False
+                    self._disk_save_flight_callbacks = None
+                    idle = getattr(self, "_save_idle_event", None)
+                    if idle is not None:
+                        idle.set()
+                    logging.warning(
+                        "Orphan async journal save result with no in-flight metadata; "
+                        "cleared busy state (ok=%s, err=%s)",
+                        ok,
+                        err,
+                    )
                 continue
             self._finish_in_flight_save_on_main(
                 ok,
@@ -1352,6 +1393,7 @@ class PersonalDevelopmentTracker:
         import time
 
         deadline = time.monotonic() + timeout_s
+        root_gone = False
         while (
             getattr(self, "_save_write_in_progress", False)
             or not self._disk_save_result_queue.empty()
@@ -1361,16 +1403,31 @@ class PersonalDevelopmentTracker:
                 return False
             self._drain_disk_save_results()
             self._drain_save_completion_queue()
+            if (
+                not getattr(self, "_save_write_in_progress", False)
+                and self._pending_save_payload is not None
+            ):
+                self._flush_save(sync=False)
             idle = getattr(self, "_save_idle_event", None)
             if idle is not None:
                 idle.wait(timeout=0.05)
+            if root_gone:
+                time.sleep(0.01)
+                continue
             try:
                 self.root.update_idletasks()
                 self.root.update()
             except tk.TclError:
-                return True
+                root_gone = True
         self._drain_disk_save_results()
         self._drain_save_completion_queue()
+        if (
+            not getattr(self, "_save_write_in_progress", False)
+            and self._pending_save_payload is not None
+            and not root_gone
+        ):
+            self._flush_save(sync=False)
+            return self.wait_for_save_idle(timeout_s=max(0.0, deadline - time.monotonic()))
         return True
 
     def save_data_flush_and_wait(
