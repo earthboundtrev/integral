@@ -14,10 +14,36 @@ from fitness_ui import (
     open_new_session_dialog,
 )
 from progression.db import FitnessRepository
-from tests.conftest import create_tk_root, pump_tk
+from tests.conftest import create_tk_root, pump_tk, pump_tk_until
 from tests.test_repeat_session_259_regressions import _listbox_texts, _seed_push_vs_bridge
 
 DEFAULT_LOG_DIALOG_WIDTH = 560
+
+
+def _prepare_dialog(dialog: tk.Toplevel, root: tk.Misc | None = None) -> None:
+    """Map a modal child when the test root is withdrawn (Windows CI)."""
+    if root is not None:
+        try:
+            if str(root.state()) == "withdrawn":
+                dialog.transient("")
+        except tk.TclError:
+            pass
+    try:
+        dialog.deiconify()
+        dialog.lift()
+    except tk.TclError:
+        pass
+    dialog.update_idletasks()
+    try:
+        dialog.update()
+    except tk.TclError:
+        pass
+    if root is not None:
+        try:
+            root.update_idletasks()
+            root.update()
+        except tk.TclError:
+            pass
 
 
 def make_repo(tmp_path) -> FitnessRepository:
@@ -63,16 +89,9 @@ def _show_replace_bar(dialog, tk_root, first_session: str, second_session: str) 
     pump_tk(tk_root, 20)
 
 
-def _ensure_dialog_mapped_for_layout(dialog: tk.Toplevel, tk_root) -> None:
-    """Mapped geometry for winfo_width on withdrawn roots (Windows CI)."""
-    try:
-        dialog.transient("")
-        dialog.deiconify()
-        dialog.update_idletasks()
-        dialog.update()
-    except tk.TclError:
-        pass
-    pump_tk(tk_root, 15)
+def _apply_default_log_dialog_geometry(dialog: tk.Toplevel, tk_root) -> None:
+    dialog.geometry(f"{DEFAULT_LOG_DIALOG_WIDTH}x720")
+    _prepare_dialog(dialog, tk_root)
 
 
 @pytest.fixture
@@ -127,17 +146,21 @@ def test_replace_bar_buttons_fit_at_default_dialog_width(tmp_path, tk_root):
     )
     pump_tk(tk_root, 40)
     _show_replace_bar(dialog, tk_root, push_id, bridge_id)
-    _ensure_dialog_mapped_for_layout(dialog, tk_root)
+    _apply_default_log_dialog_geometry(dialog, tk_root)
 
+    def _dialog_layout_settled() -> bool:
+        _prepare_dialog(dialog, tk_root)
+        dialog.update_idletasks()
+        return dialog.winfo_width() >= DEFAULT_LOG_DIALOG_WIDTH - 40
+
+    assert pump_tk_until(tk_root, _dialog_layout_settled, timeout_s=8.0)
     assert dialog.winfo_width() >= DEFAULT_LOG_DIALOG_WIDTH - 40
 
     replace_row = _replace_row(dialog)
     replace_row.update_idletasks()
     row_width = replace_row.winfo_width()
     assert row_width > 10
-
-    row_left = replace_row.winfo_rootx()
-    row_right = row_left + row_width
+    row_right = replace_row.winfo_rootx() + row_width
 
     for label in ("Replace", "Keep current"):
         btn = _replace_bar_button(dialog, label)
