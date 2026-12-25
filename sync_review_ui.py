@@ -236,6 +236,8 @@ def mount_sync_review(
             child.destroy()
         is_day = str(item.get("kind") or "") == "day_entry"
         btn_keep_both.configure(state=tk.NORMAL if is_day else tk.DISABLED)
+        for btn in (btn_keep_computer, btn_keep_phone, btn_edit, btn_later):
+            btn.configure(state=tk.NORMAL)
         row_ui = resolve.rating_row_ui_for_item(item)
         if row_ui is None:
             rating_frame.pack_forget()
@@ -337,9 +339,9 @@ def mount_sync_review(
                     closable=True,
                     auto_hide_ms=0,
                 )
-                _load_current_item()
             finally:
                 state["save_busy"] = False
+                _load_current_item()
 
         tracker.save_data(flush=True, on_complete=on_saved)
 
@@ -356,9 +358,9 @@ def mount_sync_review(
                     return
                 _after_journal_write()
                 on_queue_changed()
-                _load_current_item()
             finally:
                 state["save_busy"] = False
+                _load_current_item()
 
         tracker.save_data(flush=True, on_complete=on_saved)
 
@@ -394,9 +396,9 @@ def mount_sync_review(
                     closable=True,
                     auto_hide_ms=0,
                 )
-                _load_current_item()
             finally:
                 state["save_busy"] = False
+                _load_current_item()
 
         tracker.save_data(flush=True, on_complete=on_saved)
 
