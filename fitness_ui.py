@@ -1321,8 +1321,18 @@ def open_new_session_dialog(
     draft_btns = ttk.Frame(form)
     draft_btns.pack(fill=tk.X, pady=(0, 4))
 
+    from ui_wrapped_checkbutton import bind_label_wraplength
+
     replace_row = ttk.Frame(form)
-    ttk.Label(replace_row, text=REPLACE_QUEUED_SETS_QUESTION).pack(side=tk.LEFT, padx=(0, 8))
+    replace_question_label = ttk.Label(
+        replace_row,
+        text=REPLACE_QUEUED_SETS_QUESTION,
+        justify=tk.LEFT,
+    )
+    replace_question_label.pack(anchor="w", fill=tk.X)
+    bind_label_wraplength(replace_question_label)
+    replace_btn_row = ttk.Frame(replace_row)
+    replace_btn_row.pack(anchor="w", fill=tk.X, pady=(4, 0))
 
     def rebuild_preview() -> None:
         refresh_pending_set_lock_metadata(
@@ -1519,8 +1529,8 @@ def open_new_session_dialog(
 
     dialog.bind("<Escape>", _on_escape_replace_bar, add="+")
     dialog.bind("<Return>", _on_return_replace_bar, add="+")
-    ttk.Button(replace_row, text="Replace", command=confirm_replace).pack(side=tk.LEFT, padx=(0, 6))
-    ttk.Button(replace_row, text="Keep current", command=dismiss_replace).pack(side=tk.LEFT)
+    ttk.Button(replace_btn_row, text="Replace", command=confirm_replace).pack(side=tk.LEFT, padx=(0, 6))
+    ttk.Button(replace_btn_row, text="Keep current", command=dismiss_replace).pack(side=tk.LEFT)
 
     def remove_selected_set() -> None:
         selection = preview.curselection()
