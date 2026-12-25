@@ -151,14 +151,10 @@ def review_confirm_env():
 
     def save_data(*, flush=False, on_complete=None, **kwargs) -> None:
         ok, err = save_outcomes.pop(0) if save_outcomes else (True, None)
-
-        def finish() -> None:
-            if on_complete is not None:
-                on_complete(ok, err)
-            root.update_idletasks()
-            root.update()
-
-        root.after(1, finish)
+        if on_complete is not None:
+            on_complete(ok, err)
+        root.update_idletasks()
+        root.update()
 
     tracker.save_data = save_data  # type: ignore[method-assign]
 
@@ -186,12 +182,7 @@ def _resolve_first_item_keep_computer(root, state) -> tk.Misc:
     _click_button_text(root, review_copy.KEEP_COMPUTER_LABEL)
     _assert_confirm_buttons_normal(review_root)
     _click_button_text(root, "Continue")
-    for _ in range(40):
-        root.update_idletasks()
-        root.update()
-        if not state.get("save_busy"):
-            break
-    assert not state.get("save_busy")
+    assert not state.get("save_busy"), "review save did not finish"
     return review_root
 
 
@@ -217,11 +208,7 @@ def test_confirm_buttons_enabled_after_second_item_save_fails(review_confirm_env
     _click_button_text(root, review_copy.KEEP_COMPUTER_LABEL)
     _assert_confirm_buttons_normal(review_root)
     _click_button_text(root, "Continue")
-    for _ in range(40):
-        root.update_idletasks()
-        root.update()
-        if not state.get("save_busy"):
-            break
+    assert not state.get("save_busy"), "review save did not finish"
 
     _click_button_text(root, review_copy.KEEP_COMPUTER_LABEL)
     _assert_confirm_buttons_normal(review_root)
