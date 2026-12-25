@@ -166,6 +166,7 @@ class GraphWindow:
         self.theme = theme
         self.journal_data = journal_data
         self.fitness_settings = fitness_settings
+        self._app_settings = app_settings
         self._graph_settings = normalize_graph_settings(app_settings)
         self._on_graph_settings_changed = on_graph_settings_changed
         self._ratings_category_var: tk.StringVar | None = None
@@ -853,6 +854,15 @@ class GraphWindow:
         tab = ttk.Frame(notebook)
         notebook.add(tab, text="AI Insight")
         self._register_tab(notebook, tab, "ai_insight")
+        def _persist_assistant(payload: dict) -> None:
+            if self._tracker is not None and hasattr(self._tracker, "_save_assistant_settings"):
+                self._tracker._save_assistant_settings(payload)
+            elif self._app_settings is not None and self._on_graph_settings_changed is not None:
+                merged = dict(self._app_settings)
+                merged["assistant"] = payload.get("assistant", {})
+                self._app_settings = merged
+                self._on_graph_settings_changed({"assistant": merged["assistant"]})
+
         ai_insights.mount_insight_panel(
             tab,
             self.theme,
@@ -861,6 +871,8 @@ class GraphWindow:
             journal_data=self.journal_data,
             fitness_settings=self.fitness_settings,
             default_days=7,
+            app_settings=getattr(self._tracker, "settings", None) if self._tracker is not None else self._app_settings,
+            on_assistant_settings_changed=_persist_assistant,
         )
 
 

@@ -7,9 +7,21 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
 import journal
+from ollama_client import (
+    DEFAULT_KEEP_ALIVE,
+    DEFAULT_MODEL,
+    DEFAULT_OLLAMA_HOST,
+    apply_assistant_settings,
+    ensure_remote_host_confirmed,
+    get_ollama_client,
+    insight_header_lines,
+    list_installed_models,
+    normalize_assistant_settings,
+    ollama_chat,
+    remote_confirmation_message,
+    remote_host_requires_confirmation,
+)
 from theme import style_text_widget
-
-DEFAULT_MODEL = "llama3.2:3b"
 MAX_NOTE_CHARS = 140
 MAX_JOURNAL_EXCERPTS = 4
 MAX_JOURNAL_CHARS = 200
@@ -425,6 +437,9 @@ def fetch_insight(
     kind: str = "weekly_review",
     days: int = 7,
     model: str = DEFAULT_MODEL,
+    host: str = DEFAULT_OLLAMA_HOST,
+    keep_alive: str = DEFAULT_KEEP_ALIVE,
+    confirmed_remote_hosts: list[str] | None = None,
 ) -> str:
     """Blocking Ollama call. Run off the UI thread."""
     if not ollama_installed():
@@ -435,12 +450,21 @@ def fetch_insight(
             f"  ollama pull {model}"
         )
 
-    from ollama import chat
+    ensure_remote_host_confirmed(host, confirmed_remote_hosts)
+    resolved_model = (model or "").strip() or DEFAULT_MODEL
 
     try:
-        response = chat(model=model, messages=build_chat_messages(context, kind=kind, days=days))
+        client = get_ollama_client(host)
+        response = ollama_chat(
+            client,
+            model=resolved_model,
+            messages=build_chat_messages(context, kind=kind, days=days),
+            keep_alive=keep_alive,
+        )
+    except ImportError:
+        raise
     except Exception as exc:  # noqa: BLE001
-        raise _friendly_ollama_error(exc, model) from exc
+        raise _friendly_ollama_error(exc, resolved_model, host=host) from exc
 
     message = response.get("message") or {}
     content = (message.get("content") or "").strip()
@@ -449,11 +473,11 @@ def fetch_insight(
     return content
 
 
-def _friendly_ollama_error(exc: Exception, model: str) -> RuntimeError:
+def _friendly_ollama_error(exc: Exception, model: str, *, host: str = DEFAULT_OLLAMA_HOST) -> RuntimeError:
     text = str(exc).lower()
     if "connection" in text or "refused" in text or "connect" in text:
         return RuntimeError(
-            "Cannot reach Ollama on localhost.\n\n"
+            f"Cannot reach Ollama at {host}.\n\n"
             "1. Start the Ollama app (or run `ollama serve`)\n"
             f"2. Pull a small model: ollama pull {model}\n"
             "3. Try again"
@@ -477,6 +501,9 @@ def run_insight_async(
     days: int,
     kind: str,
     model: str,
+    host: str = DEFAULT_OLLAMA_HOST,
+    keep_alive: str = DEFAULT_KEEP_ALIVE,
+    confirmed_remote_hosts: list[str] | None = None,
     on_start: Callable[[], None] | None = None,
     on_success: Callable[[str], None],
     on_error: Callable[[str], None],
@@ -494,7 +521,15 @@ def run_insight_async(
             )
             if not context.strip():
                 raise RuntimeError("No recent data to analyze. Log a few days first.")
-            result = fetch_insight(context, kind=kind, days=days, model=model)
+            result = fetch_insight(
+                context,
+                kind=kind,
+                days=days,
+                model=model,
+                host=host,
+                keep_alive=keep_alive,
+                confirmed_remote_hosts=confirmed_remote_hosts,
+            )
             root.after(0, lambda: on_success(result))
         except Exception as exc:  # noqa: BLE001
             root.after(0, lambda: on_error(str(exc)))
@@ -513,28 +548,53 @@ def mount_insight_panel(
     journal_data: dict | None = None,
     fitness_settings: dict | None = None,
     default_days: int = 7,
+    app_settings: dict | None = None,
+    on_assistant_settings_changed: Callable[[dict], None] | None = None,
 ):
     """Classic Tkinter panel: options, status, scrollable result. Returns primary action button."""
     import tkinter as tk
     from tkinter import scrolledtext, ttk
 
+    assistant_state = {"settings": normalize_assistant_settings(app_settings)}
+
+    host = assistant_state["settings"]["host"]
+    subtitle, remote_warning = insight_header_lines(
+        host,
+        saved_model=assistant_state["settings"]["model"],
+    )
+
     header = ttk.Frame(parent, padding=(12, 10, 12, 6))
     header.pack(fill=tk.X)
     ttk.Label(header, text="Local AI Insight", font=("Helvetica", 13, "bold")).pack(anchor="w")
-    ttk.Label(
+    ttk.Label(header, text=subtitle, style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(4, 0))
+    remote_warn_lbl = ttk.Label(
         header,
-        text="Private coaching-style review via Ollama on this machine. No cloud, no embeddings.",
-        style="Muted.TLabel",
+        text=remote_warning or "",
+        foreground=theme.get("streak", "#D97706"),
         wraplength=900,
-    ).pack(anchor="w", pady=(4, 0))
+    )
+    if remote_warning:
+        remote_warn_lbl.pack(anchor="w", pady=(4, 0))
 
     controls = ttk.Frame(parent, padding=(12, 0, 12, 8))
     controls.pack(fill=tk.X)
 
+    confirm_holder = ttk.Frame(parent, padding=(12, 0, 12, 6))
+    confirm_bar: tk.Frame | None = None
+
+    def persist_assistant(patch: dict) -> None:
+        base_settings = dict(app_settings or {})
+        base_settings["assistant"] = assistant_state["settings"]
+        merged = apply_assistant_settings(base_settings, patch)
+        assistant_state["settings"] = merged["assistant"]
+        if on_assistant_settings_changed is not None:
+            on_assistant_settings_changed({"assistant": assistant_state["settings"]})
+
     days_var = tk.StringVar(value=str(default_days))
     default_kind = "day_scanner" if default_days == 1 else "weekly_review"
     kind_var = tk.StringVar(value=str(INSIGHT_KINDS[default_kind]["label"]))
-    model_var = tk.StringVar(value=DEFAULT_MODEL)
+    saved_model = assistant_state["settings"]["model"]
+    model_var = tk.StringVar(value=saved_model)
 
     ttk.Label(controls, text="Period").pack(side=tk.LEFT)
     days_combo = ttk.Combobox(
@@ -572,7 +632,8 @@ def mount_insight_panel(
     kind_var.trace_add("write", _apply_kind_defaults)
 
     ttk.Label(controls, text="Model").pack(side=tk.LEFT)
-    ttk.Entry(controls, textvariable=model_var, width=16).pack(side=tk.LEFT, padx=(6, 14))
+    model_combo = ttk.Combobox(controls, textvariable=model_var, width=16, values=[])
+    model_combo.pack(side=tk.LEFT, padx=(6, 14))
 
     status_var = tk.StringVar(
         value="Ready."
@@ -593,14 +654,89 @@ def mount_insight_panel(
         "Setup (one time):\n"
         "  1. Install Ollama from https://ollama.com\n"
         "  2. pip install ollama\n"
-        f"  3. ollama pull {DEFAULT_MODEL}\n",
+        f"  3. ollama pull {saved_model}\n",
     )
     result.config(state=tk.DISABLED)
 
     run_btn = ttk.Button(controls, text="Get AI Insight", style="Accent.TButton")
+    remote_block = {"active": False}
+
+    def _remote_pending() -> bool:
+        settings = assistant_state["settings"]
+        return remote_host_requires_confirmation(
+            settings["host"],
+            settings.get("confirmed_remote_hosts"),
+        )
 
     def set_busy(busy: bool) -> None:
-        run_btn.config(state=tk.DISABLED if busy else tk.NORMAL)
+        if busy:
+            run_btn.config(state=tk.DISABLED)
+            return
+        if _remote_pending() or remote_block["active"]:
+            run_btn.config(state=tk.DISABLED)
+        else:
+            run_btn.config(state=tk.NORMAL)
+
+    def _destroy_confirm_bar() -> None:
+        nonlocal confirm_bar
+        remote_block["active"] = False
+        if confirm_bar is not None:
+            confirm_bar.destroy()
+            confirm_bar = None
+        set_busy(False)
+
+    def _show_confirm_bar() -> None:
+        nonlocal confirm_bar
+        if confirm_bar is not None:
+            return
+        settings = assistant_state["settings"]
+        if not remote_host_requires_confirmation(settings["host"], settings.get("confirmed_remote_hosts")):
+            return
+        remote_block["active"] = True
+        set_busy(True)
+        confirm_bar = tk.Frame(confirm_holder, bg=theme.get("warning_bg", "#FEF3C7"))
+        confirm_bar.pack(fill=tk.X)
+        msg = tk.Label(
+            confirm_bar,
+            text=remote_confirmation_message(settings["host"]),
+            bg=theme.get("warning_bg", "#FEF3C7"),
+            fg=theme.get("fg", "#1A1D21"),
+            wraplength=880,
+            justify=tk.LEFT,
+            padx=10,
+            pady=8,
+        )
+        msg.pack(anchor="w", fill=tk.X)
+        btn_row = tk.Frame(confirm_bar, bg=theme.get("warning_bg", "#FEF3C7"))
+        btn_row.pack(anchor="e", padx=10, pady=(0, 8))
+
+        def on_cancel(_event=None) -> None:
+            status_var.set("Remote Ollama host not confirmed.")
+            remote_block["active"] = True
+            set_busy(True)
+
+        def on_use() -> None:
+            host_value = assistant_state["settings"]["host"]
+            confirmed = list(assistant_state["settings"].get("confirmed_remote_hosts") or [])
+            if host_value not in confirmed:
+                confirmed.append(host_value)
+            persist_assistant({"confirmed_remote_hosts": confirmed})
+            _destroy_confirm_bar()
+            status_var.set("Ready.")
+
+        cancel_btn = ttk.Button(btn_row, text="Cancel", command=on_cancel)
+        cancel_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        ttk.Button(btn_row, text="Use this host", command=on_use).pack(side=tk.RIGHT)
+        confirm_holder.pack(fill=tk.X, before=status)
+        cancel_btn.focus_set()
+        top = parent.winfo_toplevel()
+        top.bind("<Return>", lambda _e: on_cancel(), add="+")
+        top.bind("<Escape>", lambda _e: on_cancel(), add="+")
+
+    if _remote_pending():
+        _show_confirm_bar()
+    else:
+        set_busy(False)
 
     def show_result(text: str) -> None:
         result.config(state=tk.NORMAL)
@@ -608,16 +744,50 @@ def mount_insight_panel(
         result.insert(tk.END, text)
         result.config(state=tk.DISABLED)
 
+    def _refresh_model_list() -> None:
+        if not ollama_installed():
+            return
+        settings = assistant_state["settings"]
+
+        def worker() -> None:
+            try:
+                client = get_ollama_client(settings["host"])
+                names = list_installed_models(client)
+            except Exception:
+                names = []
+
+            def apply() -> None:
+                try:
+                    if names and model_combo.winfo_exists():
+                        model_combo.configure(values=names)
+                except tk.TclError:
+                    return
+
+            try:
+                parent.winfo_toplevel().after(0, apply)
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    _refresh_model_list()
+
     def on_click() -> None:
+        if _remote_pending():
+            _show_confirm_bar()
+            return
         try:
             days = int(str(days_var.get()).strip())
         except (TypeError, ValueError, tk.TclError):
             days = default_days
         kind = _resolve_kind()
         model = model_var.get().strip() or DEFAULT_MODEL
+        settings = assistant_state["settings"]
+        persist_assistant({"model": model})
 
         def on_start() -> None:
-            status_var.set("Analyzing… (Ollama is thinking on your machine)")
+            machine = "your machine" if not remote_warning else "the configured host"
+            status_var.set(f"Analyzing… (Ollama is thinking on {machine})")
             set_busy(True)
             show_result("")
 
@@ -640,6 +810,9 @@ def mount_insight_panel(
             days=days,
             kind=kind,
             model=model,
+            host=settings["host"],
+            keep_alive=settings["keep_alive"],
+            confirmed_remote_hosts=settings.get("confirmed_remote_hosts"),
             on_start=on_start,
             on_success=on_success,
             on_error=on_error,
@@ -659,6 +832,8 @@ def show_insight_dialog(
     journal_data: dict | None = None,
     fitness_settings: dict | None = None,
     default_days: int = 7,
+    app_settings: dict | None = None,
+    on_assistant_settings_changed: Callable[[dict], None] | None = None,
 ) -> None:
     import tkinter as tk
     from tkinter import ttk
@@ -685,6 +860,8 @@ def show_insight_dialog(
         journal_data=journal_data,
         fitness_settings=fitness_settings,
         default_days=default_days,
+        app_settings=app_settings,
+        on_assistant_settings_changed=on_assistant_settings_changed,
     )
     from ui_accent import wire_dialog_accent_keys
 

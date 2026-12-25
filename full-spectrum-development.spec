@@ -158,6 +158,7 @@ a = Analysis(
         "day_plans",
         "day_plans_ui",
         "ai_insights",
+        "ollama_client",
     ],
     hookspath=[],
     hooksconfig={
