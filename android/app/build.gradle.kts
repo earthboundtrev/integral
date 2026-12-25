@@ -4,6 +4,26 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val robolectricSdk by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+// Second configuration: Gradle collapses two versions on one module into the newest jar only.
+val robolectricSdkCompileSdk by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+
+val robolectricDepsDir = layout.buildDirectory.dir("robolectric-deps")
+
+val copyRobolectricSdk = tasks.register<Copy>("copyRobolectricSdk") {
+    from(robolectricSdk)
+    from(robolectricSdkCompileSdk)
+    into(robolectricDepsDir)
+}
+
 android {
     namespace = "com.earthboundtrev.integral.spike"
     compileSdk = 35
@@ -50,11 +70,12 @@ android {
         unitTests {
             isIncludeAndroidResources = true
             all {
+                it.dependsOn(copyRobolectricSdk)
+                it.systemProperty("robolectric.offline", "true")
                 it.systemProperty(
-                    "robolectric.dependency.repo.url",
-                    "https://repo1.maven.org/maven2",
+                    "robolectric.dependency.dir",
+                    robolectricDepsDir.get().asFile.absolutePath,
                 )
-                it.systemProperty("robolectric.dependency.repo.id", "mavenCentral")
             }
         }
     }
@@ -83,7 +104,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.14.1")
-    // API 33 (sdk=33 in tests) — pre-resolved so CI does not fetch at runtime
-    testImplementation("org.robolectric:android-all-instrumented:13-robolectric-9030017-i7")
     testImplementation("androidx.test:core:1.6.1")
+
+    robolectricSdk("org.robolectric:android-all-instrumented:13-robolectric-9030017-i7")
+    robolectricSdkCompileSdk("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
 }
