@@ -7,13 +7,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
 /**
  * Notification copy must stay generic — no life-area names or logging fields.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
 class ReminderCopyPrivacyTest {
     private val forbidden = listOf(
         "Money/Freedom",

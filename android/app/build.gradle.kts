@@ -49,6 +49,13 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                it.systemProperty(
+                    "robolectric.dependency.repo.url",
+                    "https://repo1.maven.org/maven2",
+                )
+                it.systemProperty("robolectric.dependency.repo.id", "mavenCentral")
+            }
         }
     }
 }
@@ -76,5 +83,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    // API 33 (sdk=33 in tests) — pre-resolved so CI does not fetch at runtime
+    testImplementation("org.robolectric:android-all-instrumented:13-robolectric-9030017-i7")
     testImplementation("androidx.test:core:1.6.1")
 }

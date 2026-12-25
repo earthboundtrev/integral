@@ -13,8 +13,8 @@ object ReminderScheduler {
     const val ALARM_REQUEST_CODE = 47800
 
     /**
-     * First launch / no alarm yet: run due-slot wake-up, then schedule if none pending.
-     * Does not overwrite an existing pending alarm (e.g. activity recreation).
+     * First launch when no alarm is pending: schedule only (no wake-up notification while
+     * the user is opening the app). Does not overwrite an existing pending alarm.
      */
     fun ensureReminderScheduled(context: Context) {
         val app = context.applicationContext
@@ -25,7 +25,6 @@ object ReminderScheduler {
         if (hasPendingReminderAlarm(app)) {
             return
         }
-        ReminderWakeUp.processDueReminderWakeUp(app)
         scheduleNextReminder(app)
     }
 

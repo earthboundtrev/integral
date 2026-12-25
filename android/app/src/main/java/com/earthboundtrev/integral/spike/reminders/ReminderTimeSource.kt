@@ -4,15 +4,21 @@ import java.time.Clock
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
-/** Wall-clock access for scheduling (overridable in unit tests). */
+/**
+ * Wall-clock access for scheduling. Production uses [Clock.systemDefaultZone] on each call so
+ * live time-zone changes apply without process restart. Tests may set [testClockOverride].
+ */
 internal object ReminderTimeSource {
-    var zoneId: ZoneId = ZoneId.systemDefault()
-    var clock: Clock = Clock.system(zoneId)
+    @Volatile
+    var testClockOverride: Clock? = null
 
-    fun now(): ZonedDateTime = ZonedDateTime.now(clock)
+    fun clock(): Clock = testClockOverride ?: Clock.systemDefaultZone()
+
+    fun zoneId(): ZoneId = clock().zone
+
+    fun now(): ZonedDateTime = ZonedDateTime.now(clock())
 
     fun resetForTests() {
-        zoneId = ZoneId.systemDefault()
-        clock = Clock.system(zoneId)
+        testClockOverride = null
     }
 }

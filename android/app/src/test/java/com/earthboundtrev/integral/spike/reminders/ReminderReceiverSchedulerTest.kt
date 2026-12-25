@@ -12,12 +12,10 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 import java.time.LocalDate
 import java.time.LocalTime
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33])
 class ReminderReceiverSchedulerTest {
     private lateinit var context: Context
     private val date = LocalDate.of(2026, 6, 1)
@@ -68,6 +66,16 @@ class ReminderReceiverSchedulerTest {
         assertNotNull(next)
         assertEquals(LocalTime.of(9, 0), next!!.toLocalTime())
         assertEquals(date.plusDays(1), next.toLocalDate())
+    }
+
+    @Test
+    fun ensureReminderScheduled_firstLaunch_doesNotPostWakeUp_atMissedSlot() {
+        ReminderTestSupport.setFixedNow(date, LocalTime.of(12, 10))
+        ReminderScheduler.ensureReminderScheduled(context)
+        assertEquals(0, ReminderTestSupport.notificationCount(context))
+        val next = ReminderTestSupport.scheduledInstant(context)
+        assertNotNull(next)
+        assertEquals(LocalTime.of(15, 0), next!!.toLocalTime())
     }
 
     @Test

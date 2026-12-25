@@ -26,11 +26,12 @@ object ReminderConstants {
 
     val SLOT_KEYS: List<String> = listOf("09:00", "12:00", "15:00", "18:00")
 
+    /** Mirrors manifest intent-filter actions (string literals avoid JVM unit-test NPE on Intent stubs). */
     val SYSTEM_RESCHEDULE_ACTIONS: Set<String> = setOf(
-        android.content.Intent.ACTION_BOOT_COMPLETED,
-        android.content.Intent.ACTION_LOCKED_BOOT_COMPLETED,
-        android.content.Intent.ACTION_MY_PACKAGE_REPLACED,
-        android.content.Intent.ACTION_TIME_CHANGED,
-        android.content.Intent.ACTION_TIMEZONE_CHANGED,
+        "android.intent.action.BOOT_COMPLETED",
+        "android.intent.action.LOCKED_BOOT_COMPLETED",
+        "android.intent.action.MY_PACKAGE_REPLACED",
+        "android.intent.action.TIME_SET",
+        "android.intent.action.TIMEZONE_CHANGED",
     )
 }

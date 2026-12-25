@@ -25,9 +25,8 @@ internal object ReminderTestSupport {
     }
 
     fun setFixedNow(date: LocalDate, time: LocalTime) {
-        ReminderTimeSource.zoneId = zoneId
         val zdt = ZonedDateTime.of(date, time, zoneId)
-        ReminderTimeSource.clock = Clock.fixed(zdt.toInstant(), zoneId)
+        ReminderTimeSource.testClockOverride = Clock.fixed(zdt.toInstant(), zoneId)
     }
 
     fun enableNotifications(context: Context = appContext()) {
