@@ -54,17 +54,12 @@ def _skip_dashboard_rebuild(monkeypatch):
     )
 
 
+from tests.immediate_thread import ImmediateThread
+
+
 @pytest.fixture
 def immediate_threads(monkeypatch):
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, args=(), kwargs=None):
-            self._target = target
-
-        def start(self) -> None:
-            if self._target:
-                self._target()
-
-    monkeypatch.setattr(backup_dialog_ui.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(backup_dialog_ui.threading, "Thread", ImmediateThread)
 
 
 @pytest.fixture

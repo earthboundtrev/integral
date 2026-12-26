@@ -358,6 +358,8 @@ def _banner_tracker(root: tk.Tk):
     tracker.data_path = "/tmp/mock-data.json"
     tracker.vault_passphrase = None
     tracker.save_data = MagicMock()
+    tracker.save_data_flush_and_wait = MagicMock(return_value=(True, None))
+    tracker.wait_for_save_idle = MagicMock(return_value=True)
     tracker.entries = {}
     tracker.categories = {}
     tracker.sessions = []

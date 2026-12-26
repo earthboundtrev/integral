@@ -495,13 +495,14 @@ def mount_sync_pane(parent: tk.Misc, tracker: PersonalDevelopmentTracker) -> dic
         if not prepare_restore_apply(tracker):
             _set_result(copy.SYNC_STOPPED_NOTHING_CHANGED)
             return
-        try:
-            tracker.save_data(flush=True)
-        except OSError:
-            _set_result(copy.SYNC_STOPPED_NOTHING_CHANGED)
-            return
         state["export_busy"]["active"] = True
         set_actions_enabled(False)
+        ok, _err = tracker.save_data_flush_and_wait()
+        if not ok:
+            state["export_busy"]["active"] = False
+            set_actions_enabled(True)
+            _set_result(copy.SYNC_STOPPED_NOTHING_CHANGED)
+            return
         _show_sync_busy(copy.SYNCING_LABEL)
         sync_status_var.set(copy.SYNCING_LABEL)
 

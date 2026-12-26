@@ -51,7 +51,8 @@ def _drift_stored_categories() -> dict:
 
 def _wait_for_deferred_save(tk_root, tracker) -> None:
     pump_tk(tk_root, steps=40)
-    assert tracker._save_idle_event.wait(timeout=5.0), "deferred save did not finish"
+    tracker._drain_save_completion_queue()
+    assert tracker.wait_for_save_idle(timeout_s=5.0), "deferred save did not finish"
     pump_tk(tk_root, steps=10)
 
 

@@ -32,23 +32,13 @@ from tests.test_backup_dialog_layout_275 import (
 from tests.test_backup_dialog_pr275_ui import _find_button, _label_texts, _walk
 from tests.test_data_payload_registry_177 import _minimal_v2_payload, _seed_data_file
 from vault import is_encrypted_file, load_data_file
+from tests.immediate_thread import ImmediateThread
 
 _DIALOG_GEOMETRIES = ("580x520", "560x420")
 _DIALOG_SCALINGS = (1.0, 1.5)
 
 MARKER_CURRENT = "current-live-marker"
 MARKER_BACKUP = "backup-marker-271"
-
-
-class _ImmediateThread:
-    def __init__(self, target=None, daemon=None, args=(), kwargs=None):
-        self._target = target
-
-    def start(self) -> None:
-        if self._target:
-            self._target()
-
-
 
 
 @pytest.fixture(autouse=True)
@@ -72,15 +62,7 @@ def _skip_dashboard_rebuild(monkeypatch):
 
 @pytest.fixture
 def immediate_threads(monkeypatch):
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, args=(), kwargs=None):
-            self._target = target
-
-        def start(self) -> None:
-            if self._target:
-                self._target()
-
-    monkeypatch.setattr(backup_dialog_ui.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(backup_dialog_ui.threading, "Thread", ImmediateThread)
 
 
 @pytest.fixture
@@ -172,11 +154,6 @@ def _confirm_restore(dialog: tk.Toplevel, tk_root) -> None:
     pump_tk(tk_root, 20)
 
 
-@pytest.fixture
-def immediate_threads(monkeypatch):
-    monkeypatch.setattr(backup_dialog_ui.threading, "Thread", _ImmediateThread)
-
-
 def test_vault_locked_blocks_before_passphrase(tk_root, temp_app, tmp_path, immediate_threads):
     tracker = _tracker_vault_on_locked(tk_root)
     zip_path = _make_backup_zip(tmp_path)
@@ -223,7 +200,7 @@ def test_undo_from_safety_backup(tk_root, temp_app, tmp_path, monkeypatch):
     monkeypatch.setattr(pjs, "sync_active_profile_journal_to_tracker", lambda *_a: None)
     monkeypatch.setattr(backup_dialog_ui, "reencrypt_restored_journal_from_disk", lambda _t: (True, None))
     banner = tracker.ensure_status_banner()
-    with patch("backup_dialog_ui.threading.Thread", _ImmediateThread):
+    with patch("backup_dialog_ui.threading.Thread", ImmediateThread):
         apply_undo_from_safety_backup(tracker, safety_path)
     pump_tk(tk_root, 25)
     assert _day_notes(tracker) == MARKER_CURRENT

@@ -54,19 +54,7 @@ def _security_passphrase_change_order_probe(step: str) -> None:
 
 def wait_for_tracker_save_idle(tracker: PersonalDevelopmentTracker, *, timeout_s: float = 8.0) -> bool:
     """Wait until async journal writes finish without busy-spinning the UI thread."""
-    import time
-
-    deadline = time.monotonic() + timeout_s
-    while getattr(tracker, "_save_write_in_progress", False):
-        if time.monotonic() > deadline:
-            return False
-        try:
-            tracker.root.update_idletasks()
-            tracker.root.update()
-        except tk.TclError:
-            return True
-        time.sleep(0.02)
-    return True
+    return tracker.wait_for_save_idle(timeout_s=timeout_s)
 
 
 def _active_fitness_db_path(
@@ -314,23 +302,14 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
     def _save_security_settings(*, allow_plaintext_downgrade: bool = False) -> BaseException | None:
         """Flush settings to disk; return an error when the write fails."""
-        err_holder: list[BaseException | None] = [None]
-        ok_holder: list[bool] = [False]
-
-        def on_complete(ok: bool, err: BaseException | None) -> None:
-            ok_holder[0] = ok
-            err_holder[0] = err
-
         if not wait_for_tracker_save_idle(tracker):
             return OSError("Another save is still in progress. Try again in a moment.")
-        tracker.save_data(
-            flush=True,
-            on_complete=on_complete,
+        ok, err = tracker.save_data_flush_and_wait(
             allow_plaintext_downgrade=allow_plaintext_downgrade,
         )
-        if ok_holder[0]:
+        if ok:
             return None
-        return err_holder[0] or OSError("Could not save data.")
+        return err or OSError("Could not save data.")
 
     enc_busy = {"active": False}
     enc_action_buttons: list[ttk.Button] = []
@@ -366,6 +345,12 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             return
         if passphrase != confirm:
             messagebox.showerror("Mismatch", "Passphrases do not match.")
+            return
+        if not wait_for_tracker_save_idle(tracker):
+            messagebox.showerror(
+                "Save in progress",
+                "Another save is still in progress. Try again in a moment.",
+            )
             return
         prev_enabled = bool(tracker.settings.get("encryption_enabled"))
         prev_passphrase = tracker.vault_passphrase
@@ -410,7 +395,19 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             passphrase = simpledialog.askstring("Unlock", "Enter current passphrase:", show="*", parent=window)
             if not passphrase:
                 return
+            if not wait_for_tracker_save_idle(tracker):
+                messagebox.showerror(
+                    "Save in progress",
+                    "Another save is still in progress. Try again in a moment.",
+                )
+                return
             tracker.vault_passphrase = passphrase
+        elif not wait_for_tracker_save_idle(tracker):
+            messagebox.showerror(
+                "Save in progress",
+                "Another save is still in progress. Try again in a moment.",
+            )
+            return
         import profiles as profiles_module
 
         try:
@@ -476,6 +473,12 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             return
         if new != confirm:
             messagebox.showerror("Mismatch", "Passphrases do not match.")
+            return
+        if not wait_for_tracker_save_idle(tracker):
+            messagebox.showerror(
+                "Save in progress",
+                "Another save is still in progress. Try again in a moment.",
+            )
             return
         prev_passphrase = tracker.vault_passphrase
         unlock: str | None = None

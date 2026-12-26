@@ -53,6 +53,23 @@ def pump_tk(root: tk.Misc, steps: int = 25) -> None:
             break
 
 
+def await_flush_save(
+    tracker,
+    root: tk.Misc,
+    *,
+    timeout_s: float = 10.0,
+    **save_kwargs,
+) -> None:
+    """Run ``save_data(flush=True)`` and wait for the background journal write (#97)."""
+    import personal_dev_tracker as pdt_mod
+
+    tracker.save_data(flush=True, **save_kwargs)
+    assert tracker.wait_for_save_idle(timeout_s=timeout_s), "journal save did not finish"
+    tracker._drain_save_completion_queue()
+    assert pdt_mod.wait_for_background_saves_idle(timeout_s=timeout_s)
+    pump_tk(root, steps=15)
+
+
 def pump_tk_until(
     root: tk.Misc,
     predicate,
@@ -176,7 +193,7 @@ def _drain_background_journal_saves(_per_test_integral_data_dir: None) -> Iterat
     yield
     import personal_dev_tracker
 
-    assert personal_dev_tracker.wait_for_background_saves_idle(
+    assert personal_dev_tracker.finalize_all_tracker_saves_for_pytest(
         timeout_s=30.0
     ), "background journal save still running after test"
 

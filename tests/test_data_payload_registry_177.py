@@ -26,7 +26,7 @@ from data_payload_registry import (
 )
 from fitness.engine import load_program_definitions, migrate_data
 from integral_io import backup_payload, load_backup, restore_backup_to_path, write_backup
-from tests.conftest import pump_tk
+from tests.conftest import await_flush_save, pump_tk
 from vault import load_data_file, load_data_file_with_recovery, save_data_file
 
 
@@ -145,7 +145,7 @@ def test_migrate_v1_unknown_key_survives_tracker_save(tk_root):
     save_data_file(data_path, legacy, encrypted=False, passphrase=None)
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     assert tracker._extra_top_level["sleep_log"] == legacy["sleep_log"]
-    tracker.save_data(flush=True)
+    await_flush_save(tracker, tk_root)
     reloaded = json.loads(open(data_path, encoding="utf-8").read())
     assert reloaded["sleep_log"] == legacy["sleep_log"]
 
@@ -181,7 +181,7 @@ def test_unknown_keys_survive_save_and_reload(tk_root):
     assert tracker._extra_top_level == expected_extra
 
     tracker.entries = {"2026-10-25": {}}
-    tracker.save_data(flush=True)
+    await_flush_save(tracker, tk_root)
 
     reloaded = json.loads(open(paths.data_file(), encoding="utf-8").read())
     for key, value in expected_extra.items():
@@ -211,7 +211,7 @@ def test_frozen_user_data_path_same_behavior(monkeypatch, tmp_path, tk_root):
     save_data_file(data_path, _minimal_v2_payload(**expected_extra), encrypted=False, passphrase=None)
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     tracker.settings["dark_mode"] = not tracker.settings.get("dark_mode", False)
-    tracker.save_data(flush=True)
+    await_flush_save(tracker, tk_root)
     reloaded = json.loads(open(data_path, encoding="utf-8").read())
     assert reloaded["sleep_log"] == expected_extra["sleep_log"]
 
@@ -240,7 +240,7 @@ def test_encrypted_file_preserves_unknown_keys(tk_root):
     with patch("personal_dev_tracker.prompt_vault_unlock", side_effect=_unlock):
         tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     assert tracker._extra_top_level == expected_extra
-    tracker.save_data(flush=True)
+    await_flush_save(tracker, tk_root)
     reloaded = load_data_file(paths.data_file(), passphrase)
     assert reloaded["sleep_log"] == expected_extra["sleep_log"]
     assert "sleep_log" in reloaded
@@ -260,7 +260,7 @@ def test_tracker_bak_recovery_preserves_extras(tk_root, tmp_path, monkeypatch):
     with patch("tkinter.messagebox.askyesno", return_value=True):
         tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     assert tracker._extra_top_level == expected_extra
-    tracker.save_data(flush=True)
+    await_flush_save(tracker, tk_root)
     reloaded = json.loads(open(data_path, encoding="utf-8").read())
     assert reloaded["sleep_log"] == expected_extra["sleep_log"]
 
@@ -290,7 +290,7 @@ def test_user_levels_survive_save(tk_root):
     _seed_data_file(payload)
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     assert tracker.user_levels == {"push": 3, "pull": 1.0}
-    tracker.save_data(flush=True)
+    await_flush_save(tracker, tk_root)
     reloaded = json.loads(open(paths.data_file(), encoding="utf-8").read())
     assert reloaded["user_levels"] == {"push": 3, "pull": 1.0}
 
@@ -302,7 +302,8 @@ def test_flush_save_async_writes_extras(tk_root):
     tracker.entries = {"2026-10-25": {"Body & Presence": {"rating": 5}}}
     tracker.save_data(flush=False)
     pump_tk(tk_root, steps=40)
-    assert tracker._save_idle_event.wait(timeout=5.0), "async save did not finish"
+    tracker._drain_save_completion_queue()
+    assert tracker.wait_for_save_idle(timeout_s=5.0), "async save did not finish"
     pump_tk(tk_root, steps=10)
     reloaded = json.loads(open(paths.data_file(), encoding="utf-8").read())
     assert reloaded["sleep_log"] == expected_extra["sleep_log"]
@@ -315,14 +316,22 @@ def test_locked_file_keeps_extras_in_memory_and_writes_after_release(tk_root):
     expected_extra = _unknown_extras()
     data_path = _seed_data_file(_minimal_v2_payload(**expected_extra))
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
-    with patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")):
-        tracker.save_data(flush=True)
-    pump_tk(tk_root, steps=5)
-    assert tracker._extra_top_level == expected_extra
-    assert tracker._status_banner is not None
-    assert tracker._status_banner._kind == "error"
+    await_flush_save(tracker, tk_root)
+    outcomes: list[tuple[bool, BaseException | None]] = []
 
-    tracker.save_data(flush=True)
+    def on_complete(ok: bool, err: BaseException | None) -> None:
+        outcomes.append((ok, err))
+
+    with patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")):
+        tracker.entries["2026-10-26"] = {"Body & Presence": {"rating": 4}}
+        tracker.save_data(flush=True, on_complete=on_complete)
+        pump_tk(tk_root, steps=20)
+        assert tracker.wait_for_save_idle(timeout_s=3.0)
+        tracker._drain_save_completion_queue()
+    assert outcomes and outcomes[-1][0] is False
+    assert tracker._extra_top_level == expected_extra
+
+    await_flush_save(tracker, tk_root)
     reloaded = json.loads(open(data_path, encoding="utf-8").read())
     assert reloaded["sleep_log"] == expected_extra["sleep_log"]
 
@@ -371,7 +380,7 @@ def test_ephemeral_registry_key_roundtrip(tk_root):
     _seed_data_file(payload)
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     assert tracker._pytest_registry_fixture == {"registered": True}
-    tracker.save_data(flush=True)
+    await_flush_save(tracker, tk_root)
     reloaded = json.loads(open(paths.data_file(), encoding="utf-8").read())
     assert reloaded["__pytest_registry_fixture__"] == {"registered": True}
 
@@ -402,7 +411,7 @@ def test_migrated_to_fitness_db_unchanged_after_load_save(tk_root):
     _seed_data_file(_minimal_v2_payload(sessions=sessions))
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     assert tracker.sessions[0]["migrated_to_fitness_db"] is True
-    tracker.save_data(flush=True)
+    await_flush_save(tracker, tk_root)
     reloaded = json.loads(open(paths.data_file(), encoding="utf-8").read())
     assert reloaded["sessions"][0]["migrated_to_fitness_db"] is True
 

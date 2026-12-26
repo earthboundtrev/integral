@@ -195,18 +195,20 @@ def test_wait_for_in_flight_save_uses_sleep_not_tight_update(tk_root):
         poll_count["n"] += 1
         return real_update(*args, **kwargs)
 
-    sleeps: list[float] = []
+    event_waits: list[float | None] = []
+    real_event_wait = tracker._save_idle_event.wait
 
-    def track_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
+    def track_event_wait(timeout: float | None = None) -> bool:
+        event_waits.append(timeout)
         tracker._save_write_in_progress = False
+        return True
 
     tk_root.update = counting_update  # type: ignore[method-assign]
-    with patch("time.sleep", side_effect=track_sleep):
-        assert wait_for_tracker_save_idle(tracker) is True
+    tracker._save_idle_event.wait = track_event_wait  # type: ignore[method-assign]
+    assert wait_for_tracker_save_idle(tracker) is True
 
-    assert sleeps, "expected sleep between in-flight save polls"
-    assert poll_count["n"] <= len(sleeps) + 1
+    assert event_waits, "expected save-idle event wait between in-flight save polls"
+    assert poll_count["n"] <= len(event_waits) + 2
 
 
 

@@ -1056,9 +1056,10 @@ def apply_undo_from_safety_backup(
         tracker.ensure_status_banner().show_error(GENERIC_RESTORE_ERROR)
         return
     try:
-        tracker.save_data(flush=True)
-        if not tracker.wait_for_save_idle():
-            raise safety_backup.SafetyBackupError("The safety copy couldn't be saved.")
+        ok, err = tracker.save_data_flush_and_wait()
+        if not ok:
+            detail = str(err or "The safety copy couldn't be saved.")
+            raise safety_backup.SafetyBackupError(detail)
     except safety_backup.SafetyBackupError as exc:
         _show_safety_copy_failed_banner(tracker, exc.user_detail)
         return
@@ -1663,8 +1664,12 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
         )
         if not path:
             return
+        export_busy["active"] = True
+        set_buttons_enabled(False, False)
         try:
-            tracker.save_data(flush=True)
+            ok, err = tracker.save_data_flush_and_wait()
+            if not ok:
+                raise OSError(str(err or "Save failed"))
             manifest = integral_io.write_full_backup(  # noqa: SLF001
                 tracker._payload(),
                 path,
@@ -1679,6 +1684,9 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
             clear_passphrase_widgets()
         except OSError:
             tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
+        finally:
+            export_busy["active"] = False
+            set_buttons_enabled(True, True)
 
     def _confirm_overwrite_encrypted(dest: str) -> bool:
         if not os.path.exists(dest):
@@ -1713,18 +1721,26 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
         dest = _ensure_encrypted_suffix(path)
         if not _confirm_overwrite_encrypted(dest):
             return
-        try:
-            tracker.save_data(flush=True)
-            profile_journal_sync.sync_tracker_journal_to_active_profile(tracker.data_path)
-        except OSError:
-            tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
-            return
-        except profile_journal_sync.ProfileJournalSyncError:
-            tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
-            return
         export_busy["active"] = True
         set_buttons_enabled(False, False)
         indicator.start()
+        try:
+            ok, err = tracker.save_data_flush_and_wait()
+            if not ok:
+                raise OSError(str(err or "Save failed"))
+            profile_journal_sync.sync_tracker_journal_to_active_profile(tracker.data_path)
+        except OSError:
+            tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
+            export_busy["active"] = False
+            set_buttons_enabled(True, True)
+            indicator.stop()
+            return
+        except profile_journal_sync.ProfileJournalSyncError:
+            tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
+            export_busy["active"] = False
+            set_buttons_enabled(True, True)
+            indicator.stop()
+            return
 
         def worker() -> None:
             try:
@@ -1794,14 +1810,16 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
         if not prepare_restore_apply(tracker):
             tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
             return
-        try:
-            tracker.save_data(flush=True)
-        except OSError:
-            tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
-            return
         export_busy["active"] = True
         set_buttons_enabled(False, False)
         indicator.start()
+        ok, err = tracker.save_data_flush_and_wait()
+        if not ok:
+            tracker.ensure_status_banner().show_error(GENERIC_BACKUP_ERROR)
+            export_busy["active"] = False
+            set_buttons_enabled(True, True)
+            indicator.stop()
+            return
 
         def worker() -> None:
             try:
@@ -2245,9 +2263,9 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
             cancel_restore_flow()
             return
         try:
-            tracker.save_data(flush=True)
-            if not tracker.wait_for_save_idle():
-                raise SafetyBackupError("The safety copy couldn't be saved.")
+            ok, err = tracker.save_data_flush_and_wait()
+            if not ok:
+                raise SafetyBackupError(str(err or "The safety copy couldn't be saved."))
         except safety_backup.SafetyBackupError as exc:
             _show_safety_copy_failed_banner(tracker, exc.user_detail)
             restore_state["snapshots"] = None

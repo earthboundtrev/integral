@@ -170,7 +170,7 @@ def test_plain_export_still_uses_write_full_backup(tk_root):
 
     with patch("backup_dialog_ui.filedialog.asksaveasfilename", return_value="/tmp/plain.zip"):
         with patch("backup_dialog_ui.integral_io.write_full_backup", return_value={"creative_file_count": 0, "has_fitness": False}) as mock_write:
-            with patch.object(tracker, "save_data"):
+            with patch.object(tracker, "save_data_flush_and_wait", return_value=(True, None)):
                 export_btn.invoke()
                 pump_tk(tk_root)
     mock_write.assert_called_once()

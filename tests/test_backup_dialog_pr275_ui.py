@@ -22,6 +22,7 @@ import paths
 
 import personal_dev_tracker as pdt_mod
 from tests.conftest import pump_tk, pump_tk_until
+from tests.immediate_thread import ImmediateThread
 from tests.test_backup import temp_app  # noqa: F401
 from tests.test_data_payload_registry_177 import _minimal_v2_payload, _seed_data_file
 from vault import WrongPassphraseError
@@ -31,15 +32,7 @@ from vault import WrongPassphraseError
 
 @pytest.fixture
 def immediate_threads(monkeypatch):
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, args=(), kwargs=None):
-            self._target = target
-
-        def start(self) -> None:
-            if self._target:
-                self._target()
-
-    monkeypatch.setattr(backup_dialog_ui.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(backup_dialog_ui.threading, "Thread", ImmediateThread)
 
 
 @pytest.fixture
@@ -159,7 +152,7 @@ def test_encrypted_export_success_banner_extra_actions(tk_root, temp_app, tmp_pa
         patch("backup_dialog_ui.filedialog.asksaveasfilename", return_value=out_enc),
         patch("backup_dialog_ui.backup.export_backup", export_mock),
         patch("backup_dialog_ui.profile_journal_sync.sync_tracker_journal_to_active_profile"),
-        patch.object(tracker, "save_data"),
+        patch.object(tracker, "save_data_flush_and_wait", return_value=(True, None)),
     ):
         backup_dialog_ui.show_backup_dialog(tracker)
         pump_tk(tk_root)
@@ -294,7 +287,7 @@ def test_encrypted_export_worker_error_shows_generic_banner(tk_root, temp_app, t
     with (
         patch("backup_dialog_ui.filedialog.asksaveasfilename", return_value=out_enc),
         patch("backup_dialog_ui.backup.export_backup", side_effect=OSError("simulated")),
-        patch.object(tracker, "save_data"),
+        patch.object(tracker, "save_data_flush_and_wait", return_value=(True, None)),
     ):
         backup_dialog_ui.show_backup_dialog(tracker)
         pump_tk(tk_root)

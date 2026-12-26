@@ -42,6 +42,8 @@ def guard_sync_keys_introduction_write(
     payload: dict[str, Any],
     *,
     app_data_dir: str | None = None,
+    encrypted: bool | None = None,
+    passphrase: str | None = None,
 ) -> None:
     """Verified backup + guards before the first on-disk write of sync journal keys."""
     if "sync_state" not in payload and "sync_conflicts" not in payload:
@@ -49,15 +51,22 @@ def guard_sync_keys_introduction_write(
     if not os.path.isfile(path):
         # First journal create — nothing on disk to protect with a pre-restore backup.
         return
-    if journal_on_disk_has_sync_keys(path, passphrase=tracker.vault_passphrase):
+    unlock_pass = (
+        passphrase if passphrase is not None else tracker.vault_passphrase
+    )
+    if journal_on_disk_has_sync_keys(path, passphrase=unlock_pass):
         return
     if not getattr(tracker, "_journal_load_complete", False):
         raise SyncJournalIntroductionError(
             "Your journal is still loading. Try again in a moment."
         )
-    encrypted = bool(tracker.settings.get("encryption_enabled"))
-    passphrase = tracker.vault_passphrase
-    if encrypted and not (passphrase or "").strip():
+    journal_encrypted = (
+        encrypted
+        if encrypted is not None
+        else bool(tracker.settings.get("encryption_enabled"))
+    )
+    journal_passphrase = unlock_pass
+    if journal_encrypted and not (journal_passphrase or "").strip():
         raise SyncJournalIntroductionError(
             "Unlock the vault before your journal can store sync metadata."
         )
@@ -67,8 +76,8 @@ def guard_sync_keys_introduction_write(
     )
     safety_backup.write_pre_restore_safety_backup(
         tracker=tracker,
-        vault_on=encrypted,
-        passphrase=passphrase if encrypted else None,
+        vault_on=journal_encrypted,
+        passphrase=journal_passphrase if journal_encrypted else None,
         creative_root=creative_root,
         app_data_dir=app_data_dir,
     )
