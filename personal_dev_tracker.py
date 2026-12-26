@@ -443,8 +443,6 @@ class PersonalDevelopmentTracker:
 
         self.load_data()
         self.apply_current_theme()
-        # Load may queue flush=True; finish disk I/O before building Tk shell (#97 / Windows).
-        self.wait_for_save_idle(timeout_s=30.0)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.create_dashboard()
         self.root.after(100, self._poll_save_completions)
@@ -1180,9 +1178,13 @@ class PersonalDevelopmentTracker:
             self._prepare_fitness_store_after_journal_load()
             self._journal_load_complete = True
             if both_corrupt_start_empty:
-                self.save_data(flush=True, allow_plaintext_downgrade=True)
+                self.save_data(
+                    flush=True,
+                    sync_journal=True,
+                    allow_plaintext_downgrade=True,
+                )
             elif dirty:
-                self.save_data(flush=True)
+                self.save_data(flush=True, sync_journal=True)
         else:
             from vault import (
                 PassphraseRequiredError,
@@ -1221,7 +1223,7 @@ class PersonalDevelopmentTracker:
             self.sync_conflicts = sync_state_mod.empty_sync_conflicts()
             self._extra_top_level = {}
             self._journal_load_complete = True
-            self.save_data(flush=True)
+            self.save_data(flush=True, sync_journal=True)
 
     def _payload(self, *, recompute_fitness: bool = False) -> dict:
         if recompute_fitness or self._fitness_state_dirty or not self.program_state:
@@ -1511,6 +1513,7 @@ class PersonalDevelopmentTracker:
         *,
         recompute_fitness: bool = False,
         flush: bool = False,
+        sync_journal: bool = False,
         on_complete: Callable[[bool, BaseException | None], None] | None = None,
         allow_plaintext_downgrade: bool = False,
     ) -> None:
@@ -1539,7 +1542,7 @@ class PersonalDevelopmentTracker:
             if self._save_after_id:
                 self.root.after_cancel(self._save_after_id)
                 self._save_after_id = None
-            self._flush_save(sync=False)
+            self._flush_save(sync=sync_journal)
             return
         if self._save_after_id:
             self.root.after_cancel(self._save_after_id)
