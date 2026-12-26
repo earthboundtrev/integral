@@ -1734,7 +1734,16 @@ class PersonalDevelopmentTracker:
             daemon=True,
         )
         self._disk_save_worker_thread = worker
-        worker.start()
+        try:
+            worker.start()
+        except Exception as exc:  # noqa: BLE001
+            with _BACKGROUND_SAVE_LOCK:
+                _BACKGROUND_SAVE_COUNT -= 1
+                if _BACKGROUND_SAVE_COUNT <= 0:
+                    _BACKGROUND_SAVE_COUNT = 0
+                    _BACKGROUND_SAVES_IDLE.set()
+            result = finish_local(False, exc)
+            return result if sync else None
         return None
 
     def _collect_unread_unreadable_reps_warnings(

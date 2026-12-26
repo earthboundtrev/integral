@@ -25,21 +25,14 @@ from tests.conftest import pump_tk, pump_tk_until
 from tests.test_backup import temp_app  # noqa: F401
 from tests.test_backup_dialog_pr275_ui import _find_button, _label_texts, _walk
 from tests.test_data_payload_registry_177 import _minimal_v2_payload, _seed_data_file
+from tests.immediate_thread import ImmediateThread
 
 
 
 
 @pytest.fixture
 def immediate_threads(monkeypatch):
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, args=(), kwargs=None):
-            self._target = target
-
-        def start(self) -> None:
-            if self._target:
-                self._target()
-
-    monkeypatch.setattr(backup_dialog_ui.threading, "Thread", _ImmediateThread)
+    monkeypatch.setattr(backup_dialog_ui.threading, "Thread", ImmediateThread)
 
 
 @pytest.fixture
