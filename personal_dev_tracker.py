@@ -443,6 +443,8 @@ class PersonalDevelopmentTracker:
 
         self.load_data()
         self.apply_current_theme()
+        # Load may queue flush=True; finish disk I/O before building Tk shell (#97 / Windows).
+        self.wait_for_save_idle(timeout_s=30.0)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.create_dashboard()
         self.root.after(100, self._poll_save_completions)
