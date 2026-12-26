@@ -241,7 +241,13 @@ class TestSaveFailureBanner(unittest.TestCase):
                     tracker, ok, err, cbs, payload=payload, sync=sync
                 )
             )
-            with patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")) as mock_save:
+            tracker._guard_journal_before_disk_write = lambda **_kw: None
+            with (
+                patch(
+                    "progression.fitness_store_io.persist_active_profile_fitness_store",
+                ),
+                patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")) as mock_save,
+            ):
                 PersonalDevelopmentTracker._flush_save(tracker, sync=True)
             root.update()
             self.assertEqual(banner._kind, "error")
@@ -287,6 +293,7 @@ class TestSaveFailureBanner(unittest.TestCase):
                     tracker, ok, err, cbs, payload=payload, sync=sync
                 )
             )
+            tracker._guard_journal_before_disk_write = lambda **_kw: None
             banner_errors: list[str] = []
 
             def count_errors(err):
@@ -294,7 +301,12 @@ class TestSaveFailureBanner(unittest.TestCase):
                 PersonalDevelopmentTracker._show_save_error_banner(tracker, err)
 
             tracker._show_save_error_banner = count_errors
-            with patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")) as mock_save:
+            with (
+                patch(
+                    "progression.fitness_store_io.persist_active_profile_fitness_store",
+                ),
+                patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")) as mock_save,
+            ):
                 PersonalDevelopmentTracker._flush_save(tracker, sync=True)
             self.assertEqual(mock_save.call_count, 1)
             self.assertEqual(len(banner_errors), 1)
