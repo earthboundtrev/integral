@@ -24,8 +24,8 @@ _PYTEST_TRACKERS: weakref.WeakSet[PersonalDevelopmentTracker] = weakref.WeakSet(
 def wait_for_background_saves_idle(*, timeout_s: float = 30.0) -> bool:
     """Wait for in-flight daemon-thread journal saves from any tracker.
 
-    Drains per-tracker save queues on the main thread while waiting so a
-  completed worker cannot leave ``_save_write_in_progress`` stuck (#97).
+    Drains per-tracker result queues on the main thread (no Tk pump across every
+    registered tracker — that re-entered Tcl on Windows CI and slowed pytest).
     """
     deadline = time.monotonic() + timeout_s
     while not _BACKGROUND_SAVES_IDLE.is_set():
@@ -35,16 +35,14 @@ def wait_for_background_saves_idle(*, timeout_s: float = 30.0) -> bool:
             try:
                 tracker._drain_disk_save_results()
                 tracker._drain_save_completion_queue()
-                root = tracker.root
-                root.update_idletasks()
-                root.update()
             except (tk.TclError, AttributeError):
                 continue
-        time.sleep(0.01)
+        time.sleep(0.02)
     for tracker in list(_PYTEST_TRACKERS):
         try:
             tracker._drain_disk_save_results()
             tracker._drain_save_completion_queue()
+            tracker._join_disk_save_worker_thread(timeout_s=0.0)
         except (tk.TclError, AttributeError):
             continue
     return True
@@ -61,14 +59,18 @@ def finalize_all_tracker_saves_for_pytest(*, timeout_s: float = 30.0) -> bool:
                 except tk.TclError:
                     pass
                 tracker._save_after_id = None
-            tracker.wait_for_save_idle(timeout_s=timeout_s)
+            if not tracker.wait_for_save_idle(timeout_s=timeout_s):
+                return False
             pending = getattr(tracker, "_pending_save_payload", None)
             pending_callbacks = getattr(tracker, "_save_after_callbacks", None)
             if pending is not None or pending_callbacks:
                 tracker._flush_save(sync=True)
-                tracker.wait_for_save_idle(timeout_s=timeout_s)
+                if not tracker.wait_for_save_idle(timeout_s=timeout_s):
+                    return False
             tracker._drain_disk_save_results()
             tracker._drain_save_completion_queue()
+            if not tracker._join_disk_save_worker_thread(timeout_s=0.0):
+                return False
         except (tk.TclError, AttributeError):
             continue
     if not wait_for_background_saves_idle(timeout_s=timeout_s):
@@ -241,12 +243,12 @@ def _background_journal_disk_write_worker(
     except Exception as exc:  # noqa: BLE001
         err = exc
     finally:
+        result_queue.put((ok, err))
         with _BACKGROUND_SAVE_LOCK:
             _BACKGROUND_SAVE_COUNT -= 1
             if _BACKGROUND_SAVE_COUNT <= 0:
                 _BACKGROUND_SAVE_COUNT = 0
                 _BACKGROUND_SAVES_IDLE.set()
-    result_queue.put((ok, err))
 
 
 def __getattr__(name: str):
@@ -325,6 +327,7 @@ class PersonalDevelopmentTracker:
             Callable[[bool, BaseException | None], None]
         ] | None = None
         self._disk_save_flight_payload: dict | None = None
+        self._disk_save_worker_thread: threading.Thread | None = None
         self._save_completion_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._status_banner: StatusBanner | None = None
         self._today_build_error_state = TodayBuildErrorState()
@@ -1326,6 +1329,21 @@ class PersonalDevelopmentTracker:
                 sync=False,
             )
 
+    def _disk_save_worker_thread_is_alive(self) -> bool:
+        worker = getattr(self, "_disk_save_worker_thread", None)
+        return worker is not None and worker.is_alive()
+
+    def _join_disk_save_worker_thread(self, *, timeout_s: float = 0.0) -> bool:
+        worker = getattr(self, "_disk_save_worker_thread", None)
+        if worker is None:
+            return True
+        if worker.is_alive():
+            worker.join(timeout=timeout_s if timeout_s > 0 else 0.001)
+            if worker.is_alive():
+                return False
+        self._disk_save_worker_thread = None
+        return True
+
     def _poll_save_completions(self) -> None:
         """Drain async journal save completions on the UI thread (#97)."""
         self._drain_disk_save_results()
@@ -1398,6 +1416,7 @@ class PersonalDevelopmentTracker:
             getattr(self, "_save_write_in_progress", False)
             or not self._disk_save_result_queue.empty()
             or not self._save_completion_queue.empty()
+            or self._disk_save_worker_thread_is_alive()
         ):
             if time.monotonic() > deadline:
                 return False
@@ -1428,6 +1447,9 @@ class PersonalDevelopmentTracker:
         ):
             self._flush_save(sync=False)
             return self.wait_for_save_idle(timeout_s=max(0.0, deadline - time.monotonic()))
+        remaining = max(0.0, deadline - time.monotonic())
+        if not self._join_disk_save_worker_thread(timeout_s=remaining):
+            return False
         return True
 
     def save_data_flush_and_wait(
@@ -1696,7 +1718,10 @@ class PersonalDevelopmentTracker:
         with _BACKGROUND_SAVE_LOCK:
             _BACKGROUND_SAVE_COUNT += 1
             _BACKGROUND_SAVES_IDLE.clear()
-        threading.Thread(
+        prev = getattr(self, "_disk_save_worker_thread", None)
+        if prev is not None and prev.is_alive():
+            prev.join(timeout=30.0)
+        worker = threading.Thread(
             target=_background_journal_disk_write_worker,
             kwargs={
                 "path": path,
@@ -1707,7 +1732,9 @@ class PersonalDevelopmentTracker:
                 "result_queue": self._disk_save_result_queue,
             },
             daemon=True,
-        ).start()
+        )
+        self._disk_save_worker_thread = worker
+        worker.start()
         return None
 
     def _collect_unread_unreadable_reps_warnings(
