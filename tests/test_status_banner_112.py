@@ -236,6 +236,11 @@ class TestSaveFailureBanner(unittest.TestCase):
             tracker._schedule_chained_flush = lambda sync=False: PersonalDevelopmentTracker._schedule_chained_flush(
                 tracker, sync=sync
             )
+            tracker._finish_in_flight_save_on_main = (
+                lambda ok, err, cbs, *, payload, sync: PersonalDevelopmentTracker._finish_in_flight_save_on_main(
+                    tracker, ok, err, cbs, payload=payload, sync=sync
+                )
+            )
             with patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")) as mock_save:
                 PersonalDevelopmentTracker._flush_save(tracker, sync=True)
             root.update()
@@ -276,6 +281,11 @@ class TestSaveFailureBanner(unittest.TestCase):
             )
             tracker._schedule_chained_flush = lambda sync=False: PersonalDevelopmentTracker._schedule_chained_flush(
                 tracker, sync=sync
+            )
+            tracker._finish_in_flight_save_on_main = (
+                lambda ok, err, cbs, *, payload, sync: PersonalDevelopmentTracker._finish_in_flight_save_on_main(
+                    tracker, ok, err, cbs, payload=payload, sync=sync
+                )
             )
             banner_errors: list[str] = []
 
