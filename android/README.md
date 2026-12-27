@@ -1,6 +1,6 @@
 # Integral Android companion (#396, #416, #395)
 
-Local-first **Integral** phone app: Capture, Workout, Today's log, Sync, and Settings (Reminders). Encrypted on-device vault; export/import `.integral-sync.enc` files compatible with desktop (#386); optional Wi-Fi sync after one-time pairing by pasting the long pairing string from the desktop Sync pane (desktop QR display not built yet; #387 / #416).
+Local-first **Integral** phone app: Capture, Workout, Today's log, Sync, and Settings (Reminders). Encrypted on-device vault; export/import `.integral-sync.enc` files compatible with desktop (#386); optional Wi-Fi sync after one-time pairing by pasting the long pairing string from the desktop Sync pane (the desktop shows the pairing code as text with a Copy button; #387 / #416).
 
 ## Requirements
 
@@ -75,7 +75,7 @@ After sideloading, turn **USB debugging** off (and revoke **Install unknown apps
 1. First launch: choose a **passphrase** (encrypts local data).
 2. After unlock, app opens on **Capture** (five bottom tabs). Tapping a **logging reminder** opens **Today** after the usual passphrase unlock.
 3. **Settings → Reminders** — **Daily logging reminders** are on by default; toggle off to cancel alarms. On Android 13+, the first unlocked visit may ask once for notification permission.
-4. **Sync** → pair once with desktop by pasting the **long pairing string** from **More → Sync** on Windows (the desktop QR box is placeholder text only; the phone **Scan QR** button has nothing to scan for now), confirm the **match code**, then for Wi-Fi sync press **Sync now** on the desktop, enter the **IP:port** it shows on the phone, and tap **Sync now (Wi-Fi)**. **Export / Import** encrypted sync files still works without the network.
+4. **Sync** → pair once with desktop by pasting the **long pairing string** from **More → Sync** on Windows (the desktop shows the pairing code as text — use Copy there, then paste it on the phone), confirm the **match code**, then for Wi-Fi sync press **Sync now** on the desktop, enter the **IP:port** it shows on the phone, and tap **Sync now (Wi-Fi)**. **Export / Import** encrypted sync files still works without the network.
 5. Kill and reopen → passphrase again; slow unlock shows **Unlocking your data…**
 
 ## Permissions
@@ -83,7 +83,7 @@ After sideloading, turn **USB debugging** off (and revoke **Install unknown apps
 | Permission | Why |
 |------------|-----|
 | `INTERNET` | User-initiated pairing and Wi-Fi sync only (no background network) |
-| `CAMERA` | Reserved for future desktop QR pairing; today pairing uses paste only (Scan QR has no code to read until the desktop shows a real QR) |
+| `CAMERA` | Reserved for future desktop QR pairing; today pairing uses the desktop pairing code as text (Copy on desktop, paste on phone) |
 | `RECEIVE_BOOT_COMPLETED` | Reschedule local logging reminders after reboot (no network) |
 | `POST_NOTIFICATIONS` | Android 13+ optional runtime permission for gentle daytime logging reminders (default on; no personal data in notifications) |
 
