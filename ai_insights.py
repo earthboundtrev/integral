@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
@@ -22,6 +21,7 @@ from ollama_client import (
     remote_host_requires_confirmation,
 )
 from theme import style_text_widget
+from tk_worker import run_async as tk_run_async
 MAX_NOTE_CHARS = 140
 MAX_JOURNAL_EXCERPTS = 4
 MAX_JOURNAL_CHARS = 200
@@ -510,33 +510,34 @@ def run_insight_async(
 ) -> None:
     """Gather context and call Ollama on a background thread."""
 
-    def worker() -> None:
-        try:
-            context = collect_recent_context(
-                entries,
-                categories,
-                journal_data=journal_data,
-                fitness_settings=fitness_settings,
-                days=days,
-            )
-            if not context.strip():
-                raise RuntimeError("No recent data to analyze. Log a few days first.")
-            result = fetch_insight(
-                context,
-                kind=kind,
-                days=days,
-                model=model,
-                host=host,
-                keep_alive=keep_alive,
-                confirmed_remote_hosts=confirmed_remote_hosts,
-            )
-            root.after(0, lambda: on_success(result))
-        except Exception as exc:  # noqa: BLE001
-            root.after(0, lambda: on_error(str(exc)))
+    def worker() -> str:
+        context = collect_recent_context(
+            entries,
+            categories,
+            journal_data=journal_data,
+            fitness_settings=fitness_settings,
+            days=days,
+        )
+        if not context.strip():
+            raise RuntimeError("No recent data to analyze. Log a few days first.")
+        return fetch_insight(
+            context,
+            kind=kind,
+            days=days,
+            model=model,
+            host=host,
+            keep_alive=keep_alive,
+            confirmed_remote_hosts=confirmed_remote_hosts,
+        )
 
     if on_start:
         on_start()
-    threading.Thread(target=worker, daemon=True).start()
+    tk_run_async(
+        root,
+        worker,
+        on_success=on_success,
+        on_error=lambda exc: on_error(str(exc)),
+    )
 
 
 def mount_insight_panel(
@@ -744,31 +745,30 @@ def mount_insight_panel(
         result.insert(tk.END, text)
         result.config(state=tk.DISABLED)
 
+    def _apply_model_names(names: list[str]) -> None:
+        try:
+            if names and model_combo.winfo_exists():
+                model_combo.configure(values=names)
+        except tk.TclError:
+            return
+
     def _refresh_model_list() -> None:
         if not ollama_installed():
             return
         settings = assistant_state["settings"]
 
-        def worker() -> None:
+        def worker() -> list[str]:
             try:
                 client = get_ollama_client(settings["host"])
-                names = list_installed_models(client)
+                return list_installed_models(client)
             except Exception:
-                names = []
+                return []
 
-            def apply() -> None:
-                try:
-                    if names and model_combo.winfo_exists():
-                        model_combo.configure(values=names)
-                except tk.TclError:
-                    return
-
-            try:
-                parent.winfo_toplevel().after(0, apply)
-            except tk.TclError:
-                pass
-
-        threading.Thread(target=worker, daemon=True).start()
+        tk_run_async(
+            parent.winfo_toplevel(),
+            worker,
+            on_success=_apply_model_names,
+        )
 
     if not _remote_pending():
         _refresh_model_list()

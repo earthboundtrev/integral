@@ -1,0 +1,193 @@
+"""Deliver work from background threads to the Tk main thread via a queue."""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import weakref
+from collections.abc import Callable
+from typing import Any, TypeVar
+
+import tkinter as tk
+
+TK_WORKER_POLL_MS = 30
+
+T = TypeVar("T")
+
+
+class TkWorkerBridge:
+    """Workers call :meth:`post` only; the Tk thread drains via ``after`` polling."""
+
+    __slots__ = ("_root", "_queue", "_poll_after_id", "_started", "_closed")
+
+    def __init__(self, root: tk.Misc) -> None:
+        self._root = root
+        self._queue: queue.Queue[Callable[[], None]] = queue.Queue()
+        self._poll_after_id: str | None = None
+        self._started = False
+        self._closed = False
+
+    @property
+    def poll_after_id(self) -> str | None:
+        return self._poll_after_id
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def start(self) -> None:
+        if self._started or self._closed:
+            return
+        self._started = True
+        self._schedule_poll()
+
+    def post(self, callback: Callable[[], None]) -> None:
+        """Enqueue a callback for the Tk thread (no Tk calls here)."""
+        if self._closed:
+            return
+        self._queue.put(callback)
+
+    def cancel_pending(self) -> None:
+        """Drop queued callbacks that have not run yet."""
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def close(self) -> None:
+        """Stop polling; safe if the root is being destroyed."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._poll_after_id is not None:
+            try:
+                self._root.after_cancel(self._poll_after_id)
+            except tk.TclError:
+                pass
+            self._poll_after_id = None
+        self.cancel_pending()
+
+    def _alive(self) -> bool:
+        if self._closed:
+            return False
+        try:
+            return bool(self._root.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _schedule_poll(self) -> None:
+        if self._closed or not self._alive():
+            self._closed = True
+            return
+        try:
+            self._poll_after_id = self._root.after(TK_WORKER_POLL_MS, self._poll)
+        except tk.TclError:
+            self._closed = True
+            self._poll_after_id = None
+
+    def _poll(self) -> None:
+        self._poll_after_id = None
+        if not self._alive():
+            self._closed = True
+            return
+
+        while True:
+            try:
+                callback = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback()
+            except Exception:  # noqa: BLE001
+                logging.exception("Tk worker callback failed")
+
+        if self._alive() and not self._closed:
+            self._schedule_poll()
+        else:
+            self._closed = True
+
+
+_BRIDGES: weakref.WeakKeyDictionary[tk.Misc, TkWorkerBridge] = weakref.WeakKeyDictionary()
+
+
+def get_bridge(root: tk.Misc) -> TkWorkerBridge:
+    bridge = _BRIDGES.get(root)
+    if bridge is None or bridge.closed:
+        bridge = TkWorkerBridge(root)
+        _BRIDGES[root] = bridge
+        bridge.start()
+    return bridge
+
+
+def post_to_ui(root: tk.Misc, callback: Callable[[], None]) -> None:
+    get_bridge(root).post(callback)
+
+
+class AsyncWork:
+    """Handle for a background job; :meth:`cancel` suppresses UI delivery."""
+
+    __slots__ = ("thread", "_gate")
+
+    def __init__(self, thread: threading.Thread, gate: _DeliveryGate) -> None:
+        self.thread = thread
+        self._gate = gate
+
+    def cancel(self) -> None:
+        self._gate.cancel()
+
+
+class _DeliveryGate:
+    __slots__ = ("_cancelled",)
+
+    def __init__(self) -> None:
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def deliver(self, callback: Callable[[], None]) -> None:
+        if not self._cancelled:
+            callback()
+
+
+def run_async(
+    root: tk.Misc,
+    worker: Callable[[], T],
+    *,
+    on_success: Callable[[T], None] | None = None,
+    on_error: Callable[[BaseException], None] | None = None,
+) -> AsyncWork:
+    """Run ``worker`` on a daemon thread; invoke callbacks on the Tk thread."""
+    bridge = get_bridge(root)
+    gate = _DeliveryGate()
+
+    def _worker() -> None:
+        try:
+            result = worker()
+        except BaseException as exc:
+            if on_error is not None:
+
+                def deliver_err() -> None:
+                    gate.deliver(lambda: on_error(exc))
+
+                bridge.post(deliver_err)
+            return
+        if on_success is not None:
+
+            def deliver_ok() -> None:
+                gate.deliver(lambda: on_success(result))
+
+            bridge.post(deliver_ok)
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    return AsyncWork(thread, gate)
+
+
+def close_bridge(root: tk.Misc) -> None:
+    """Tear down polling for ``root`` (tests / shutdown)."""
+    bridge = _BRIDGES.pop(root, None)
+    if bridge is not None:
+        bridge.close()

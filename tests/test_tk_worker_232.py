@@ -1,0 +1,157 @@
+"""Tk worker bridge (#232)."""
+
+from __future__ import annotations
+
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import tkinter as tk
+
+from busy_indicator import HEARTBEAT_MAX_GAP_MS, measure_event_loop_gaps
+from tests.conftest import create_tk_root, pump_tk_until
+from tk_worker import TK_WORKER_POLL_MS, TkWorkerBridge, close_bridge, get_bridge, run_async
+
+
+class TkWorkerBridgeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = create_tk_root(withdraw=True)
+        self.bridge = TkWorkerBridge(self.root)
+        self.bridge.start()
+        self.main_thread = threading.main_thread()
+
+    def tearDown(self) -> None:
+        close_bridge(self.root)
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def test_messages_delivered_in_order_on_tk_thread(self) -> None:
+        order: list[int] = []
+        threads_seen: list[int] = []
+        posted = threading.Event()
+
+        def worker() -> None:
+            for value in range(5):
+                self.bridge.post(
+                    lambda v=value: (
+                        threads_seen.append(threading.get_ident()),
+                        order.append(v),
+                    )
+                )
+            posted.set()
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.assertTrue(posted.wait(timeout=2.0))
+        self.assertTrue(
+            pump_tk_until(
+                self.root,
+                lambda: order == list(range(5)),
+                timeout_s=2.0,
+            ),
+            f"expected ordered delivery, got {order}",
+        )
+        self.assertTrue(threads_seen)
+        self.assertTrue(
+            all(tid == threading.get_ident() for tid in threads_seen),
+            "callbacks must run on the Tk thread",
+        )
+
+    def test_worker_thread_never_invokes_tk_after(self) -> None:
+        worker_thread_id: dict[str, int | None] = {"id": None}
+        violations: list[str] = []
+
+        root = self.root
+        original_after = root.after
+
+        def guarded_after(ms, func=None, *args):  # noqa: ANN001
+            if threading.current_thread() is not self.main_thread:
+                violations.append(
+                    f"after called from {threading.current_thread().name}"
+                )
+            return original_after(ms, func, *args)
+
+        done = threading.Event()
+
+        def worker() -> None:
+            worker_thread_id["id"] = threading.get_ident()
+            self.bridge.post(lambda: done.set())
+
+        with patch.object(root, "after", guarded_after):
+            threading.Thread(target=worker, daemon=True).start()
+            self.assertTrue(
+                pump_tk_until(self.root, done.is_set, timeout_s=2.0),
+                "worker message not delivered",
+            )
+
+        self.assertIsNotNone(worker_thread_id["id"])
+        self.assertNotEqual(worker_thread_id["id"], threading.get_ident())
+        self.assertFalse(violations, violations)
+
+    def test_destroy_root_with_pending_messages_is_silent(self) -> None:
+        errors: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                for _ in range(20):
+                    self.bridge.post(lambda: None)
+                    time.sleep(0.005)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        time.sleep(0.05)
+        poll_id = self.bridge.poll_after_id
+        self.bridge.close()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+        thread.join(timeout=2.0)
+        self.assertFalse(errors)
+        self.assertIsNone(self.bridge.poll_after_id)
+        if poll_id is not None:
+            self.assertTrue(self.bridge.closed)
+
+    def test_poll_interval_constant_and_loop_stays_responsive(self) -> None:
+        self.assertEqual(TK_WORKER_POLL_MS, 30)
+        bridge = get_bridge(self.root)
+
+        def worker() -> None:
+            for i in range(12):
+                bridge.post(lambda _i=i: None)
+                time.sleep(0.01)
+
+        threading.Thread(target=worker, daemon=True).start()
+        gaps = measure_event_loop_gaps(self.root, 0.45, tick_ms=10)
+        long_gaps = [g for g in gaps if g > HEARTBEAT_MAX_GAP_MS + 15]
+        self.assertFalse(
+            long_gaps,
+            f"tk worker polling stalled the loop: {long_gaps[:5]}",
+        )
+
+
+class RunAsyncModuleTests(unittest.TestCase):
+    def test_personal_dev_tracker_run_async_delegates(self) -> None:
+        import personal_dev_tracker as pdt
+
+        root = create_tk_root(withdraw=True)
+        self.addCleanup(lambda: (close_bridge(root), root.destroy()))
+        seen: list[str] = []
+
+        def work() -> str:
+            return "ok"
+
+        handle = pdt.run_async(root, work, on_success=lambda v: seen.append(v))
+        self.assertTrue(
+            pump_tk_until(root, lambda: seen == ["ok"], timeout_s=2.0),
+        )
+        handle.cancel()
+        handle.thread.join(timeout=2.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

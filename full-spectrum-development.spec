@@ -41,6 +41,7 @@ a = Analysis(
         "activity_grid",
         "paths",
         "theme",
+        "tk_worker",
         "status_banner",
         "inline_validation",
         "mpl_tk",
