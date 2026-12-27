@@ -6,14 +6,13 @@ All Ollama traffic uses an explicit host on ``ollama.Client`` — never ``OLLAMA
 from __future__ import annotations
 
 import os
+import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlparse
-
-import httpx
 
 from ollama_failures import (
     OllamaBusyError,
@@ -209,13 +208,21 @@ def ensure_remote_host_confirmed(host: str, confirmed_hosts: list[str] | None) -
         )
 
 
-def _httpx_timeout() -> httpx.Timeout:
+def _httpx_timeout() -> Any:
+    import httpx
+
     return httpx.Timeout(
         connect=OLLAMA_CONNECT_TIMEOUT_SECONDS,
         read=OLLAMA_TURN_TIMEOUT_SECONDS,
         write=OLLAMA_CONNECT_TIMEOUT_SECONDS,
         pool=OLLAMA_CONNECT_TIMEOUT_SECONDS,
     )
+
+
+def _close_stream(stream: Any) -> None:
+    close = getattr(stream, "close", None)
+    if callable(close):
+        close()
 
 
 def get_ollama_client(host: str):
@@ -247,11 +254,41 @@ def _chunk_content(chunk: Any) -> str:
     return str(getattr(message, "content", None) or "")
 
 
+def _timed_stream_next(iterator: Iterator[Any], timeout_seconds: float, *, got_token: bool) -> Any:
+    if timeout_seconds <= 0:
+        raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout()
+
+    result_queue: queue.Queue = queue.Queue(maxsize=1)
+
+    def reader() -> None:
+        try:
+            result_queue.put(("chunk", next(iterator)))
+        except StopIteration:
+            result_queue.put(("stop", None))
+        except BaseException as exc:
+            result_queue.put(("error", exc))
+
+    start_ollama_daemon(reader, name="ollama-stream-read")
+    try:
+        kind, payload = result_queue.get(timeout=timeout_seconds)
+    except queue.Empty:
+        raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout()
+
+    if kind == "stop":
+        raise StopIteration
+    if kind == "error":
+        assert isinstance(payload, BaseException)
+        raise payload
+    return payload
+
+
 def _consume_chat_stream(
     stream: Iterator[Any],
     *,
     turn_started: float,
 ) -> str:
+    from ollama_failures import is_connect_failure, is_read_timeout
+
     parts: list[str] = []
     got_token = False
     first_token_deadline = turn_started + OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS
@@ -265,12 +302,20 @@ def _consume_chat_stream(
         if not got_token and now > first_token_deadline:
             raise OllamaFirstTokenTimeout()
 
+        remaining_turn = turn_deadline - now
+        remaining_first = first_token_deadline - now
+        wait_seconds = remaining_turn if got_token else min(remaining_turn, remaining_first)
+
         try:
-            chunk = next(iterator)
+            chunk = _timed_stream_next(iterator, wait_seconds, got_token=got_token)
         except StopIteration:
             break
         except Exception as exc:  # noqa: BLE001
             partial = "".join(parts)
+            if is_connect_failure(exc):
+                raise
+            if is_read_timeout(exc):
+                raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout() from exc
             if partial and is_stream_disconnect(exc):
                 raise OllamaConnectionLost(partial_text=partial) from exc
             if is_stream_disconnect(exc):
@@ -324,13 +369,20 @@ def ollama_chat(
             stream=True,
         )
         try:
-            content = _consume_chat_stream(stream, turn_started=turn_started)
-        except OllamaConnectionLost:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            if is_stream_disconnect(exc):
-                raise OllamaConnectionLost(partial_text="") from exc
-            raise
+            try:
+                content = _consume_chat_stream(stream, turn_started=turn_started)
+            except OllamaConnectionLost:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                from ollama_failures import is_connect_failure
+
+                if is_connect_failure(exc):
+                    raise
+                if is_stream_disconnect(exc):
+                    raise OllamaConnectionLost(partial_text="") from exc
+                raise
+        finally:
+            _close_stream(stream)
     return {"message": {"content": content}}
 
 

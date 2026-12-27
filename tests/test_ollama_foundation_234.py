@@ -11,6 +11,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
+pytestmark = pytest.mark.usefixtures("block_non_loopback_sockets")
+
 from ollama_client import (
     DEFAULT_MODEL,
     DEFAULT_OLLAMA_HOST,
@@ -91,38 +93,32 @@ def test_failure_messages_are_one_line_for_table_cases():
         assert "\n" not in line
 
 
-def test_first_token_timeout_with_mock_clock(monkeypatch):
-    clock = {"t": 0.0}
+def test_first_token_timeout_on_blocking_stream(monkeypatch):
+    import ollama_client as oc
 
-    def monotonic() -> float:
-        return clock["t"]
+    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.05)
 
-    monkeypatch.setattr(time, "monotonic", monotonic)
-    clock["t"] = 0.0
-
-    def slow_stream():
-        clock["t"] = OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS + 1.0
-        yield {"message": {"content": ""}}
+    def hang_stream():
+        time.sleep(1.0)
+        yield {"message": {"content": "late"}}
 
     with pytest.raises(OllamaFirstTokenTimeout):
-        _consume_chat_stream(slow_stream(), turn_started=0.0)
+        _consume_chat_stream(hang_stream(), turn_started=time.monotonic())
 
 
-def test_turn_timeout_with_mock_clock(monkeypatch):
-    clock = {"t": 0.0}
-    turn_start = 0.0
+def test_turn_timeout_on_blocking_stream(monkeypatch):
+    import ollama_client as oc
 
-    def monotonic() -> float:
-        return clock["t"]
+    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(oc, "OLLAMA_TURN_TIMEOUT_SECONDS", 0.05)
 
-    monkeypatch.setattr(time, "monotonic", monotonic)
-
-    def stream():
-        clock["t"] = OLLAMA_TURN_TIMEOUT_SECONDS + 1.0
+    def slow_stream():
         yield {"message": {"content": "tok"}}
+        time.sleep(1.0)
+        yield {"message": {"content": "more"}}
 
     with pytest.raises(OllamaTurnTimeout):
-        _consume_chat_stream(stream(), turn_started=turn_start)
+        _consume_chat_stream(slow_stream(), turn_started=time.monotonic())
 
 
 def test_connection_lost_keeps_partial_text():
@@ -136,6 +132,24 @@ def test_connection_lost_keeps_partial_text():
     ui = ollama_failure_message(err.value, model=DEFAULT_MODEL)
     assert "Hello" in ui
     assert "Connection to Ollama lost" in ui
+
+
+def test_connect_on_first_stream_chunk_maps_not_running(ollama_test_reset):
+    def stream():
+        raise httpx.ConnectError("refused", request=MagicMock())
+        yield  # pragma: no cover
+
+    with pytest.raises(httpx.ConnectError):
+        _consume_chat_stream(stream(), turn_started=time.monotonic())
+
+    with pytest.raises(RuntimeError, match="Ollama is not running"):
+        from ai_insights import fetch_insight
+
+        client = MagicMock()
+        client.chat.side_effect = lambda **_kwargs: stream()
+        with patch("ai_insights.ollama_installed", return_value=True):
+            with patch("ai_insights.get_ollama_client", return_value=client):
+                fetch_insight("ctx", model=DEFAULT_MODEL, host=DEFAULT_OLLAMA_HOST)
 
 
 def test_connect_failure_surfaces_quickly(ollama_test_reset):
@@ -295,6 +309,25 @@ def test_assistant_path_does_not_log_journal_text_at_info(caplog, block_non_loop
 
     combined = " ".join(rec.getMessage() for rec in caplog.records if rec.levelno >= logging.INFO)
     assert secret not in combined
+
+
+def test_personal_dev_tracker_imports_without_httpx(monkeypatch):
+    import builtins
+    import importlib
+    import sys
+
+    real_import = builtins.__import__
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):  # type: ignore[no-untyped-def]
+        if name == "httpx" or (fromlist and "httpx" in fromlist):
+            raise ImportError("simulated missing httpx")
+        return real_import(name, globals, locals, fromlist, level)
+
+    for module_name in ("personal_dev_tracker", "ollama_client", "ollama_failures", "ai_insights"):
+        sys.modules.pop(module_name, None)
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    module = importlib.import_module("personal_dev_tracker")
+    assert module is not None
 
 
 def test_block_non_loopback_fixture_blocks_remote(block_non_loopback_sockets):

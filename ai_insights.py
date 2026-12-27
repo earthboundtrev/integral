@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
 import journal
-from ollama_failures import ollama_failure_runtime_error
+from ollama_failures import OllamaEmptyResponse, ollama_failure_runtime_error
 from ollama_client import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MODEL,
@@ -443,16 +443,12 @@ def fetch_insight(
     confirmed_remote_hosts: list[str] | None = None,
 ) -> str:
     """Blocking Ollama call. Run off the UI thread."""
+    resolved_model = (model or "").strip() or DEFAULT_MODEL
+
     if not ollama_installed():
-        raise RuntimeError(
-            "The ollama package is not installed.\n\n"
-            "Install with: pip install ollama\n"
-            "Then install Ollama from https://ollama.com and run:\n"
-            f"  ollama pull {model}"
-        )
+        raise ollama_failure_runtime_error(ImportError("ollama"), model=resolved_model)
 
     ensure_remote_host_confirmed(host, confirmed_remote_hosts)
-    resolved_model = (model or "").strip() or DEFAULT_MODEL
 
     try:
         client = get_ollama_client(host)
@@ -462,18 +458,13 @@ def fetch_insight(
             messages=build_chat_messages(context, kind=kind, days=days),
             keep_alive=keep_alive,
         )
-    except ImportError:
-        raise
     except Exception as exc:  # noqa: BLE001
         raise ollama_failure_runtime_error(exc, model=resolved_model) from exc
 
     message = response.get("message") or {}
     content = (message.get("content") or "").strip()
     if not content:
-        raise ollama_failure_runtime_error(
-            RuntimeError("empty_response"),
-            model=resolved_model,
-        )
+        raise ollama_failure_runtime_error(OllamaEmptyResponse(), model=resolved_model)
     return content
 
 

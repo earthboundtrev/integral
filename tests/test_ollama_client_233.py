@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("block_non_loopback_sockets")
+
 from ollama_client import (
     reset_ollama_request_gate_for_tests,
     DEFAULT_KEEP_ALIVE,

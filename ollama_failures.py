@@ -5,8 +5,6 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-import httpx
-
 
 class OllamaFailureKind(str, Enum):
     PACKAGE_MISSING = "package_missing"
@@ -31,12 +29,33 @@ class OllamaTurnTimeout(Exception):
     """The full turn exceeded the turn deadline."""
 
 
+class OllamaEmptyResponse(Exception):
+    """Ollama completed the turn without usable text."""
+
+
 class OllamaConnectionLost(Exception):
     """Server dropped mid-response; partial text may be available."""
 
     def __init__(self, message: str = "Connection to Ollama lost.", *, partial_text: str = "") -> None:
         super().__init__(message)
         self.partial_text = partial_text
+
+
+def _httpx_types() -> tuple[type[BaseException], ...]:
+    try:
+        import httpx
+    except ImportError:
+        return ()
+    return (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+        httpx.ReadTimeout,
+        httpx.ReadError,
+        httpx.RemoteProtocolError,
+        httpx.WriteError,
+        httpx.CloseError,
+    )
 
 
 def _response_error(exc: Any):
@@ -47,24 +66,37 @@ def _response_error(exc: Any):
     return exc if isinstance(exc, ResponseError) else None
 
 
-def _is_connect_failure(exc: BaseException) -> bool:
-    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+def is_connect_failure(exc: BaseException) -> bool:
+    httpx_types = _httpx_types()
+    if httpx_types and isinstance(
+        exc,
+        (httpx_types[0], httpx_types[1], httpx_types[2]),  # Connect*, PoolTimeout
+    ):
         return True
     if isinstance(exc, OSError) and getattr(exc, "errno", None) in (111, 61, 10061):
         return True
     return False
 
 
+def is_read_timeout(exc: BaseException) -> bool:
+    httpx_types = _httpx_types()
+    if not httpx_types:
+        return False
+    return isinstance(exc, httpx_types[3])
+
+
 def is_stream_disconnect(exc: BaseException) -> bool:
+    """Mid-stream transport loss after a connection was established."""
+    httpx_types = _httpx_types()
+    if not httpx_types:
+        return False
     return isinstance(
         exc,
         (
-            httpx.ReadError,
-            httpx.ReadTimeout,
-            httpx.RemoteProtocolError,
-            httpx.NetworkError,
-            httpx.WriteError,
-            httpx.CloseError,
+            httpx_types[4],  # ReadError
+            httpx_types[5],  # RemoteProtocolError
+            httpx_types[6],  # WriteError
+            httpx_types[7],  # CloseError
         ),
     )
 
@@ -79,16 +111,18 @@ def classify_ollama_exception(exc: BaseException) -> OllamaFailureKind:
         return OllamaFailureKind.TIMED_OUT
     if isinstance(exc, OllamaConnectionLost):
         return OllamaFailureKind.CONNECTION_LOST
+    if isinstance(exc, OllamaEmptyResponse):
+        return OllamaFailureKind.EMPTY_RESPONSE
 
     response_error = _response_error(exc)
     if response_error is not None and getattr(response_error, "status_code", None) == 404:
         return OllamaFailureKind.MODEL_MISSING
 
-    if _is_connect_failure(exc):
+    if is_connect_failure(exc):
         return OllamaFailureKind.NOT_RUNNING
 
-    if isinstance(exc, RuntimeError) and exc.args and exc.args[0] == "empty_response":
-        return OllamaFailureKind.EMPTY_RESPONSE
+    if is_read_timeout(exc):
+        return OllamaFailureKind.TIMED_OUT
 
     if is_stream_disconnect(exc):
         return OllamaFailureKind.CONNECTION_LOST
