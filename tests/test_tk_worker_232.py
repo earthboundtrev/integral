@@ -235,27 +235,6 @@ class RunAsyncModuleTests(unittest.TestCase):
         result: tk.Text
 
         def _label_display_text(label: tk.Misc) -> str:
-            pinned = getattr(label, "_status_var", None)
-            if pinned is not None:
-                try:
-                    label.configure(textvariable=pinned)
-                except tk.TclError:
-                    pass
-                try:
-                    label.update_idletasks()
-                except tk.TclError:
-                    pass
-                try:
-                    text = str(label.cget("text"))
-                    if text.strip():
-                        return text
-                except tk.TclError:
-                    pass
-                try:
-                    return str(label.getvar(pinned._name))
-                except tk.TclError:
-                    pass
-                return ""
             try:
                 var_name = str(label.cget("textvariable"))
             except tk.TclError:
@@ -382,12 +361,22 @@ class RunAsyncModuleTests(unittest.TestCase):
             return (not failures, failures)
 
         import os
+        import threading
+
+        def _run_ollama_worker_inline(target, *, name=""):
+            target()
+            root.update_idletasks()
+            return threading.Thread()
 
         timeout_s = 5.0 if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1" else 3.0
 
         with patch("ai_insights.ollama_installed", return_value=True):
             with patch("ai_insights.list_installed_models", return_value=[]):
-                run_btn = ai_insights.mount_insight_panel(
+                with patch(
+                    "ai_insights.start_ollama_daemon",
+                    side_effect=_run_ollama_worker_inline,
+                ):
+                    run_btn = ai_insights.mount_insight_panel(
                     frame,
                     get_theme(False),
                     entries=entries,
@@ -398,7 +387,7 @@ class RunAsyncModuleTests(unittest.TestCase):
                             "model": "llama3.2:3b",
                         }
                     },
-                )
+                    )
         texts = [w for w in _descendants(frame) if isinstance(w, tk.Text)]
         self.assertTrue(texts)
         result = texts[0]
@@ -406,18 +395,24 @@ class RunAsyncModuleTests(unittest.TestCase):
         with patch("ai_insights.ollama_installed", return_value=True):
             with patch("ai_insights.list_installed_models", return_value=[]):
                 with patch(
-                    "ai_insights.fetch_insight",
-                    side_effect=RuntimeError("Ollama error: connection refused"),
+                    "ai_insights.start_ollama_daemon",
+                    side_effect=_run_ollama_worker_inline,
                 ):
-                    run_btn.invoke()
-                    pumped = pump_tk_until(root, insight_failed_ui, timeout_s=timeout_s)
-                    ok, failures = _insight_failure_checks()
-                    if not pumped or not ok:
-                        self.fail(
-                            "insight failure should update status, show error, and "
-                            f"re-enable the button; failures={failures!r}\n"
-                            f"{_diagnostics()}"
+                    with patch(
+                        "ai_insights.fetch_insight",
+                        side_effect=RuntimeError("Ollama error: connection refused"),
+                    ):
+                        run_btn.invoke()
+                        pumped = pump_tk_until(
+                            root, insight_failed_ui, timeout_s=timeout_s
                         )
+                        ok, failures = _insight_failure_checks()
+                        if not pumped or not ok:
+                            self.fail(
+                                "insight failure should update status, show error, and "
+                                f"re-enable the button; failures={failures!r}\n"
+                                f"{_diagnostics()}"
+                            )
 
     def test_personal_dev_tracker_run_async_delegates(self) -> None:
         import personal_dev_tracker as pdt
