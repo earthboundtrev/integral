@@ -311,23 +311,32 @@ def test_assistant_path_does_not_log_journal_text_at_info(caplog, block_non_loop
     assert secret not in combined
 
 
-def test_personal_dev_tracker_imports_without_httpx(monkeypatch):
-    import builtins
-    import importlib
+def test_personal_dev_tracker_imports_without_httpx():
+    import subprocess
     import sys
+    from pathlib import Path
 
-    real_import = builtins.__import__
-
-    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):  # type: ignore[no-untyped-def]
-        if name == "httpx" or (fromlist and "httpx" in fromlist):
-            raise ImportError("simulated missing httpx")
-        return real_import(name, globals, locals, fromlist, level)
-
-    for module_name in ("personal_dev_tracker", "ollama_client", "ollama_failures", "ai_insights"):
-        sys.modules.pop(module_name, None)
-    monkeypatch.setattr(builtins, "__import__", guarded_import)
-    module = importlib.import_module("personal_dev_tracker")
-    assert module is not None
+    repo_root = Path(__file__).resolve().parents[1]
+    script = """
+import builtins
+_real = builtins.__import__
+def _guard(name, globals=None, locals=None, fromlist=(), level=0):
+    if name == "httpx" or (fromlist and "httpx" in fromlist):
+        raise ImportError("simulated missing httpx")
+    return _real(name, globals, locals, fromlist, level)
+builtins.__import__ = _guard
+import personal_dev_tracker
+print("ok")
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    assert "ok" in completed.stdout
 
 
 def test_block_non_loopback_fixture_blocks_remote(block_non_loopback_sockets):
