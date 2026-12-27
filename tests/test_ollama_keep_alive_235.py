@@ -222,6 +222,36 @@ def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch
     root.destroy()
 
 
+def test_model_list_ollama_connection_error_sets_not_running_status():
+    from tkinter import ttk
+
+    from theme import get_theme
+
+    root = create_tk_root()
+    _immediate_after(root)
+    body = ttk.Frame(root)
+    expected = user_message_for_failure(OllamaFailureKind.NOT_RUNNING, model=DEFAULT_MODEL)
+
+    client = MagicMock()
+    client.list.side_effect = ConnectionError(
+        "Failed to connect to Ollama. Please check that Ollama is downloaded, running and accessible."
+    )
+
+    with patch("ai_insights.ollama_installed", return_value=True):
+        with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch("ai_insights.start_ollama_daemon", side_effect=_sync_ollama_daemon):
+                mount_insight_panel(
+                    body,
+                    get_theme(False),
+                    entries={},
+                    categories={},
+                    app_settings={"assistant": {"host": DEFAULT_OLLAMA_HOST}},
+                )
+
+    assert _panel_status_text(body) == expected
+    root.destroy()
+
+
 def test_warmup_ollama_not_running_updates_status_within_five_seconds():
     settings = normalize_assistant_settings({"assistant": {}})
     root = create_tk_root()

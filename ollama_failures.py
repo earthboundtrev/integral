@@ -73,6 +73,9 @@ def is_connect_failure(exc: BaseException) -> bool:
         (httpx_types[0], httpx_types[1], httpx_types[2]),  # Connect*, PoolTimeout
     ):
         return True
+    if isinstance(exc, ConnectionError):
+        # ollama.Client wraps httpx.ConnectError as builtin ConnectionError.
+        return True
     if isinstance(exc, OSError) and getattr(exc, "errno", None) in (111, 61, 10061):
         return True
     return False
