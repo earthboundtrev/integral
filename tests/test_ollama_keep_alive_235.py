@@ -235,6 +235,27 @@ def test_dialog_signal_triggers_at_most_one_warmup():
     root.destroy()
 
 
+def test_warmup_does_not_overwrite_status_while_insight_busy():
+    settings = normalize_assistant_settings({"assistant": {}})
+    statuses: list[str] = []
+
+    root = create_tk_root()
+    _immediate_after(root)
+
+    with patch("ai_insights.ollama_installed", return_value=True):
+        with patch("ai_insights.ollama_chat", return_value={"message": {"content": "ok"}}):
+            with patch("ai_insights.start_ollama_daemon", side_effect=_sync_ollama_daemon):
+                notify_assistant_panel_visible(
+                    root,
+                    settings=settings,
+                    set_status=statuses.append,
+                    may_update_status=lambda: False,
+                )
+
+    assert statuses == []
+    root.destroy()
+
+
 def test_fetch_insight_includes_default_keep_alive():
     client = MagicMock()
 

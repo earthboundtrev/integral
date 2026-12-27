@@ -221,6 +221,7 @@ def notify_assistant_panel_visible(
     *,
     settings: dict[str, Any],
     set_status: Callable[[str], None],
+    may_update_status: Callable[[], bool] | None = None,
 ) -> None:
     """Start at most one background Ollama warm-up per app session when the panel is shown."""
     global _warmup_session_started
@@ -258,6 +259,8 @@ def notify_assistant_panel_visible(
             status_message = ollama_failure_message(exc, model=model)
 
         def apply() -> None:
+            if may_update_status is not None and not may_update_status():
+                return
             try:
                 set_status(status_message)
             except Exception:  # noqa: BLE001 — Tcl if widget destroyed
@@ -705,6 +708,7 @@ def mount_insight_panel(
 
     run_btn = ttk.Button(controls, text="Get AI Insight", style="Accent.TButton")
     remote_block = {"active": False}
+    insight_busy = {"active": False}
 
     def _remote_pending() -> bool:
         settings = assistant_state["settings"]
@@ -832,17 +836,20 @@ def mount_insight_panel(
         persist_assistant({"model": model})
 
         def on_start() -> None:
+            insight_busy["active"] = True
             machine = "your machine" if not remote_warning else "the configured host"
             status_var.set(f"Analyzing… (Ollama is thinking on {machine})")
             set_busy(True)
             show_result("")
 
         def on_success(text: str) -> None:
+            insight_busy["active"] = False
             status_var.set("Done.")
             set_busy(False)
             show_result(text)
 
         def on_error(message: str) -> None:
+            insight_busy["active"] = False
             status_var.set("Could not complete insight.")
             set_busy(False)
             show_result(message)
@@ -874,6 +881,7 @@ def mount_insight_panel(
                 parent.winfo_toplevel(),
                 settings=dict(assistant_state["settings"]),
                 set_status=status_var.set,
+                may_update_status=lambda: not insight_busy["active"],
             )
 
         setattr(parent, "trigger_visibility_warmup", trigger_visibility_warmup)
