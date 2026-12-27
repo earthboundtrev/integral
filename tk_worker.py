@@ -206,9 +206,10 @@ def run_async(
             result = worker()
         except Exception as exc:
             if on_error is not None:
+                captured_exc = exc
 
                 def deliver_err() -> None:
-                    gate.deliver(lambda: on_error(exc))
+                    gate.deliver(lambda: on_error(captured_exc))
 
                 bridge.post(deliver_err)
             return

@@ -166,6 +166,110 @@ class TkWorkerBridgeTests(unittest.TestCase):
 
 
 class RunAsyncModuleTests(unittest.TestCase):
+    def test_run_async_failure_calls_on_error_on_tk_thread(self) -> None:
+        root = create_tk_root(withdraw=True)
+        self.addCleanup(lambda: (close_bridge(root), root.destroy()))
+        errors: list[tuple[BaseException, int]] = []
+
+        def fail() -> None:
+            raise RuntimeError("worker failed")
+
+        def on_error(exc: BaseException) -> None:
+            errors.append((exc, threading.get_ident()))
+
+        handle = run_async(root, fail, on_error=on_error)
+        self.assertTrue(pump_tk_until(root, lambda: bool(errors), timeout_s=2.0))
+        handle.thread.join(timeout=2.0)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0][0], RuntimeError)
+        self.assertEqual(str(errors[0][0]), "worker failed")
+        self.assertEqual(errors[0][1], threading.get_ident())
+
+    def test_personal_dev_tracker_run_async_failure_calls_on_error(self) -> None:
+        import personal_dev_tracker as pdt
+
+        root = create_tk_root(withdraw=True)
+        self.addCleanup(lambda: (close_bridge(root), root.destroy()))
+        errors: list[BaseException] = []
+
+        def fail() -> None:
+            raise ValueError("pdt worker failed")
+
+        handle = pdt.run_async(root, fail, on_error=errors.append)
+        self.assertTrue(pump_tk_until(root, lambda: bool(errors), timeout_s=2.0))
+        handle.thread.join(timeout=2.0)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], ValueError)
+
+    def test_failed_insight_panel_reenables_button_and_shows_error(self) -> None:
+        from datetime import datetime
+        from tkinter import ttk
+        from unittest.mock import patch
+
+        import ai_insights
+        from theme import get_theme
+
+        root = create_tk_root(withdraw=True)
+        self.addCleanup(lambda: (close_bridge(root), root.destroy()))
+        frame = ttk.Frame(root)
+        frame.pack()
+        root.update()
+
+        today = datetime.now().date().strftime("%Y-%m-%d")
+        entries = {
+            today: {
+                "Body & Presence": {
+                    "rating": 7,
+                    "notes": "Walk.",
+                    "checklist": {},
+                    "metrics": {},
+                },
+            },
+        }
+        categories = {"Body & Presence": {"checklist": [], "metrics": []}}
+        run_btn = ai_insights.mount_insight_panel(
+            frame,
+            get_theme(False),
+            entries=entries,
+            categories=categories,
+            app_settings={"assistant": {"host": "http://127.0.0.1:11434", "model": "llama3.2:3b"}},
+        )
+        def _descendants(widget: tk.Misc):
+            for child in widget.winfo_children():
+                yield child
+                yield from _descendants(child)
+
+        texts = [w for w in _descendants(frame) if isinstance(w, tk.Text)]
+        self.assertTrue(texts)
+        result = texts[0]
+
+        def insight_failed_ui() -> bool:
+            if str(run_btn.cget("state")) != str(tk.NORMAL):
+                return False
+            if "connection refused" not in result.get("1.0", tk.END):
+                return False
+            label_text = []
+            for w in _descendants(frame):
+                if w.winfo_class() != "TLabel":
+                    continue
+                try:
+                    label_text.append(str(w.cget("text")))
+                except tk.TclError:
+                    continue
+            joined = " ".join(label_text)
+            return "Could not complete" in joined and "Analyzing" not in joined
+
+        with patch("ai_insights.ollama_installed", return_value=True):
+            with patch(
+                "ai_insights.fetch_insight",
+                side_effect=RuntimeError("Ollama error: connection refused"),
+            ):
+                run_btn.invoke()
+                self.assertTrue(
+                    pump_tk_until(root, insight_failed_ui, timeout_s=3.0),
+                    "insight failure should update status, show error, and re-enable the button",
+                )
+
     def test_personal_dev_tracker_run_async_delegates(self) -> None:
         import personal_dev_tracker as pdt
 
