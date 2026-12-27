@@ -225,6 +225,9 @@ class GraphWindow:
             notebook.select(self._tab_index["ratings"])
         elif "dashboard" in self._tab_index:
             notebook.select(self._tab_index["dashboard"])
+        warm_fn = getattr(self, "_maybe_warm_ai_insight_tab", None)
+        if callable(warm_fn):
+            warm_fn()
 
     def _schedule_deferred_graph_build(self, entries: dict, initial_tab: str | None) -> None:
         indicator = getattr(self.window, "_deferred_busy_indicator", None)
@@ -873,7 +876,20 @@ class GraphWindow:
             default_days=7,
             app_settings=getattr(self._tracker, "settings", None) if self._tracker is not None else self._app_settings,
             on_assistant_settings_changed=_persist_assistant,
+            visibility_warmup="signal",
         )
+
+        def _maybe_warm_ai_tab(_event=None) -> None:
+            if "ai_insight" not in self._tab_index:
+                return
+            if notebook.index(notebook.select()) != self._tab_index["ai_insight"]:
+                return
+            trigger = getattr(tab, "trigger_visibility_warmup", None)
+            if callable(trigger):
+                trigger()
+
+        notebook.bind("<<NotebookTabChanged>>", _maybe_warm_ai_tab, add="+")
+        self._maybe_warm_ai_insight_tab = _maybe_warm_ai_tab
 
 
 def open_graphs(

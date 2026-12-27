@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import date, datetime, timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import journal
-from ollama_failures import OllamaEmptyResponse, ollama_failure_runtime_error
+from ollama_failures import (
+    OllamaEmptyResponse,
+    OllamaFailureKind,
+    is_connect_failure,
+    ollama_failure_message,
+    ollama_failure_runtime_error,
+    user_message_for_failure,
+)
 from ollama_client import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MODEL,
@@ -203,6 +211,74 @@ INSIGHT_KINDS: dict[str, dict[str, str | int]] = {
 
 INSIGHT_KIND_ORDER = list(INSIGHT_KINDS.keys())
 PERIOD_DAY_OPTIONS = ("1", "7", "30")
+
+_warmup_session_started = False
+_warmup_session_lock = threading.Lock()
+
+
+def reset_assistant_warmup_for_tests() -> None:
+    """Allow warm-up to run again (tests only)."""
+    global _warmup_session_started
+    with _warmup_session_lock:
+        _warmup_session_started = False
+
+
+def notify_assistant_panel_visible(
+    root,
+    *,
+    settings: dict[str, Any],
+    set_status: Callable[[str], None],
+    may_update_status: Callable[[], bool] | None = None,
+) -> None:
+    """Start at most one background Ollama warm-up per app session when the panel is shown."""
+    global _warmup_session_started
+    if not ollama_installed():
+        return
+    assistant = normalize_assistant_settings({"assistant": settings})
+    if remote_host_requires_confirmation(
+        assistant["host"],
+        assistant.get("confirmed_remote_hosts"),
+    ):
+        return
+
+    with _warmup_session_lock:
+        if _warmup_session_started:
+            return
+        _warmup_session_started = True
+
+    host = assistant["host"]
+    model = assistant["model"]
+    keep_alive = assistant["keep_alive"]
+    confirmed = assistant.get("confirmed_remote_hosts")
+
+    def worker() -> None:
+        status_message = "Ready."
+        try:
+            ensure_remote_host_confirmed(host, confirmed)
+            client = get_ollama_client(host)
+            ollama_chat(
+                client,
+                model=model,
+                messages=[{"role": "user", "content": "."}],
+                keep_alive=keep_alive,
+            )
+        except Exception as exc:  # noqa: BLE001
+            status_message = ollama_failure_message(exc, model=model)
+
+        def apply() -> None:
+            if may_update_status is not None and not may_update_status():
+                return
+            try:
+                set_status(status_message)
+            except Exception:  # noqa: BLE001 — Tcl if widget destroyed
+                pass
+
+        try:
+            root.after(0, apply)
+        except Exception:  # noqa: BLE001
+            pass
+
+    start_ollama_daemon(worker, name="ollama-warmup")
 
 
 def ollama_installed() -> bool:
@@ -528,6 +604,7 @@ def mount_insight_panel(
     default_days: int = 7,
     app_settings: dict | None = None,
     on_assistant_settings_changed: Callable[[dict], None] | None = None,
+    visibility_warmup: Literal["off", "signal"] = "off",
 ):
     """Classic Tkinter panel: options, status, scrollable result. Returns primary action button."""
     import tkinter as tk
@@ -568,11 +645,11 @@ def mount_insight_panel(
         if on_assistant_settings_changed is not None:
             on_assistant_settings_changed({"assistant": assistant_state["settings"]})
 
-    days_var = tk.StringVar(value=str(default_days))
+    days_var = tk.StringVar(parent, value=str(default_days))
     default_kind = "day_scanner" if default_days == 1 else "weekly_review"
-    kind_var = tk.StringVar(value=str(INSIGHT_KINDS[default_kind]["label"]))
+    kind_var = tk.StringVar(parent, value=str(INSIGHT_KINDS[default_kind]["label"]))
     saved_model = assistant_state["settings"]["model"]
-    model_var = tk.StringVar(value=saved_model)
+    model_var = tk.StringVar(parent, value=saved_model)
 
     ttk.Label(controls, text="Period").pack(side=tk.LEFT)
     days_combo = ttk.Combobox(
@@ -614,12 +691,37 @@ def mount_insight_panel(
     model_combo.pack(side=tk.LEFT, padx=(6, 14))
 
     status_var = tk.StringVar(
+        parent,
         value="Ready."
         if ollama_installed()
-        else "Optional: pip install ollama, start Ollama, then pull a small model."
+        else "Optional: pip install ollama, start Ollama, then pull a small model.",
     )
     status = ttk.Label(parent, textvariable=status_var, style="Muted.TLabel", padding=(12, 0))
     status.pack(fill=tk.X)
+    # Windows Tk drops unattached Tcl variables; tie vars to the panel (#540, #501).
+    panel_string_vars = (days_var, kind_var, model_var, status_var)
+    parent._integral_insight_panel_vars = panel_string_vars  # type: ignore[attr-defined]
+    status._status_var = status_var  # type: ignore[attr-defined]
+    days_combo._text_var = days_var  # type: ignore[attr-defined]
+    kind_combo._text_var = kind_var  # type: ignore[attr-defined]
+    model_combo._text_var = model_var  # type: ignore[attr-defined]
+
+    def _sync_status_label() -> None:
+        """Re-bind status textvariable (Windows ttk can keep a dead PY_VAR name)."""
+        try:
+            if status.winfo_exists():
+                status.configure(textvariable=status_var)
+        except tk.TclError:
+            pass
+
+    def _set_panel_status(message: str) -> None:
+        try:
+            status_var.set(message)
+            _sync_status_label()
+        except tk.TclError:
+            pass
+
+    _sync_status_label()
 
     result = scrolledtext.ScrolledText(parent, wrap=tk.WORD, font=("Helvetica", 11), height=22)
     result.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 12))
@@ -638,6 +740,7 @@ def mount_insight_panel(
 
     run_btn = ttk.Button(controls, text="Get AI Insight", style="Accent.TButton")
     remote_block = {"active": False}
+    insight_busy = {"active": False}
 
     def _remote_pending() -> bool:
         settings = assistant_state["settings"]
@@ -689,7 +792,7 @@ def mount_insight_panel(
         btn_row.pack(anchor="e", padx=10, pady=(0, 8))
 
         def on_cancel(_event=None) -> None:
-            status_var.set("Remote Ollama host not confirmed.")
+            _set_panel_status("Remote Ollama host not confirmed.")
             remote_block["active"] = True
             set_busy(True)
 
@@ -700,7 +803,7 @@ def mount_insight_panel(
                 confirmed.append(host_value)
             persist_assistant({"confirmed_remote_hosts": confirmed})
             _destroy_confirm_bar()
-            status_var.set("Ready.")
+            _set_panel_status("Ready.")
             _refresh_model_list()
 
         cancel_btn = ttk.Button(btn_row, text="Cancel", command=on_cancel)
@@ -722,27 +825,42 @@ def mount_insight_panel(
         result.insert(tk.END, text)
         result.config(state=tk.DISABLED)
 
+    def _apply_idle_panel_status(message: str) -> None:
+        if insight_busy["active"]:
+            return
+        _set_panel_status(message)
+
     def _refresh_model_list() -> None:
         if not ollama_installed():
             return
         settings = assistant_state["settings"]
+        panel_root = parent.winfo_toplevel()
 
         def worker() -> None:
+            names: list[str] = []
+            list_error: BaseException | None = None
             try:
                 client = get_ollama_client(settings["host"])
                 names = list_installed_models(client)
-            except Exception:
-                names = []
+            except Exception as exc:  # noqa: BLE001
+                list_error = exc
 
             def apply() -> None:
                 try:
                     if names and model_combo.winfo_exists():
                         model_combo.configure(values=names)
                 except tk.TclError:
-                    return
+                    pass
+                if list_error is not None and is_connect_failure(list_error):
+                    _apply_idle_panel_status(
+                        user_message_for_failure(
+                            OllamaFailureKind.NOT_RUNNING,
+                            model=settings["model"],
+                        )
+                    )
 
             try:
-                parent.winfo_toplevel().after(0, apply)
+                panel_root.after(0, apply)
             except tk.TclError:
                 pass
 
@@ -765,18 +883,21 @@ def mount_insight_panel(
         persist_assistant({"model": model})
 
         def on_start() -> None:
+            insight_busy["active"] = True
             machine = "your machine" if not remote_warning else "the configured host"
-            status_var.set(f"Analyzing… (Ollama is thinking on {machine})")
+            _set_panel_status(f"Analyzing… (Ollama is thinking on {machine})")
             set_busy(True)
             show_result("")
 
         def on_success(text: str) -> None:
-            status_var.set("Done.")
+            insight_busy["active"] = False
+            _set_panel_status("Done.")
             set_busy(False)
             show_result(text)
 
         def on_error(message: str) -> None:
-            status_var.set("Could not complete insight.")
+            insight_busy["active"] = False
+            _set_panel_status("Could not complete insight.")
             set_busy(False)
             show_result(message)
 
@@ -799,6 +920,19 @@ def mount_insight_panel(
 
     run_btn.config(command=on_click)
     run_btn.pack(side=tk.LEFT)
+
+    if visibility_warmup == "signal":
+
+        def trigger_visibility_warmup() -> None:
+            notify_assistant_panel_visible(
+                parent.winfo_toplevel(),
+                settings=dict(assistant_state["settings"]),
+                set_status=_set_panel_status,
+                may_update_status=lambda: not insight_busy["active"],
+            )
+
+        setattr(parent, "trigger_visibility_warmup", trigger_visibility_warmup)
+
     return run_btn
 
 
@@ -841,7 +975,15 @@ def show_insight_dialog(
         default_days=default_days,
         app_settings=app_settings,
         on_assistant_settings_changed=on_assistant_settings_changed,
+        visibility_warmup="signal",
     )
+
+    def _warm_on_dialog_map(_event=None) -> None:
+        trigger = getattr(body, "trigger_visibility_warmup", None)
+        if callable(trigger):
+            trigger()
+
+    dialog.bind("<Map>", _warm_on_dialog_map, add="+")
     from ui_accent import wire_dialog_accent_keys
 
     wire_dialog_accent_keys(dialog, run_btn, cancel_btn=close_btn)
