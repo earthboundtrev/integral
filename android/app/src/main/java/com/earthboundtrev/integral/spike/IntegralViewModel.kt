@@ -83,6 +83,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingImportPassphrase: String? = null
     private var importExitSnapshot: Pair<PhoneLocalState, String>? = null
     private var importMergePersisted: Boolean = false
+    private val openTabState = IntegralOpenTabState()
     var isInteractive: () -> Boolean = { true }
 
     fun beginSafPicker() {
@@ -203,9 +204,10 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         activePassphrase = passphrase
         val peers = pairingStore.listPinnedDesktops(passphrase)
         val peer = peers.firstOrNull()
+        val initialTab = openTabState.consumePendingForUnlock()
         _uiState.value = UiState.Main(
             state = snapshot,
-            selectedTab = MainTab.Capture,
+            selectedTab = initialTab,
             syncMessage = null,
             importInProgress = false,
             pairedDesktopLabel = peer?.let { "${it.displayName} · ${SyncNetCopy.formatShortFingerprint(it.certFingerprint)}" },
@@ -220,6 +222,21 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         val current = _uiState.value
         if (current is UiState.Main && !current.importInProgress) {
             _uiState.value = current.copy(selectedTab = tab)
+        }
+    }
+
+    /**
+     * Stores a reminder navigation target until unlock, or switches tab when already open (#479).
+     */
+    fun deliverOpenTabFromIntent(tab: MainTab) {
+        val current = _uiState.value
+        val immediate = openTabState.onReminderTab(
+            tab = tab,
+            isUnlockedMain = current is UiState.Main,
+            importInProgress = (current as? UiState.Main)?.importInProgress == true,
+        )
+        if (immediate != null) {
+            selectTab(immediate)
         }
     }
 

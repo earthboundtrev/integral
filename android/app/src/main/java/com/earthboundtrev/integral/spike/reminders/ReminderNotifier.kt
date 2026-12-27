@@ -41,6 +41,7 @@ object ReminderNotifier {
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setContentIntent(ReminderTabNavigation.buildReminderContentPendingIntent(context))
       .setAutoCancel(true)
       .setOnlyAlertOnce(true)
       .build()
