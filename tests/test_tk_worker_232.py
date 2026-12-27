@@ -293,10 +293,38 @@ class RunAsyncModuleTests(unittest.TestCase):
                 )
             return rows
 
+        def _find_status_label() -> tk.Misc | None:
+            for w in _descendants(frame):
+                if getattr(w, "_status_var", None) is not None:
+                    return w
+            return None
+
+        def _status_label_diagnostics() -> dict[str, object]:
+            label = _find_status_label()
+            if label is None:
+                return {"found": False}
+            pinned_var = label._status_var
+            rows = [row for row in _collect_label_rows() if row["textvariable"]]
+            status_row = next(
+                (
+                    row
+                    for row in rows
+                    if row["textvariable"] == str(label.cget("textvariable"))
+                ),
+                {},
+            )
+            return {
+                "found": True,
+                "pinned_get": str(pinned_var.get()),
+                "row": status_row,
+                "display": _label_display_text(label),
+            }
+
         def _diagnostics() -> str:
             labels = _collect_label_rows()
             return (
                 f"button_state={run_btn.cget('state')!r}\n"
+                f"status_label={_status_label_diagnostics()!r}\n"
                 f"status_updates={status_updates!r}\n"
                 f"tlabels={labels!r}\n"
                 f"result_text={result.get('1.0', tk.END)!r}"
@@ -314,37 +342,21 @@ class RunAsyncModuleTests(unittest.TestCase):
             result_text = result.get("1.0", tk.END)
             if "connection refused" not in result_text:
                 failures.append("result missing connection refused")
-            labels = _collect_label_rows()
-            displays = [row["display"] for row in labels]
-            status_lines = [
-                s
-                for s in status_updates
-                if any(
-                    hint in s
-                    for hint in (
-                        "Analyzing",
-                        "Could not complete",
-                        "Ready",
-                        "Done",
-                        "Optional:",
-                    )
-                )
-            ]
-            status_sources = status_lines + displays
-            if not any(
-                "Could not complete insight." in source for source in status_sources
-            ):
+            status_label = _find_status_label()
+            if status_label is None:
+                failures.append("status label missing _status_var pin")
+                return (False, failures)
+            visible_status = _label_display_text(status_label)
+            if "Could not complete insight." not in visible_status:
                 failures.append(
-                    "status missing exact message "
+                    "status label not showing failure text "
                     f"'Could not complete insight.' "
-                    f"(status_lines={status_lines!r}, displays={displays!r})"
+                    f"(status_label={_status_label_diagnostics()!r})"
                 )
-            if status_lines and status_lines[-1].startswith("Analyzing"):
+            if visible_status.startswith("Analyzing"):
                 failures.append(
-                    f"still analyzing (last status_lines={status_lines[-1]!r})"
+                    f"status label still analyzing ({visible_status!r})"
                 )
-            elif any("Analyzing" in text for text in displays):
-                failures.append(f"still analyzing (displays={displays!r})")
             return (not failures, failures)
 
         import os
