@@ -7,7 +7,14 @@ from datetime import date, datetime, timedelta
 from typing import Any, Callable, Literal
 
 import journal
-from ollama_failures import OllamaEmptyResponse, ollama_failure_message, ollama_failure_runtime_error
+from ollama_failures import (
+    OllamaEmptyResponse,
+    OllamaFailureKind,
+    is_connect_failure,
+    ollama_failure_message,
+    ollama_failure_runtime_error,
+    user_message_for_failure,
+)
 from ollama_client import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MODEL,
@@ -793,27 +800,45 @@ def mount_insight_panel(
         result.insert(tk.END, text)
         result.config(state=tk.DISABLED)
 
+    def _apply_idle_panel_status(message: str) -> None:
+        if insight_busy["active"]:
+            return
+        try:
+            status_var.set(message)
+        except tk.TclError:
+            pass
+
     def _refresh_model_list() -> None:
         if not ollama_installed():
             return
         settings = assistant_state["settings"]
+        panel_root = parent.winfo_toplevel()
 
         def worker() -> None:
+            names: list[str] = []
+            list_error: BaseException | None = None
             try:
                 client = get_ollama_client(settings["host"])
                 names = list_installed_models(client)
-            except Exception:
-                names = []
+            except Exception as exc:  # noqa: BLE001
+                list_error = exc
 
             def apply() -> None:
                 try:
                     if names and model_combo.winfo_exists():
                         model_combo.configure(values=names)
                 except tk.TclError:
-                    return
+                    pass
+                if list_error is not None and is_connect_failure(list_error):
+                    _apply_idle_panel_status(
+                        user_message_for_failure(
+                            OllamaFailureKind.NOT_RUNNING,
+                            model=settings["model"],
+                        )
+                    )
 
             try:
-                parent.winfo_toplevel().after(0, apply)
+                panel_root.after(0, apply)
             except tk.TclError:
                 pass
 

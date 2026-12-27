@@ -136,6 +136,92 @@ def test_no_warmup_when_remote_host_unconfirmed():
     root.destroy()
 
 
+def _panel_status_text(parent) -> str:
+    from tkinter import ttk
+
+    for widget in parent.winfo_children():
+        if isinstance(widget, ttk.Label):
+            textvar = widget.cget("textvariable")
+            if textvar:
+                return str(parent.getvar(textvar))
+    return ""
+
+
+def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch):
+    """Model list holds the single-flight slot; status must update on list failure, not after warm-up."""
+    import ollama_client as oc
+    from tkinter import ttk
+
+    from theme import get_theme
+
+    connect_seconds = 2.0
+    monkeypatch.setattr(oc, "OLLAMA_CONNECT_TIMEOUT_SECONDS", connect_seconds)
+
+    client = MagicMock()
+    list_started = threading.Event()
+
+    def list_hangs():
+        list_started.set()
+        time.sleep(connect_seconds + 0.05)
+        raise httpx.ConnectTimeout("timeout", request=MagicMock())
+
+    client.list.side_effect = list_hangs
+
+    def _chat_stream(**_kwargs):
+        yield {"message": {"content": "x"}}
+
+    client.chat.side_effect = _chat_stream
+
+    root = create_tk_root()
+    _immediate_after(root)
+    body = ttk.Frame(root)
+    expected = user_message_for_failure(OllamaFailureKind.NOT_RUNNING, model=DEFAULT_MODEL)
+
+    def model_list_sync_warm_async(target, *, name="ollama-worker"):
+        if name == "ollama-model-list":
+            target()
+            placeholder = threading.Thread(target=lambda: None, daemon=True, name=name)
+            return placeholder
+        worker = threading.Thread(target=target, daemon=True, name=name)
+        worker.start()
+        return worker
+
+    started = time.monotonic()
+    with patch("ai_insights.ollama_installed", return_value=True):
+        with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch("ai_insights.start_ollama_daemon", side_effect=model_list_sync_warm_async):
+                mount_insight_panel(
+                    body,
+                    get_theme(False),
+                    entries={},
+                    categories={},
+                    app_settings={
+                        "assistant": {
+                            "host": DEFAULT_OLLAMA_HOST,
+                            "model": DEFAULT_MODEL,
+                        }
+                    },
+                    visibility_warmup="signal",
+                )
+                body.trigger_visibility_warmup()
+                assert list_started.wait(timeout=1.0)
+
+                saw = False
+                elapsed = 0.0
+                while time.monotonic() - started < 5.5:
+                    root.update()
+                    time.sleep(0.02)
+                    if _panel_status_text(body) == expected:
+                        saw = True
+                        elapsed = time.monotonic() - started
+                        break
+
+    assert saw, f"expected {expected!r}, got {_panel_status_text(body)!r}"
+    assert elapsed < 5.5
+    assert elapsed < connect_seconds + 1.0
+    root.destroy()
+
+
 def test_warmup_ollama_not_running_updates_status_within_five_seconds():
     settings = normalize_assistant_settings({"assistant": {}})
     root = create_tk_root()
