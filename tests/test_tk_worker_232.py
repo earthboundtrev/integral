@@ -381,33 +381,43 @@ class RunAsyncModuleTests(unittest.TestCase):
         timeout_s = 5.0 if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1" else 3.0
 
         with patch.object(tk.StringVar, "set", _track_stringvar_set):
-            run_btn = ai_insights.mount_insight_panel(
-                frame,
-                get_theme(False),
-                entries=entries,
-                categories=categories,
-                app_settings={
-                    "assistant": {"host": "http://127.0.0.1:11434", "model": "llama3.2:3b"}
-                },
-            )
+            with patch("ai_insights.ollama_installed", return_value=True):
+                with patch("ai_insights.list_installed_models", return_value=[]):
+                    run_btn = ai_insights.mount_insight_panel(
+                        frame,
+                        get_theme(False),
+                        entries=entries,
+                        categories=categories,
+                        app_settings={
+                            "assistant": {
+                                "host": "http://127.0.0.1:11434",
+                                "model": "llama3.2:3b",
+                            }
+                        },
+                    )
             texts = [w for w in _descendants(frame) if isinstance(w, tk.Text)]
             self.assertTrue(texts)
             result = texts[0]
 
             with patch("ai_insights.ollama_installed", return_value=True):
-                with patch(
-                    "ai_insights.fetch_insight",
-                    side_effect=RuntimeError("Ollama error: connection refused"),
-                ):
-                    run_btn.invoke()
-                    pumped = pump_tk_until(root, insight_failed_ui, timeout_s=timeout_s)
-                    ok, failures = _insight_failure_checks()
-                    if not pumped or not ok:
-                        self.fail(
-                            "insight failure should update status, show error, and "
-                            f"re-enable the button; failures={failures!r}\n"
-                            f"{_diagnostics()}"
+                with patch("ai_insights.list_installed_models", return_value=[]):
+                    with patch(
+                        "ai_insights.fetch_insight",
+                        side_effect=RuntimeError(
+                            "Ollama error: connection refused"
+                        ),
+                    ):
+                        run_btn.invoke()
+                        pumped = pump_tk_until(
+                            root, insight_failed_ui, timeout_s=timeout_s
                         )
+                        ok, failures = _insight_failure_checks()
+                        if not pumped or not ok:
+                            self.fail(
+                                "insight failure should update status, show error, and "
+                                f"re-enable the button; failures={failures!r}\n"
+                                f"{_diagnostics()}"
+                            )
 
     def test_personal_dev_tracker_run_async_delegates(self) -> None:
         import personal_dev_tracker as pdt
