@@ -568,11 +568,12 @@ def mount_insight_panel(
         if on_assistant_settings_changed is not None:
             on_assistant_settings_changed({"assistant": assistant_state["settings"]})
 
-    days_var = tk.StringVar(value=str(default_days))
+    var_master = parent.winfo_toplevel()
+    days_var = tk.StringVar(var_master, value=str(default_days))
     default_kind = "day_scanner" if default_days == 1 else "weekly_review"
-    kind_var = tk.StringVar(value=str(INSIGHT_KINDS[default_kind]["label"]))
+    kind_var = tk.StringVar(var_master, value=str(INSIGHT_KINDS[default_kind]["label"]))
     saved_model = assistant_state["settings"]["model"]
-    model_var = tk.StringVar(value=saved_model)
+    model_var = tk.StringVar(var_master, value=saved_model)
 
     ttk.Label(controls, text="Period").pack(side=tk.LEFT)
     days_combo = ttk.Combobox(
@@ -617,18 +618,29 @@ def mount_insight_panel(
     setattr(model_combo, "_model_var", model_var)
 
     status_var = tk.StringVar(
+        var_master,
         value="Ready."
         if ollama_installed()
-        else "Optional: pip install ollama, start Ollama, then pull a small model."
+        else "Optional: pip install ollama, start Ollama, then pull a small model.",
     )
-    status = ttk.Label(parent, style="Muted.TLabel", padding=(12, 0))
+    status = ttk.Label(
+        parent,
+        textvariable=status_var,
+        style="Muted.TLabel",
+        padding=(12, 0),
+    )
     setattr(status, "_status_var", status_var)
+    setattr(parent, "_insight_status_var", status_var)
     status.pack(fill=tk.X)
 
     def set_status(message: str) -> None:
         status_var.set(message)
         try:
-            status.configure(text=message)
+            status.configure(textvariable=status_var)
+        except tk.TclError:
+            pass
+        try:
+            status.update_idletasks()
         except tk.TclError:
             pass
 

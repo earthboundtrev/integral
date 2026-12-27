@@ -227,13 +227,6 @@ class RunAsyncModuleTests(unittest.TestCase):
             },
         }
         categories = {"Body & Presence": {"checklist": [], "metrics": []}}
-        status_updates: list[str] = []
-        _orig_stringvar_set = tk.StringVar.set
-
-        def _track_stringvar_set(self, value, *args, **kwargs):  # noqa: ANN001
-            status_updates.append(str(value))
-            return _orig_stringvar_set(self, value, *args, **kwargs)
-
         def _descendants(widget: tk.Misc):
             for child in widget.winfo_children():
                 yield child
@@ -245,6 +238,10 @@ class RunAsyncModuleTests(unittest.TestCase):
             pinned = getattr(label, "_status_var", None)
             if pinned is not None:
                 try:
+                    label.configure(textvariable=pinned)
+                except tk.TclError:
+                    pass
+                try:
                     label.update_idletasks()
                 except tk.TclError:
                     pass
@@ -254,6 +251,11 @@ class RunAsyncModuleTests(unittest.TestCase):
                         return text
                 except tk.TclError:
                     pass
+                try:
+                    return str(label.getvar(pinned._name))
+                except tk.TclError:
+                    pass
+                return ""
             try:
                 var_name = str(label.cget("textvariable"))
             except tk.TclError:
@@ -311,30 +313,34 @@ class RunAsyncModuleTests(unittest.TestCase):
                     return w
             return None
 
+        def _read_getvar(label: tk.Misc, var_name: str) -> str:
+            if not var_name:
+                return "<no binding>"
+            try:
+                return str(label.getvar(var_name))
+            except tk.TclError as exc:
+                return f"<TclError: {exc}>"
+
         def _status_label_diagnostics() -> dict[str, object]:
             label = _find_status_label()
             if label is None:
                 return {"found": False}
             pinned_var = label._status_var
-            rows = [row for row in _collect_label_rows() if row["textvariable"]]
-            status_row = next(
-                (
-                    row
-                    for row in rows
-                    if row["textvariable"] == str(label.cget("textvariable"))
-                ),
-                {},
-            )
+            try:
+                bound_name = str(label.cget("textvariable"))
+            except tk.TclError:
+                bound_name = ""
             try:
                 cget_text = str(label.cget("text"))
             except tk.TclError:
                 cget_text = ""
             return {
                 "found": True,
-                "pinned_get": str(pinned_var.get()),
+                "pinned_tcl_name": pinned_var._name,
+                "bound_textvariable": bound_name,
                 "cget_text": cget_text,
-                "row": status_row,
                 "display": _label_display_text(label),
+                "getvar_bound_name": _read_getvar(label, bound_name),
             }
 
         def _diagnostics() -> str:
@@ -342,7 +348,6 @@ class RunAsyncModuleTests(unittest.TestCase):
             return (
                 f"button_state={run_btn.cget('state')!r}\n"
                 f"status_label={_status_label_diagnostics()!r}\n"
-                f"status_updates={status_updates!r}\n"
                 f"tlabels={labels!r}\n"
                 f"result_text={result.get('1.0', tk.END)!r}"
             )
@@ -380,44 +385,39 @@ class RunAsyncModuleTests(unittest.TestCase):
 
         timeout_s = 5.0 if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1" else 3.0
 
-        with patch.object(tk.StringVar, "set", _track_stringvar_set):
-            with patch("ai_insights.ollama_installed", return_value=True):
-                with patch("ai_insights.list_installed_models", return_value=[]):
-                    run_btn = ai_insights.mount_insight_panel(
-                        frame,
-                        get_theme(False),
-                        entries=entries,
-                        categories=categories,
-                        app_settings={
-                            "assistant": {
-                                "host": "http://127.0.0.1:11434",
-                                "model": "llama3.2:3b",
-                            }
-                        },
-                    )
-            texts = [w for w in _descendants(frame) if isinstance(w, tk.Text)]
-            self.assertTrue(texts)
-            result = texts[0]
+        with patch("ai_insights.ollama_installed", return_value=True):
+            with patch("ai_insights.list_installed_models", return_value=[]):
+                run_btn = ai_insights.mount_insight_panel(
+                    frame,
+                    get_theme(False),
+                    entries=entries,
+                    categories=categories,
+                    app_settings={
+                        "assistant": {
+                            "host": "http://127.0.0.1:11434",
+                            "model": "llama3.2:3b",
+                        }
+                    },
+                )
+        texts = [w for w in _descendants(frame) if isinstance(w, tk.Text)]
+        self.assertTrue(texts)
+        result = texts[0]
 
-            with patch("ai_insights.ollama_installed", return_value=True):
-                with patch("ai_insights.list_installed_models", return_value=[]):
-                    with patch(
-                        "ai_insights.fetch_insight",
-                        side_effect=RuntimeError(
-                            "Ollama error: connection refused"
-                        ),
-                    ):
-                        run_btn.invoke()
-                        pumped = pump_tk_until(
-                            root, insight_failed_ui, timeout_s=timeout_s
+        with patch("ai_insights.ollama_installed", return_value=True):
+            with patch("ai_insights.list_installed_models", return_value=[]):
+                with patch(
+                    "ai_insights.fetch_insight",
+                    side_effect=RuntimeError("Ollama error: connection refused"),
+                ):
+                    run_btn.invoke()
+                    pumped = pump_tk_until(root, insight_failed_ui, timeout_s=timeout_s)
+                    ok, failures = _insight_failure_checks()
+                    if not pumped or not ok:
+                        self.fail(
+                            "insight failure should update status, show error, and "
+                            f"re-enable the button; failures={failures!r}\n"
+                            f"{_diagnostics()}"
                         )
-                        ok, failures = _insight_failure_checks()
-                        if not pumped or not ok:
-                            self.fail(
-                                "insight failure should update status, show error, and "
-                                f"re-enable the button; failures={failures!r}\n"
-                                f"{_diagnostics()}"
-                            )
 
     def test_personal_dev_tracker_run_async_delegates(self) -> None:
         import personal_dev_tracker as pdt
