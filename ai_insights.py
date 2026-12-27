@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import threading
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
 
 import journal
+from ollama_failures import OllamaEmptyResponse, ollama_failure_runtime_error
 from ollama_client import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MODEL,
@@ -20,6 +20,7 @@ from ollama_client import (
     ollama_chat,
     remote_confirmation_message,
     remote_host_requires_confirmation,
+    start_ollama_daemon,
 )
 from theme import style_text_widget
 MAX_NOTE_CHARS = 140
@@ -442,16 +443,12 @@ def fetch_insight(
     confirmed_remote_hosts: list[str] | None = None,
 ) -> str:
     """Blocking Ollama call. Run off the UI thread."""
+    resolved_model = (model or "").strip() or DEFAULT_MODEL
+
     if not ollama_installed():
-        raise RuntimeError(
-            "The ollama package is not installed.\n\n"
-            "Install with: pip install ollama\n"
-            "Then install Ollama from https://ollama.com and run:\n"
-            f"  ollama pull {model}"
-        )
+        raise ollama_failure_runtime_error(ImportError("ollama"), model=resolved_model)
 
     ensure_remote_host_confirmed(host, confirmed_remote_hosts)
-    resolved_model = (model or "").strip() or DEFAULT_MODEL
 
     try:
         client = get_ollama_client(host)
@@ -461,34 +458,14 @@ def fetch_insight(
             messages=build_chat_messages(context, kind=kind, days=days),
             keep_alive=keep_alive,
         )
-    except ImportError:
-        raise
     except Exception as exc:  # noqa: BLE001
-        raise _friendly_ollama_error(exc, resolved_model, host=host) from exc
+        raise ollama_failure_runtime_error(exc, model=resolved_model) from exc
 
     message = response.get("message") or {}
     content = (message.get("content") or "").strip()
     if not content:
-        raise RuntimeError("Ollama returned an empty response. Try again or choose a different model.")
+        raise ollama_failure_runtime_error(OllamaEmptyResponse(), model=resolved_model)
     return content
-
-
-def _friendly_ollama_error(exc: Exception, model: str, *, host: str = DEFAULT_OLLAMA_HOST) -> RuntimeError:
-    text = str(exc).lower()
-    if "connection" in text or "refused" in text or "connect" in text:
-        return RuntimeError(
-            f"Cannot reach Ollama at {host}.\n\n"
-            "1. Start the Ollama app (or run `ollama serve`)\n"
-            f"2. Pull a small model: ollama pull {model}\n"
-            "3. Try again"
-        )
-    if "not found" in text and "model" in text:
-        return RuntimeError(
-            f"Model '{model}' is not available.\n\n"
-            f"Run: ollama pull {model}\n"
-            "Then try again."
-        )
-    return RuntimeError(f"Ollama error: {exc}")
 
 
 def run_insight_async(
@@ -530,13 +507,14 @@ def run_insight_async(
                 keep_alive=keep_alive,
                 confirmed_remote_hosts=confirmed_remote_hosts,
             )
-            root.after(0, lambda: on_success(result))
+            root.after(0, lambda text=result: on_success(text))
         except Exception as exc:  # noqa: BLE001
-            root.after(0, lambda: on_error(str(exc)))
+            message = str(exc)
+            root.after(0, lambda msg=message: on_error(msg))
 
     if on_start:
         on_start()
-    threading.Thread(target=worker, daemon=True).start()
+    start_ollama_daemon(worker)
 
 
 def mount_insight_panel(
@@ -768,7 +746,7 @@ def mount_insight_panel(
             except tk.TclError:
                 pass
 
-        threading.Thread(target=worker, daemon=True).start()
+        start_ollama_daemon(worker, name="ollama-model-list")
 
     if not _remote_pending():
         _refresh_model_list()

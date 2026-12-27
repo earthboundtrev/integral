@@ -10,7 +10,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("block_non_loopback_sockets")
+
 from ollama_client import (
+    reset_ollama_request_gate_for_tests,
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MODEL,
     DEFAULT_OLLAMA_HOST,
@@ -28,6 +31,13 @@ from ollama_client import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _reset_ollama_request_gate():
+    reset_ollama_request_gate_for_tests()
+    yield
+    reset_ollama_request_gate_for_tests()
 
 
 def _iter_python_sources() -> list[Path]:
@@ -140,10 +150,15 @@ def test_remote_host_requires_confirmation_blocks_requests():
 
 def test_keep_alive_passed_to_ollama_chat():
     client = MagicMock()
-    client.chat.return_value = {"message": {"content": "ok"}}
+
+    def _stream(*_args, **_kwargs):
+        yield {"message": {"content": "ok"}}
+
+    client.chat.side_effect = _stream
     ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}], keep_alive="30m")
     _args, kwargs = client.chat.call_args
     assert kwargs["keep_alive"] == "30m"
+    assert kwargs["stream"] is True
 
 
 def test_insight_header_remote_warning():
@@ -206,7 +221,11 @@ def test_fetch_insight_uses_client_not_module_chat(monkeypatch):
     reset_ollama_client_cache()
 
     client = MagicMock()
-    client.chat.return_value = {"message": {"content": "Insight text"}}
+
+    def _stream(*_args, **_kwargs):
+        yield {"message": {"content": "Insight text"}}
+
+    client.chat.side_effect = _stream
 
     with patch("ai_insights.ollama_installed", return_value=True):
         with patch("ai_insights.get_ollama_client", return_value=client):
@@ -215,3 +234,4 @@ def test_fetch_insight_uses_client_not_module_chat(monkeypatch):
     assert text == "Insight text"
     client.chat.assert_called_once()
     assert client.chat.call_args.kwargs["keep_alive"] == "30m"
+    assert client.chat.call_args.kwargs["stream"] is True
