@@ -136,33 +136,58 @@ def test_no_warmup_when_remote_host_unconfirmed():
     root.destroy()
 
 
-def _panel_status_text(parent) -> str:
-    """Read the insight panel status line as shown in the UI (not a stale Tcl name)."""
-    import tkinter as tk
+def _find_insight_status_label(parent):
     from tkinter import ttk
 
     for widget in parent.winfo_children():
-        if not isinstance(widget, ttk.Label):
-            continue
-        pinned = getattr(widget, "_status_var", None)
-        if pinned is None:
-            continue
-        text = str(pinned.get()).strip()
-        if text:
-            return text
+        if isinstance(widget, ttk.Label) and getattr(widget, "_status_var", None) is not None:
+            return widget
+    return None
+
+
+def _label_visible_text(label) -> str:
+    """What the status label displays (PR #501 / Windows CI pattern)."""
+    import tkinter as tk
+
+    try:
+        var_name = str(label.cget("textvariable"))
+    except tk.TclError:
+        var_name = ""
+    if var_name:
         try:
-            visible = str(widget.cget("text")).strip()
-            if visible:
-                return visible
+            return str(label.getvar(var_name))
         except tk.TclError:
             pass
-        textvar = widget.cget("textvariable")
-        if textvar:
-            try:
-                return str(parent.getvar(textvar))
-            except tk.TclError:
-                return ""
+    try:
+        label.update_idletasks()
+    except tk.TclError:
+        pass
+    try:
+        text = str(label.cget("text"))
+        if text.strip():
+            return text
+    except tk.TclError:
+        pass
     return ""
+
+
+def _panel_status_text(parent) -> str:
+    label = _find_insight_status_label(parent)
+    if label is None:
+        return ""
+    return _label_visible_text(label)
+
+
+def _assert_visible_panel_status(parent, expected: str) -> None:
+    label = _find_insight_status_label(parent)
+    assert label is not None, "insight status label missing"
+    visible = _label_visible_text(label)
+    pinned = getattr(label, "_status_var", None)
+    pinned_text = str(pinned.get()) if pinned is not None else ""
+    assert visible == expected, (
+        f"status label visible text {visible!r} != {expected!r} "
+        f"(pinned.get()={pinned_text!r})"
+    )
 
 
 def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch):
@@ -236,7 +261,8 @@ def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch
                         elapsed = time.monotonic() - started
                         break
 
-    assert saw, f"expected {expected!r}, got {_panel_status_text(body)!r}"
+    assert saw, f"expected {expected!r}, got visible {_panel_status_text(body)!r}"
+    _assert_visible_panel_status(body, expected)
     assert elapsed < 5.5
     assert elapsed < connect_seconds + 1.0
     root.destroy()
@@ -270,7 +296,7 @@ def test_model_list_ollama_connection_error_sets_not_running_status():
                     app_settings={"assistant": {"host": DEFAULT_OLLAMA_HOST}},
                 )
 
-    assert _panel_status_text(body) == expected
+    _assert_visible_panel_status(body, expected)
     root.destroy()
 
 

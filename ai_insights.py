@@ -706,6 +706,23 @@ def mount_insight_panel(
     kind_combo._text_var = kind_var  # type: ignore[attr-defined]
     model_combo._text_var = model_var  # type: ignore[attr-defined]
 
+    def _sync_status_label() -> None:
+        """Re-bind status textvariable (Windows ttk can keep a dead PY_VAR name)."""
+        try:
+            if status.winfo_exists():
+                status.configure(textvariable=status_var)
+        except tk.TclError:
+            pass
+
+    def _set_panel_status(message: str) -> None:
+        try:
+            status_var.set(message)
+            _sync_status_label()
+        except tk.TclError:
+            pass
+
+    _sync_status_label()
+
     result = scrolledtext.ScrolledText(parent, wrap=tk.WORD, font=("Helvetica", 11), height=22)
     result.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 12))
     style_text_widget(result, theme)
@@ -775,7 +792,7 @@ def mount_insight_panel(
         btn_row.pack(anchor="e", padx=10, pady=(0, 8))
 
         def on_cancel(_event=None) -> None:
-            status_var.set("Remote Ollama host not confirmed.")
+            _set_panel_status("Remote Ollama host not confirmed.")
             remote_block["active"] = True
             set_busy(True)
 
@@ -786,7 +803,7 @@ def mount_insight_panel(
                 confirmed.append(host_value)
             persist_assistant({"confirmed_remote_hosts": confirmed})
             _destroy_confirm_bar()
-            status_var.set("Ready.")
+            _set_panel_status("Ready.")
             _refresh_model_list()
 
         cancel_btn = ttk.Button(btn_row, text="Cancel", command=on_cancel)
@@ -811,10 +828,7 @@ def mount_insight_panel(
     def _apply_idle_panel_status(message: str) -> None:
         if insight_busy["active"]:
             return
-        try:
-            status_var.set(message)
-        except tk.TclError:
-            pass
+        _set_panel_status(message)
 
     def _refresh_model_list() -> None:
         if not ollama_installed():
@@ -871,19 +885,19 @@ def mount_insight_panel(
         def on_start() -> None:
             insight_busy["active"] = True
             machine = "your machine" if not remote_warning else "the configured host"
-            status_var.set(f"Analyzing… (Ollama is thinking on {machine})")
+            _set_panel_status(f"Analyzing… (Ollama is thinking on {machine})")
             set_busy(True)
             show_result("")
 
         def on_success(text: str) -> None:
             insight_busy["active"] = False
-            status_var.set("Done.")
+            _set_panel_status("Done.")
             set_busy(False)
             show_result(text)
 
         def on_error(message: str) -> None:
             insight_busy["active"] = False
-            status_var.set("Could not complete insight.")
+            _set_panel_status("Could not complete insight.")
             set_busy(False)
             show_result(message)
 
@@ -913,7 +927,7 @@ def mount_insight_panel(
             notify_assistant_panel_visible(
                 parent.winfo_toplevel(),
                 settings=dict(assistant_state["settings"]),
-                set_status=status_var.set,
+                set_status=_set_panel_status,
                 may_update_status=lambda: not insight_busy["active"],
             )
 
