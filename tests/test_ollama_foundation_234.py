@@ -1,0 +1,306 @@
+"""Assistant foundation: timeouts, failure table, single-flight, privacy (#234)."""
+
+from __future__ import annotations
+
+import logging
+import socket
+import threading
+import time
+from unittest.mock import MagicMock, patch
+
+import httpx
+import pytest
+
+from ollama_client import (
+    DEFAULT_MODEL,
+    DEFAULT_OLLAMA_HOST,
+    OLLAMA_CONNECT_TIMEOUT_SECONDS,
+    OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS,
+    OLLAMA_TURN_TIMEOUT_SECONDS,
+    _consume_chat_stream,
+    ollama_chat,
+    ollama_request_slot,
+    reset_ollama_client_cache,
+    reset_ollama_request_gate_for_tests,
+    start_ollama_daemon,
+)
+from ollama_failures import (
+    OllamaBusyError,
+    OllamaConnectionLost,
+    OllamaFailureKind,
+    OllamaFirstTokenTimeout,
+    OllamaTurnTimeout,
+    classify_ollama_exception,
+    ollama_failure_message,
+    user_message_for_failure,
+)
+
+
+@pytest.fixture
+def ollama_test_reset():
+    reset_ollama_client_cache()
+    reset_ollama_request_gate_for_tests()
+    yield
+    reset_ollama_request_gate_for_tests()
+    reset_ollama_client_cache()
+
+
+def test_timeout_constants():
+    assert OLLAMA_CONNECT_TIMEOUT_SECONDS == 5.0
+    assert OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS == 60.0
+    assert OLLAMA_TURN_TIMEOUT_SECONDS == 120.0
+
+
+@pytest.mark.parametrize(
+    ("exc", "kind"),
+    [
+        (ImportError("ollama"), OllamaFailureKind.PACKAGE_MISSING),
+        (httpx.ConnectError("fail", request=MagicMock()), OllamaFailureKind.NOT_RUNNING),
+        (httpx.ConnectTimeout("fail", request=MagicMock()), OllamaFailureKind.NOT_RUNNING),
+        (OllamaFirstTokenTimeout(), OllamaFailureKind.TIMED_OUT),
+        (OllamaTurnTimeout(), OllamaFailureKind.TIMED_OUT),
+        (OllamaBusyError(), OllamaFailureKind.BUSY),
+        (OllamaConnectionLost(partial_text="partial"), OllamaFailureKind.CONNECTION_LOST),
+    ],
+)
+def test_classify_ollama_exception_types(exc, kind):
+    assert classify_ollama_exception(exc) == kind
+
+
+def test_classify_response_error_404_model():
+    try:
+        from ollama import ResponseError
+    except ImportError:
+        pytest.skip("ollama package not installed")
+    exc = ResponseError("missing", status_code=404)
+    assert classify_ollama_exception(exc) == OllamaFailureKind.MODEL_MISSING
+    message = user_message_for_failure(OllamaFailureKind.MODEL_MISSING, model="llama3.2:3b")
+    assert "ollama pull" in message
+    assert "llama3.2:3b" in message
+
+
+def test_failure_messages_are_one_line_for_table_cases():
+    for kind in (
+        OllamaFailureKind.PACKAGE_MISSING,
+        OllamaFailureKind.NOT_RUNNING,
+        OllamaFailureKind.TIMED_OUT,
+        OllamaFailureKind.BUSY,
+        OllamaFailureKind.CONNECTION_LOST,
+    ):
+        line = user_message_for_failure(kind, model=DEFAULT_MODEL)
+        assert "\n" not in line
+
+
+def test_first_token_timeout_with_mock_clock(monkeypatch):
+    clock = {"t": 0.0}
+
+    def monotonic() -> float:
+        return clock["t"]
+
+    monkeypatch.setattr(time, "monotonic", monotonic)
+    clock["t"] = 0.0
+
+    def slow_stream():
+        clock["t"] = OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS + 1.0
+        yield {"message": {"content": ""}}
+
+    with pytest.raises(OllamaFirstTokenTimeout):
+        _consume_chat_stream(slow_stream(), turn_started=0.0)
+
+
+def test_turn_timeout_with_mock_clock(monkeypatch):
+    clock = {"t": 0.0}
+    turn_start = 0.0
+
+    def monotonic() -> float:
+        return clock["t"]
+
+    monkeypatch.setattr(time, "monotonic", monotonic)
+
+    def stream():
+        clock["t"] = OLLAMA_TURN_TIMEOUT_SECONDS + 1.0
+        yield {"message": {"content": "tok"}}
+
+    with pytest.raises(OllamaTurnTimeout):
+        _consume_chat_stream(stream(), turn_started=turn_start)
+
+
+def test_connection_lost_keeps_partial_text():
+    def stream():
+        yield {"message": {"content": "Hello"}}
+        raise httpx.ReadError("gone", request=MagicMock())
+
+    with pytest.raises(OllamaConnectionLost) as err:
+        _consume_chat_stream(stream(), turn_started=time.monotonic())
+    assert err.value.partial_text == "Hello"
+    ui = ollama_failure_message(err.value, model=DEFAULT_MODEL)
+    assert "Hello" in ui
+    assert "Connection to Ollama lost" in ui
+
+
+def test_connect_failure_surfaces_quickly(ollama_test_reset):
+    client = MagicMock()
+    client.chat.side_effect = httpx.ConnectError("refused", request=MagicMock())
+    with pytest.raises(httpx.ConnectError):
+        ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}])
+    client.chat.assert_called_once()
+
+
+def test_single_flight_second_nonblocking_raises_busy(ollama_test_reset):
+    with ollama_request_slot():
+        with pytest.raises(OllamaBusyError):
+            with ollama_request_slot(blocking=False):
+                pass
+
+
+def test_single_flight_serializes_two_callers(ollama_test_reset):
+    order: list[int] = []
+    barrier = threading.Barrier(2, timeout=5)
+
+    def first():
+        with ollama_request_slot():
+            order.append(1)
+            barrier.wait()
+            time.sleep(0.05)
+            order.append(2)
+
+    def second():
+        barrier.wait()
+        with ollama_request_slot():
+            order.append(3)
+
+    t1 = threading.Thread(target=first)
+    t2 = threading.Thread(target=second)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert order == [1, 2, 3]
+
+
+def test_ollama_workers_are_daemon():
+    thread = start_ollama_daemon(lambda: None)
+    assert thread.daemon is True
+
+
+def test_mid_request_worker_is_daemon_and_join_returns():
+    from tests.conftest import create_tk_root
+
+    started = threading.Event()
+    finished = threading.Event()
+
+    def worker() -> None:
+        started.set()
+        time.sleep(5)
+        finished.set()
+
+    root = create_tk_root()
+    thread = start_ollama_daemon(worker)
+    assert thread.daemon is True
+    started.wait(timeout=2.0)
+    root.destroy()
+    thread.join(timeout=2.0)
+    assert not finished.is_set()
+
+
+def test_fetch_insight_maps_connect_error_without_string_matching(ollama_test_reset, monkeypatch):
+    from ai_insights import fetch_insight
+
+    monkeypatch.setattr("ai_insights.ollama_installed", lambda: True)
+    client = MagicMock()
+    client.chat.side_effect = httpx.ConnectError("x", request=MagicMock())
+    monkeypatch.setattr("ai_insights.get_ollama_client", lambda _host: client)
+
+    with pytest.raises(RuntimeError, match="Ollama is not running"):
+        fetch_insight("ctx", model=DEFAULT_MODEL, host=DEFAULT_OLLAMA_HOST)
+
+
+def test_run_insight_async_reports_error_without_nameerror():
+    from ai_insights import run_insight_async
+    from tests.conftest import create_tk_root
+
+    root = create_tk_root()
+    errors: list[str] = []
+
+    def fake_after(_delay_ms, callback):
+        callback()
+        return "after-id"
+
+    root.after = fake_after  # type: ignore[method-assign]
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("No recent data to analyze. Log a few days first.")
+
+    with patch("ai_insights.collect_recent_context", return_value="ctx"):
+        with patch("ai_insights.fetch_insight", side_effect=boom):
+            run_insight_async(
+                root,
+                entries={},
+                categories={},
+                journal_data=None,
+                fitness_settings=None,
+                days=7,
+                kind="weekly_review",
+                model=DEFAULT_MODEL,
+                on_success=lambda _t: None,
+                on_error=errors.append,
+            )
+
+    assert errors == ["No recent data to analyze. Log a few days first."]
+    root.destroy()
+
+
+def test_assistant_path_does_not_log_journal_text_at_info(caplog, block_non_loopback_sockets):
+    secret = "UNIQUE-JOURNAL-SECRET-234XYZZY"
+    caplog.set_level(logging.INFO)
+    from ai_insights import build_chat_messages, collect_recent_context, fetch_insight
+
+    entries = {
+        "2026-01-01": {
+            "Body & Presence": {
+                "rating": 8,
+                "notes": secret,
+                "checklist": {},
+                "metrics": {},
+            }
+        }
+    }
+    categories = {"Body & Presence": {"checklist": [], "metrics": []}}
+    journal_data = {
+        "entries": [
+            {
+                "id": "j",
+                "entry_date": "2026-01-01",
+                "title": "Reflect",
+                "body": secret,
+                "written_at": "2026-01-01T12:00:00",
+            }
+        ]
+    }
+    ctx = collect_recent_context(entries, categories, journal_data=journal_data, days=7)
+    build_chat_messages(ctx, kind="weekly_review", days=7)
+
+    client = MagicMock()
+
+    def _stream(*_args, **_kwargs):
+        def gen():
+            yield {"message": {"content": "ok"}}
+
+        return gen()
+
+    client.chat.side_effect = _stream
+    with patch("ai_insights.ollama_installed", return_value=True):
+        with patch("ai_insights.get_ollama_client", return_value=client):
+            fetch_insight(ctx, model=DEFAULT_MODEL, host=DEFAULT_OLLAMA_HOST)
+
+    combined = " ".join(rec.getMessage() for rec in caplog.records if rec.levelno >= logging.INFO)
+    assert secret not in combined
+
+
+def test_block_non_loopback_fixture_blocks_remote(block_non_loopback_sockets):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        with pytest.raises(OSError, match="Network blocked"):
+            sock.connect(("203.0.113.10", 11434))
+    finally:
+        sock.close()

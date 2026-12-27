@@ -1,4 +1,4 @@
-"""Shared Ollama client and assistant settings (#233).
+"""Shared Ollama client and assistant settings (#233, #234).
 
 All Ollama traffic uses an explicit host on ``ollama.Client`` — never ``OLLAMA_HOST``.
 """
@@ -6,18 +6,40 @@ All Ollama traffic uses an explicit host on ``ollama.Client`` — never ``OLLAMA
 from __future__ import annotations
 
 import os
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlparse
+
+import httpx
+
+from ollama_failures import (
+    OllamaBusyError,
+    OllamaConnectionLost,
+    OllamaFirstTokenTimeout,
+    OllamaTurnTimeout,
+    is_stream_disconnect,
+)
 
 DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
 DEFAULT_KEEP_ALIVE = "30m"
 DEFAULT_MODEL = "llama3.2:3b"
-OLLAMA_TIMEOUT_SECONDS = 120.0
+
+OLLAMA_CONNECT_TIMEOUT_SECONDS = 5.0
+OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS = 60.0
+OLLAMA_TURN_TIMEOUT_SECONDS = 120.0
+# Backward-compatible alias for the whole-turn budget.
+OLLAMA_TIMEOUT_SECONDS = OLLAMA_TURN_TIMEOUT_SECONDS
 
 LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
 
 _client_host: str | None = None
 _client: Any = None
+
+_request_lock = threading.Lock()
+_request_depth = 0
 
 
 def reset_ollama_client_cache() -> None:
@@ -25,6 +47,40 @@ def reset_ollama_client_cache() -> None:
     global _client_host, _client
     _client_host = None
     _client = None
+
+
+def reset_ollama_request_gate_for_tests() -> None:
+    """Release the in-flight gate (tests only)."""
+    global _request_depth
+    with _request_lock:
+        _request_depth = 0
+
+
+@contextmanager
+def ollama_request_slot(*, blocking: bool = True) -> Iterator[None]:
+    """Ensure at most one Ollama HTTP transaction runs at a time (#234)."""
+    global _request_depth
+    acquired = _request_lock.acquire(blocking=blocking)
+    if not acquired:
+        raise OllamaBusyError()
+    try:
+        _request_depth += 1
+        yield
+    finally:
+        _request_depth -= 1
+        _request_lock.release()
+
+
+def ollama_request_in_flight() -> bool:
+    with _request_lock:
+        return _request_depth > 0
+
+
+def start_ollama_daemon(target: Callable[[], None], *, name: str = "ollama-worker") -> threading.Thread:
+    """Run *target* on a daemon thread so process exit is not blocked (#234)."""
+    thread = threading.Thread(target=target, daemon=True, name=name)
+    thread.start()
+    return thread
 
 
 def validate_host_url(raw: str) -> tuple[str | None, str | None]:
@@ -153,6 +209,15 @@ def ensure_remote_host_confirmed(host: str, confirmed_hosts: list[str] | None) -
         )
 
 
+def _httpx_timeout() -> httpx.Timeout:
+    return httpx.Timeout(
+        connect=OLLAMA_CONNECT_TIMEOUT_SECONDS,
+        read=OLLAMA_TURN_TIMEOUT_SECONDS,
+        write=OLLAMA_CONNECT_TIMEOUT_SECONDS,
+        pool=OLLAMA_CONNECT_TIMEOUT_SECONDS,
+    )
+
+
 def get_ollama_client(host: str):
     """Return a shared ``ollama.Client`` pinned to *host* (ignores ``OLLAMA_HOST``)."""
     global _client_host, _client
@@ -165,13 +230,69 @@ def get_ollama_client(host: str):
         raise ImportError("ollama") from exc
     # Explicit host pins the client; do not read OLLAMA_HOST from the environment.
     _ = os.environ.get("OLLAMA_HOST")
-    _client = ollama.Client(host=normalized, timeout=OLLAMA_TIMEOUT_SECONDS)
+    _client = ollama.Client(host=normalized, timeout=_httpx_timeout())
     _client_host = normalized
     return _client
 
 
+def _chunk_content(chunk: Any) -> str:
+    if isinstance(chunk, dict):
+        message = chunk.get("message") or {}
+        return str(message.get("content") or "")
+    message = getattr(chunk, "message", None)
+    if message is None:
+        return ""
+    if isinstance(message, dict):
+        return str(message.get("content") or "")
+    return str(getattr(message, "content", None) or "")
+
+
+def _consume_chat_stream(
+    stream: Iterator[Any],
+    *,
+    turn_started: float,
+) -> str:
+    parts: list[str] = []
+    got_token = False
+    first_token_deadline = turn_started + OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS
+    turn_deadline = turn_started + OLLAMA_TURN_TIMEOUT_SECONDS
+
+    iterator = iter(stream)
+    while True:
+        now = time.monotonic()
+        if now > turn_deadline:
+            raise OllamaTurnTimeout()
+        if not got_token and now > first_token_deadline:
+            raise OllamaFirstTokenTimeout()
+
+        try:
+            chunk = next(iterator)
+        except StopIteration:
+            break
+        except Exception as exc:  # noqa: BLE001
+            partial = "".join(parts)
+            if partial and is_stream_disconnect(exc):
+                raise OllamaConnectionLost(partial_text=partial) from exc
+            if is_stream_disconnect(exc):
+                raise OllamaConnectionLost(partial_text=partial) from exc
+            raise
+
+        content = _chunk_content(chunk)
+        if content:
+            got_token = True
+            parts.append(content)
+
+    if not got_token:
+        if time.monotonic() - turn_started > OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS:
+            raise OllamaFirstTokenTimeout()
+        return ""
+
+    return "".join(parts)
+
+
 def list_installed_models(client) -> list[str]:
-    response = client.list()
+    with ollama_request_slot():
+        response = client.list()
     models = response.get("models") if isinstance(response, dict) else getattr(response, "models", None)
     names: list[str] = []
     if not models:
@@ -194,7 +315,23 @@ def ollama_chat(
     keep_alive: str | float | None = None,
 ) -> dict:
     payload_keep = keep_alive if keep_alive is not None else DEFAULT_KEEP_ALIVE
-    return client.chat(model=model, messages=messages, keep_alive=payload_keep)
+    turn_started = time.monotonic()
+    with ollama_request_slot():
+        stream = client.chat(
+            model=model,
+            messages=messages,
+            keep_alive=payload_keep,
+            stream=True,
+        )
+        try:
+            content = _consume_chat_stream(stream, turn_started=turn_started)
+        except OllamaConnectionLost:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if is_stream_disconnect(exc):
+                raise OllamaConnectionLost(partial_text="") from exc
+            raise
+    return {"message": {"content": content}}
 
 
 def insight_header_lines(host: str, *, saved_model: str) -> tuple[str, str | None]:
