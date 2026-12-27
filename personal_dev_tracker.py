@@ -14,6 +14,8 @@ import sys
 import threading
 import time
 
+import tk_worker
+
 _BACKGROUND_SAVE_LOCK = threading.Lock()
 _BACKGROUND_SAVE_COUNT = 0
 _BACKGROUND_SAVES_IDLE = threading.Event()
@@ -250,6 +252,22 @@ def _background_journal_disk_write_worker(
             if _BACKGROUND_SAVE_COUNT <= 0:
                 _BACKGROUND_SAVE_COUNT = 0
                 _BACKGROUND_SAVES_IDLE.set()
+
+
+def run_async(
+    root: tk.Misc,
+    worker: Callable[[], Any],
+    *,
+    on_success: Callable[[Any], None] | None = None,
+    on_error: Callable[[BaseException], None] | None = None,
+) -> tk_worker.AsyncWork:
+    """Run ``worker`` off the UI thread; deliver callbacks via :mod:`tk_worker`."""
+    return tk_worker.run_async(
+        root,
+        worker,
+        on_success=on_success,
+        on_error=on_error,
+    )
 
 
 def __getattr__(name: str):
@@ -909,6 +927,7 @@ class PersonalDevelopmentTracker:
         if self._deep_work_after_id:
             self.root.after_cancel(self._deep_work_after_id)
             self._deep_work_after_id = None
+        tk_worker.close_bridge(self.root)
         self.root.destroy()
 
     def _start_day_watch(self) -> None:

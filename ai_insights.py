@@ -31,6 +31,7 @@ from ollama_client import (
     start_ollama_daemon,
 )
 from theme import style_text_widget
+from tk_worker import run_async as tk_run_async
 MAX_NOTE_CHARS = 140
 MAX_JOURNAL_EXCERPTS = 4
 MAX_JOURNAL_CHARS = 200
@@ -563,34 +564,34 @@ def run_insight_async(
 ) -> None:
     """Gather context and call Ollama on a background thread."""
 
-    def worker() -> None:
-        try:
-            context = collect_recent_context(
-                entries,
-                categories,
-                journal_data=journal_data,
-                fitness_settings=fitness_settings,
-                days=days,
-            )
-            if not context.strip():
-                raise RuntimeError("No recent data to analyze. Log a few days first.")
-            result = fetch_insight(
-                context,
-                kind=kind,
-                days=days,
-                model=model,
-                host=host,
-                keep_alive=keep_alive,
-                confirmed_remote_hosts=confirmed_remote_hosts,
-            )
-            root.after(0, lambda text=result: on_success(text))
-        except Exception as exc:  # noqa: BLE001
-            message = str(exc)
-            root.after(0, lambda msg=message: on_error(msg))
+    def worker() -> str:
+        context = collect_recent_context(
+            entries,
+            categories,
+            journal_data=journal_data,
+            fitness_settings=fitness_settings,
+            days=days,
+        )
+        if not context.strip():
+            raise RuntimeError("No recent data to analyze. Log a few days first.")
+        return fetch_insight(
+            context,
+            kind=kind,
+            days=days,
+            model=model,
+            host=host,
+            keep_alive=keep_alive,
+            confirmed_remote_hosts=confirmed_remote_hosts,
+        )
 
     if on_start:
         on_start()
-    start_ollama_daemon(worker)
+    tk_run_async(
+        root,
+        worker,
+        on_success=on_success,
+        on_error=lambda exc: on_error(str(exc)),
+    )
 
 
 def mount_insight_panel(
@@ -660,6 +661,7 @@ def mount_insight_panel(
         state="readonly",
     )
     days_combo.pack(side=tk.LEFT, padx=(6, 14))
+    setattr(days_combo, "_days_var", days_var)
 
     ttk.Label(controls, text="Insight type").pack(side=tk.LEFT)
     kind_labels = [str(INSIGHT_KINDS[key]["label"]) for key in INSIGHT_KIND_ORDER]
@@ -671,6 +673,7 @@ def mount_insight_panel(
         width=22,
     )
     kind_combo.pack(side=tk.LEFT, padx=(6, 14))
+    setattr(kind_combo, "_kind_var", kind_var)
 
     def _resolve_kind() -> str:
         label = kind_var.get()
@@ -689,6 +692,7 @@ def mount_insight_panel(
     ttk.Label(controls, text="Model").pack(side=tk.LEFT)
     model_combo = ttk.Combobox(controls, textvariable=model_var, width=16, values=[])
     model_combo.pack(side=tk.LEFT, padx=(6, 14))
+    setattr(model_combo, "_model_var", model_var)
 
     status_var = tk.StringVar(
         parent,
@@ -696,7 +700,14 @@ def mount_insight_panel(
         if ollama_installed()
         else "Optional: pip install ollama, start Ollama, then pull a small model.",
     )
-    status = ttk.Label(parent, textvariable=status_var, style="Muted.TLabel", padding=(12, 0))
+    status = ttk.Label(
+        parent,
+        textvariable=status_var,
+        style="Muted.TLabel",
+        padding=(12, 0),
+    )
+    setattr(status, "_status_var", status_var)
+    setattr(parent, "_insight_status_var", status_var)
     status.pack(fill=tk.X)
     # Windows Tk drops unattached Tcl variables; tie vars to the panel (#540, #501).
     panel_string_vars = (days_var, kind_var, model_var, status_var)
