@@ -927,6 +927,7 @@ class PersonalDevelopmentTracker:
         if self._deep_work_after_id:
             self.root.after_cancel(self._deep_work_after_id)
             self._deep_work_after_id = None
+        tk_worker.close_bridge(self.root)
         self.root.destroy()
 
     def _start_day_watch(self) -> None:

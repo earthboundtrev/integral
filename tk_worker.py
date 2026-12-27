@@ -15,14 +15,18 @@ TK_WORKER_POLL_MS = 30
 
 T = TypeVar("T")
 
+_BRIDGE_LOCK = threading.RLock()
+_BRIDGES: weakref.WeakKeyDictionary[tk.Misc, TkWorkerBridge] = weakref.WeakKeyDictionary()
+_DESTROY_BOUND: weakref.WeakSet[tk.Misc] = weakref.WeakSet()
+
 
 class TkWorkerBridge:
     """Workers call :meth:`post` only; the Tk thread drains via ``after`` polling."""
 
-    __slots__ = ("_root", "_queue", "_poll_after_id", "_started", "_closed")
+    __slots__ = ("_root_ref", "_queue", "_poll_after_id", "_started", "_closed")
 
     def __init__(self, root: tk.Misc) -> None:
-        self._root = root
+        self._root_ref = weakref.ref(root)
         self._queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._poll_after_id: str | None = None
         self._started = False
@@ -61,19 +65,23 @@ class TkWorkerBridge:
         if self._closed:
             return
         self._closed = True
-        if self._poll_after_id is not None:
+        root = self._root_ref()
+        if root is not None and self._poll_after_id is not None:
             try:
-                self._root.after_cancel(self._poll_after_id)
+                root.after_cancel(self._poll_after_id)
             except tk.TclError:
                 pass
-            self._poll_after_id = None
+        self._poll_after_id = None
         self.cancel_pending()
 
     def _alive(self) -> bool:
         if self._closed:
             return False
+        root = self._root_ref()
+        if root is None:
+            return False
         try:
-            return bool(self._root.winfo_exists())
+            return bool(root.winfo_exists())
         except tk.TclError:
             return False
 
@@ -81,8 +89,12 @@ class TkWorkerBridge:
         if self._closed or not self._alive():
             self._closed = True
             return
+        root = self._root_ref()
+        if root is None:
+            self._closed = True
+            return
         try:
-            self._poll_after_id = self._root.after(TK_WORKER_POLL_MS, self._poll)
+            self._poll_after_id = root.after(TK_WORKER_POLL_MS, self._poll)
         except tk.TclError:
             self._closed = True
             self._poll_after_id = None
@@ -109,20 +121,46 @@ class TkWorkerBridge:
             self._closed = True
 
 
-_BRIDGES: weakref.WeakKeyDictionary[tk.Misc, TkWorkerBridge] = weakref.WeakKeyDictionary()
+def _bind_destroy_cleanup(root: tk.Misc) -> None:
+    with _BRIDGE_LOCK:
+        if root in _DESTROY_BOUND:
+            return
+        _DESTROY_BOUND.add(root)
+
+    def _on_destroy(event: tk.Event) -> None:
+        if event.widget is root:
+            close_bridge(root)
+
+    root.bind("<Destroy>", _on_destroy, add="+")
 
 
 def get_bridge(root: tk.Misc) -> TkWorkerBridge:
-    bridge = _BRIDGES.get(root)
-    if bridge is None or bridge.closed:
-        bridge = TkWorkerBridge(root)
-        _BRIDGES[root] = bridge
-        bridge.start()
-    return bridge
+    """Return a polling bridge for ``root`` (Tk thread only)."""
+    with _BRIDGE_LOCK:
+        bridge = _BRIDGES.get(root)
+        if bridge is None or bridge.closed:
+            bridge = TkWorkerBridge(root)
+            _BRIDGES[root] = bridge
+            _bind_destroy_cleanup(root)
+            bridge.start()
+        return bridge
 
 
 def post_to_ui(root: tk.Misc, callback: Callable[[], None]) -> None:
-    get_bridge(root).post(callback)
+    """Enqueue on an existing bridge; workers must not create bridges."""
+    with _BRIDGE_LOCK:
+        bridge = _BRIDGES.get(root)
+    if bridge is None or bridge.closed:
+        return
+    bridge.post(callback)
+
+
+def close_bridge(root: tk.Misc) -> None:
+    """Tear down polling for ``root`` (tests / shutdown)."""
+    with _BRIDGE_LOCK:
+        bridge = _BRIDGES.pop(root, None)
+    if bridge is not None:
+        bridge.close()
 
 
 class AsyncWork:
@@ -166,7 +204,7 @@ def run_async(
     def _worker() -> None:
         try:
             result = worker()
-        except BaseException as exc:
+        except Exception as exc:
             if on_error is not None:
 
                 def deliver_err() -> None:
@@ -184,10 +222,3 @@ def run_async(
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
     return AsyncWork(thread, gate)
-
-
-def close_bridge(root: tk.Misc) -> None:
-    """Tear down polling for ``root`` (tests / shutdown)."""
-    bridge = _BRIDGES.pop(root, None)
-    if bridge is not None:
-        bridge.close()

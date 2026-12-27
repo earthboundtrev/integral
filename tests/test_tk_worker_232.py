@@ -11,7 +11,14 @@ import tkinter as tk
 
 from busy_indicator import HEARTBEAT_MAX_GAP_MS, measure_event_loop_gaps
 from tests.conftest import create_tk_root, pump_tk_until
-from tk_worker import TK_WORKER_POLL_MS, TkWorkerBridge, close_bridge, get_bridge, run_async
+from tk_worker import (
+    TK_WORKER_POLL_MS,
+    TkWorkerBridge,
+    close_bridge,
+    get_bridge,
+    post_to_ui,
+    run_async,
+)
 
 
 class TkWorkerBridgeTests(unittest.TestCase):
@@ -92,11 +99,13 @@ class TkWorkerBridgeTests(unittest.TestCase):
 
     def test_destroy_root_with_pending_messages_is_silent(self) -> None:
         errors: list[BaseException] = []
+        root = create_tk_root(withdraw=True)
+        bridge = get_bridge(root)
 
         def worker() -> None:
             try:
                 for _ in range(20):
-                    self.bridge.post(lambda: None)
+                    bridge.post(lambda: None)
                     time.sleep(0.005)
             except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
@@ -104,17 +113,39 @@ class TkWorkerBridgeTests(unittest.TestCase):
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()
         time.sleep(0.05)
-        poll_id = self.bridge.poll_after_id
-        self.bridge.close()
+        poll_id = bridge.poll_after_id
         try:
-            self.root.destroy()
+            root.destroy()
         except tk.TclError:
             pass
         thread.join(timeout=2.0)
         self.assertFalse(errors)
-        self.assertIsNone(self.bridge.poll_after_id)
+        self.assertIsNone(bridge.poll_after_id)
+        self.assertTrue(bridge.closed)
         if poll_id is not None:
-            self.assertTrue(self.bridge.closed)
+            self.assertTrue(bridge.closed)
+
+    def test_post_to_ui_from_worker_never_schedules_after(self) -> None:
+        violations: list[str] = []
+        original_after = self.root.after
+
+        def guarded_after(ms, func=None, *args):  # noqa: ANN001
+            if threading.current_thread() is not self.main_thread:
+                violations.append("after")
+            return original_after(ms, func, *args)
+
+        done = threading.Event()
+        get_bridge(self.root)
+
+        def worker() -> None:
+            post_to_ui(self.root, done.set)
+
+        with patch.object(self.root, "after", guarded_after):
+            threading.Thread(target=worker, daemon=True).start()
+            self.assertTrue(
+                pump_tk_until(self.root, done.is_set, timeout_s=2.0),
+            )
+        self.assertFalse(violations)
 
     def test_poll_interval_constant_and_loop_stays_responsive(self) -> None:
         self.assertEqual(TK_WORKER_POLL_MS, 30)
