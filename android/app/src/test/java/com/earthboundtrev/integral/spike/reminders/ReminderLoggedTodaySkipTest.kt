@@ -64,4 +64,16 @@ class ReminderLoggedTodaySkipTest {
         assertEquals(true, posted)
         assertEquals(1, ReminderTestSupport.notificationCount(context))
     }
+
+    @Test
+    fun markLoggedToday_clearsActiveReminderFromTray() {
+        ReminderTestSupport.setFixedNow(date, LocalTime.of(12, 10))
+        ReminderWakeUp.processDueReminderWakeUp(context)
+        assertEquals(1, ReminderTestSupport.notificationCount(context))
+
+        LoggedTodayMarker.markLoggedToday(context, ReminderTestSupport.zoneId)
+        ReminderNotifier.cancelActiveReminder(context)
+
+        assertEquals(0, ReminderTestSupport.notificationCount(context))
+    }
 }

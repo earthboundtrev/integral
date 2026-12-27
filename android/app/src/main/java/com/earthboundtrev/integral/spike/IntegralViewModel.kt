@@ -269,8 +269,14 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveDayRating(category: String, rating: Int, notes: String) {
         val today = localState?.todayIso() ?: return
-        mutate { it.saveDayRating(today, category, rating, notes) }
-        markLoggedTodayFromPhoneAction()
+        var saved = false
+        mutate {
+            it.saveDayRating(today, category, rating, notes)
+            saved = true
+        }
+        if (saved) {
+            markLoggedTodayFromPhoneAction()
+        }
     }
 
     fun adjustWorkoutReps(delta: Int) {
@@ -766,7 +772,9 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun markLoggedTodayFromPhoneAction() {
-        LoggedTodayMarker.markLoggedToday(getApplication())
+        val app = getApplication<Application>()
+        LoggedTodayMarker.markLoggedToday(app)
+        ReminderNotifier.cancelActiveReminder(app)
     }
 
     private fun refreshLoggedTodayMarkerAfterUnlock(state: PhoneLocalState) {

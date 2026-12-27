@@ -77,12 +77,18 @@ data class PhoneLocalState(
         if (dayEntries.any { it.date == date }) return true
         if (workoutSessions.any { it.date == date }) return true
         if (todos.any { it.done && it.completedAt == date }) return true
-        if (todos.any { !it.done && todoEffectiveWorkDate(it) == date }) return true
+        if (todos.any { !it.done && openCaptureCountsAsLogOn(it, date) }) return true
         return false
     }
 
-    private fun todoEffectiveWorkDate(todo: LocalTodo): String =
-        todo.workDate.ifBlank { todayIso() }
+    private fun openCaptureCountsAsLogOn(todo: LocalTodo, date: String): Boolean {
+        if (todo.done) return false
+        val work = todo.workDate.trim()
+        return when {
+            work.isNotEmpty() -> work == date
+            else -> date == todayIso()
+        }
+    }
 
     /** Open capture todos for today and earlier (still finishable after midnight). */
     fun openCaptureTodos(): List<LocalTodo> {

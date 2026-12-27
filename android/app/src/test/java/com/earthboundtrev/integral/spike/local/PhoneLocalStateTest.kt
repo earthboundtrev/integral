@@ -70,6 +70,18 @@ class PhoneLocalStateTest {
     }
 
     @Test
+    fun hasLoggedOnLocalDate_blankWorkDateCountsOnlyForToday() {
+        val state = PhoneLocalState.emptyNew()
+        val today = LocalDate.now(ZoneId.systemDefault()).toString()
+        val yesterday = LocalDate.now(ZoneId.systemDefault()).minusDays(1).toString()
+        state.todos.add(
+            LocalTodo(id = "open-blank", text = "legacy", done = false, workDate = "", category = ""),
+        )
+        assertEquals(true, state.hasLoggedOnLocalDate(today))
+        assertEquals(false, state.hasLoggedOnLocalDate(yesterday))
+    }
+
+    @Test
     fun repeatLastSession_keepsImportedExerciseId() {
         val state = PhoneLocalState.emptyNew()
         val importedId = "desktop-cc-pullup-id"

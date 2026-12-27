@@ -2,6 +2,7 @@ package com.earthboundtrev.integral.spike.reminders
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.earthboundtrev.integral.spike.local.PhoneLocalState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Before
@@ -24,6 +25,19 @@ class LoggedTodayMarkerPrivacyTest {
         ReminderTestSupport.clearReminderState(context)
         ReminderTestSupport.setFixedNow(LocalDate.of(2026, 6, 1), LocalTime.of(9, 0))
         LoggedTodayMarker.markLoggedToday(context, ReminderTestSupport.zoneId)
+    }
+
+    @Test
+    fun syncFromVaultWithPersonalData_writesOnlyIsoDateToPrefs() {
+        val state = PhoneLocalState.emptyNew()
+        val secret = "SECRET-RATING-NOTES-480"
+        state.saveDayRating("2026-06-01", "Body & Presence", 9, secret)
+        LoggedTodayMarker.syncFromVaultState(context, state, ReminderTestSupport.zoneId)
+        val blob = context.getSharedPreferences(ReminderConstants.PREFS_NAME, Context.MODE_PRIVATE).all
+            .values
+            .joinToString("|")
+        assertFalse(blob.contains(secret))
+        assertFalse(blob.contains("Body"))
     }
 
     @Test

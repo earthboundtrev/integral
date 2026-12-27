@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.earthboundtrev.integral.spike.reminders.LoggedTodayMarker
 import com.earthboundtrev.integral.spike.reminders.ReminderConstants
+import com.earthboundtrev.integral.spike.reminders.ReminderScheduler
 import com.earthboundtrev.integral.spike.reminders.ReminderTestSupport
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,6 +34,16 @@ class PhoneVaultStoreMarkerTest {
         assertFalse(LoggedTodayMarker.isLoggedToday(context, ZoneId.of("UTC")))
         val prefs = context.getSharedPreferences(ReminderConstants.PREFS_NAME, Context.MODE_PRIVATE)
         assertFalse(prefs.contains(ReminderConstants.KEY_LAST_LOGGED_LOCAL_DATE))
+    }
+
+    @Test
+    fun vaultClear_stillSchedulesNextReminderSlot() {
+        val context = appContext()
+        ReminderScheduler.scheduleNextReminder(context)
+        assertTrue(ReminderScheduler.hasPendingReminderAlarm(context))
+        PhoneVaultStore(context).clear()
+        ReminderScheduler.scheduleNextReminder(context)
+        assertTrue(ReminderScheduler.hasPendingReminderAlarm(context))
     }
 
     private fun appContext(): Context = ApplicationProvider.getApplicationContext()
