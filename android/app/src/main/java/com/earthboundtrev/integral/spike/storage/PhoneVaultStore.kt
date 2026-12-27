@@ -1,6 +1,7 @@
 package com.earthboundtrev.integral.spike.storage
 
 import com.earthboundtrev.integral.spike.crypto.IntgrbakContainer
+import com.earthboundtrev.integral.spike.reminders.LoggedTodayMarker
 import com.earthboundtrev.integral.spike.local.PhoneLocalState
 import com.earthboundtrev.integral.spike.sync.SyncZipReader
 import com.earthboundtrev.integral.spike.sync.SyncZipWriter
@@ -10,14 +11,18 @@ import java.nio.charset.StandardCharsets
  * Encrypted local vault: INTGRBAK-wrapped zip (`phone_state.json`), outer blob in Keystore AES-GCM.
  */
 class PhoneVaultStore(context: android.content.Context) {
-    private val blobStore = EncryptedBundleStore(context, KEY_ALIAS, BLOB_NAME, META_NAME)
+    private val appContext = context.applicationContext
+    private val blobStore = EncryptedBundleStore(appContext, KEY_ALIAS, BLOB_NAME, META_NAME)
 
     fun hasVault(): Boolean = blobStore.hasStoredContainer()
 
     /** Vault file exists but Keystore/wrapper decode failed (corrupt or wrong-format blob). */
     fun isVaultUnreadable(): Boolean = hasVault() && blobStore.loadEncryptedContainer() == null
 
-    fun clear() = blobStore.clear()
+    fun clear() {
+        blobStore.clear()
+        LoggedTodayMarker.clear(appContext)
+    }
 
     fun loadState(passphrase: String): PhoneLocalState {
         if (!hasVault()) {

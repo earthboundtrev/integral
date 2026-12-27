@@ -34,6 +34,54 @@ class PhoneLocalStateTest {
     }
 
     @Test
+    fun hasLoggedOnLocalDate_captureFinishedTodoWorkoutAndRating() {
+        val state = PhoneLocalState.emptyNew()
+        val today = LocalDate.now(ZoneId.systemDefault()).toString()
+        assertEquals(false, state.hasLoggedOnLocalDate(today))
+
+        state.addCaptureTodo("hello", today, "")
+        assertEquals(true, state.hasLoggedOnLocalDate(today))
+
+        val empty = PhoneLocalState.emptyNew()
+        empty.saveDayRating(today, "Body & Presence", 8, "")
+        assertEquals(true, empty.hasLoggedOnLocalDate(today))
+
+        val workoutOnly = PhoneLocalState.emptyNew()
+        workoutOnly.saveWorkout(5)
+        assertEquals(true, workoutOnly.hasLoggedOnLocalDate(today))
+
+        val yesterday = LocalDate.now(ZoneId.systemDefault()).minusDays(1).toString()
+        val repeatOnly = PhoneLocalState.emptyNew()
+        repeatOnly.workoutSessions.add(
+            LocalWorkoutSession(id = "ws-old", date = yesterday, createdAt = "2026-01-01T12:00:00Z"),
+        )
+        repeatOnly.workoutSets.add(
+            LocalWorkoutSet(
+                id = "set-old",
+                sessionId = "ws-old",
+                exerciseId = "ex",
+                sets = 1,
+                reps = 3,
+                createdAt = "2026-01-01T12:00:00Z",
+            ),
+        )
+        repeatOnly.repeatLastSession()
+        assertEquals(false, repeatOnly.hasLoggedOnLocalDate(today))
+    }
+
+    @Test
+    fun hasLoggedOnLocalDate_blankWorkDateCountsOnlyForToday() {
+        val state = PhoneLocalState.emptyNew()
+        val today = LocalDate.now(ZoneId.systemDefault()).toString()
+        val yesterday = LocalDate.now(ZoneId.systemDefault()).minusDays(1).toString()
+        state.todos.add(
+            LocalTodo(id = "open-blank", text = "legacy", done = false, workDate = "", category = ""),
+        )
+        assertEquals(true, state.hasLoggedOnLocalDate(today))
+        assertEquals(false, state.hasLoggedOnLocalDate(yesterday))
+    }
+
+    @Test
     fun repeatLastSession_keepsImportedExerciseId() {
         val state = PhoneLocalState.emptyNew()
         val importedId = "desktop-cc-pullup-id"

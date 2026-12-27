@@ -74,7 +74,7 @@ After sideloading, turn **USB debugging** off (and revoke **Install unknown apps
 
 1. First launch: choose a **passphrase** (encrypts local data).
 2. After unlock, app opens on **Capture** (five bottom tabs). Tapping a **logging reminder** opens **Today** after the usual passphrase unlock.
-3. **Settings → Reminders** — **Daily logging reminders** are on by default; toggle off to cancel alarms. On Android 13+, the first unlocked visit may ask once for notification permission.
+3. **Settings → Reminders** — **Daily logging reminders** are on by default; toggle off to cancel alarms. On Android 13+, the first unlocked visit may ask once for notification permission. After you log anything that day (rating, capture, finished todo, or saved workout), remaining reminders for that local day are skipped; they resume the next morning.
 4. **Sync** → pair once with desktop by pasting the **long pairing string** from **More → Sync** on Windows (the desktop QR box is placeholder text only; the phone **Scan QR** button has nothing to scan for now), confirm the **match code**, then for Wi-Fi sync press **Sync now** on the desktop, enter the **IP:port** it shows on the phone, and tap **Sync now (Wi-Fi)**. **Export / Import** encrypted sync files still works without the network.
 5. Kill and reopen → passphrase again; slow unlock shows **Unlocking your data…**
 

@@ -72,6 +72,24 @@ data class PhoneLocalState(
 ) {
     fun todayIso(): String = LocalDate.now(ZoneId.systemDefault()).toString()
 
+    /** True when any phone log exists for [date] (rating, capture, finished todo, or saved workout). */
+    fun hasLoggedOnLocalDate(date: String): Boolean {
+        if (dayEntries.any { it.date == date }) return true
+        if (workoutSessions.any { it.date == date }) return true
+        if (todos.any { it.done && it.completedAt == date }) return true
+        if (todos.any { !it.done && openCaptureCountsAsLogOn(it, date) }) return true
+        return false
+    }
+
+    private fun openCaptureCountsAsLogOn(todo: LocalTodo, date: String): Boolean {
+        if (todo.done) return false
+        val work = todo.workDate.trim()
+        return when {
+            work.isNotEmpty() -> work == date
+            else -> date == todayIso()
+        }
+    }
+
     /** Open capture todos for today and earlier (still finishable after midnight). */
     fun openCaptureTodos(): List<LocalTodo> {
         val today = todayIso()
@@ -308,20 +326,24 @@ data class PhoneLocalState(
         )
     }
 
-    fun finishTodo(id: String) {
+    fun finishTodo(id: String): Boolean {
         val idx = todos.indexOfFirst { it.id == id }
-        if (idx < 0) return
+        if (idx < 0) return false
         val t = todos[idx]
+        if (t.done) return false
         todos[idx] = t.copy(done = true, completedAt = todayIso())
+        return true
     }
 
-    fun assignCategoryAndFinish(id: String, category: String) {
+    fun assignCategoryAndFinish(id: String, category: String): Boolean {
         val idx = todos.indexOfFirst { it.id == id }
-        if (idx < 0) return
+        if (idx < 0) return false
         val cat = category.trim()
         if (cat.isNotBlank()) lastCaptureCategory = cat
         val t = todos[idx]
+        if (t.done) return false
         todos[idx] = t.copy(category = cat, done = true, completedAt = todayIso())
+        return true
     }
 
     fun dayEntryFor(date: String, category: String): LocalDayEntry? =
