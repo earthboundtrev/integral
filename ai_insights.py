@@ -625,6 +625,15 @@ def mount_insight_panel(
     setattr(status, "_status_var", status_var)
     status.pack(fill=tk.X)
 
+    def set_status(message: str) -> None:
+        status_var.set(message)
+        try:
+            status.configure(textvariable=status_var)
+        except tk.TclError:
+            pass
+
+    set_status(status_var.get())
+
     result = scrolledtext.ScrolledText(parent, wrap=tk.WORD, font=("Helvetica", 11), height=22)
     result.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 12))
     style_text_widget(result, theme)
@@ -693,7 +702,7 @@ def mount_insight_panel(
         btn_row.pack(anchor="e", padx=10, pady=(0, 8))
 
         def on_cancel(_event=None) -> None:
-            status_var.set("Remote Ollama host not confirmed.")
+            set_status("Remote Ollama host not confirmed.")
             remote_block["active"] = True
             set_busy(True)
 
@@ -704,7 +713,7 @@ def mount_insight_panel(
                 confirmed.append(host_value)
             persist_assistant({"confirmed_remote_hosts": confirmed})
             _destroy_confirm_bar()
-            status_var.set("Ready.")
+            set_status("Ready.")
             _refresh_model_list()
 
         cancel_btn = ttk.Button(btn_row, text="Cancel", command=on_cancel)
@@ -769,17 +778,17 @@ def mount_insight_panel(
 
         def on_start() -> None:
             machine = "your machine" if not remote_warning else "the configured host"
-            status_var.set(f"Analyzing… (Ollama is thinking on {machine})")
+            set_status(f"Analyzing… (Ollama is thinking on {machine})")
             set_busy(True)
             show_result("")
 
         def on_success(text: str) -> None:
-            status_var.set("Done.")
+            set_status("Done.")
             set_busy(False)
             show_result(text)
 
         def on_error(message: str) -> None:
-            status_var.set("Could not complete insight.")
+            set_status("Could not complete insight.")
             set_busy(False)
             show_result(message)
 

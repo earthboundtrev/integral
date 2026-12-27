@@ -242,6 +242,16 @@ class RunAsyncModuleTests(unittest.TestCase):
         result: tk.Text
 
         def _label_display_text(label: tk.Misc) -> str:
+            pinned = getattr(label, "_status_var", None)
+            if pinned is not None:
+                try:
+                    label.configure(textvariable=pinned)
+                except tk.TclError:
+                    pass
+                try:
+                    return str(label.getvar(pinned._name))
+                except tk.TclError:
+                    pass
             try:
                 var_name = str(label.cget("textvariable"))
             except tk.TclError:
