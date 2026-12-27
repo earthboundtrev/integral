@@ -243,21 +243,81 @@ class RunAsyncModuleTests(unittest.TestCase):
         self.assertTrue(texts)
         result = texts[0]
 
-        def insight_failed_ui() -> bool:
-            if str(run_btn.cget("state")) != str(tk.NORMAL):
-                return False
-            if "connection refused" not in result.get("1.0", tk.END):
-                return False
-            label_text = []
+        def _label_display_text(label: tk.Misc) -> str:
+            try:
+                var_name = str(label.cget("textvariable"))
+            except tk.TclError:
+                var_name = ""
+            if var_name:
+                try:
+                    return str(label.getvar(var_name))
+                except tk.TclError:
+                    pass
+            try:
+                return str(label.cget("text"))
+            except tk.TclError:
+                return ""
+
+        def _collect_label_rows() -> list[dict[str, str]]:
+            rows: list[dict[str, str]] = []
             for w in _descendants(frame):
                 if w.winfo_class() != "TLabel":
                     continue
                 try:
-                    label_text.append(str(w.cget("text")))
+                    var_name = str(w.cget("textvariable"))
                 except tk.TclError:
-                    continue
-            joined = " ".join(label_text)
-            return "Could not complete" in joined and "Analyzing" not in joined
+                    var_name = ""
+                try:
+                    cget_text = str(w.cget("text"))
+                except tk.TclError:
+                    cget_text = ""
+                rows.append(
+                    {
+                        "cget_text": cget_text,
+                        "textvariable": var_name,
+                        "textvariable_value": (
+                            str(w.getvar(var_name)) if var_name else ""
+                        ),
+                        "display": _label_display_text(w),
+                    }
+                )
+            return rows
+
+        def _diagnostics() -> str:
+            labels = _collect_label_rows()
+            return (
+                f"button_state={run_btn.cget('state')!r}\n"
+                f"tlabels={labels!r}\n"
+                f"result_text={result.get('1.0', tk.END)!r}"
+            )
+
+        def insight_failed_ui() -> bool:
+            ok, _ = _insight_failure_checks()
+            return ok
+
+        def _insight_failure_checks() -> tuple[bool, list[str]]:
+            failures: list[str] = []
+            state = str(run_btn.cget("state"))
+            if state.lower() != "normal":
+                failures.append(f"button not normal: {state!r}")
+            result_text = result.get("1.0", tk.END)
+            if "connection refused" not in result_text:
+                failures.append("result missing connection refused")
+            labels = _collect_label_rows()
+            displays = [row["display"] for row in labels]
+            joined = " ".join(displays)
+            if "Could not complete insight." not in joined:
+                failures.append(
+                    "status missing exact message "
+                    f"'Could not complete insight.' (displays={displays!r})"
+                )
+            if any("Analyzing" in text for text in displays):
+                failures.append(f"still analyzing (displays={displays!r})")
+            return (not failures, failures)
+
+        import os
+
+        timeout_s = 5.0 if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1" else 3.0
 
         with patch("ai_insights.ollama_installed", return_value=True):
             with patch(
@@ -265,10 +325,14 @@ class RunAsyncModuleTests(unittest.TestCase):
                 side_effect=RuntimeError("Ollama error: connection refused"),
             ):
                 run_btn.invoke()
-                self.assertTrue(
-                    pump_tk_until(root, insight_failed_ui, timeout_s=3.0),
-                    "insight failure should update status, show error, and re-enable the button",
-                )
+                pumped = pump_tk_until(root, insight_failed_ui, timeout_s=timeout_s)
+                ok, failures = _insight_failure_checks()
+                if not pumped or not ok:
+                    self.fail(
+                        "insight failure should update status, show error, and "
+                        f"re-enable the button; failures={failures!r}\n"
+                        f"{_diagnostics()}"
+                    )
 
     def test_personal_dev_tracker_run_async_delegates(self) -> None:
         import personal_dev_tracker as pdt
