@@ -621,14 +621,14 @@ def mount_insight_panel(
         if ollama_installed()
         else "Optional: pip install ollama, start Ollama, then pull a small model."
     )
-    status = ttk.Label(parent, textvariable=status_var, style="Muted.TLabel", padding=(12, 0))
+    status = ttk.Label(parent, style="Muted.TLabel", padding=(12, 0))
     setattr(status, "_status_var", status_var)
     status.pack(fill=tk.X)
 
     def set_status(message: str) -> None:
         status_var.set(message)
         try:
-            status.configure(textvariable=status_var)
+            status.configure(text=message)
         except tk.TclError:
             pass
 

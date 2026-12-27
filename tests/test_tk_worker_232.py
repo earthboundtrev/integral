@@ -245,11 +245,13 @@ class RunAsyncModuleTests(unittest.TestCase):
             pinned = getattr(label, "_status_var", None)
             if pinned is not None:
                 try:
-                    label.configure(textvariable=pinned)
+                    label.update_idletasks()
                 except tk.TclError:
                     pass
                 try:
-                    return str(label.getvar(pinned._name))
+                    text = str(label.cget("text"))
+                    if text.strip():
+                        return text
                 except tk.TclError:
                     pass
             try:
@@ -323,9 +325,14 @@ class RunAsyncModuleTests(unittest.TestCase):
                 ),
                 {},
             )
+            try:
+                cget_text = str(label.cget("text"))
+            except tk.TclError:
+                cget_text = ""
             return {
                 "found": True,
                 "pinned_get": str(pinned_var.get()),
+                "cget_text": cget_text,
                 "row": status_row,
                 "display": _label_display_text(label),
             }
