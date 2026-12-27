@@ -129,6 +129,87 @@ def test_ollama_chat_first_token_timeout_survives_stream_close(monkeypatch, olla
     client._client.close.assert_called_once()
 
 
+def test_ollama_chat_first_token_returns_near_deadline_not_after_join(monkeypatch, ollama_test_reset):
+    import ollama_client as oc
+
+    deadline = 2.0
+    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", deadline)
+
+    def infinite_hang():
+        time.sleep(10**6)
+        yield {"message": {"content": "never"}}
+
+    client = MagicMock()
+    client.chat.side_effect = lambda **_kwargs: infinite_hang()
+    client._client = MagicMock()
+    oc._client = client  # type: ignore[attr-defined]
+    oc._client_host = DEFAULT_OLLAMA_HOST  # type: ignore[attr-defined]
+
+    started = time.monotonic()
+    with pytest.raises(OllamaFirstTokenTimeout):
+        ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}])
+    elapsed = time.monotonic() - started
+
+    assert elapsed < deadline + 0.35
+    assert oc._client is None
+    readers = [t for t in threading.enumerate() if t.name == "ollama-stream-read"]
+    assert readers and readers[0].is_alive()
+
+
+def test_fetch_insight_first_token_timeout_message_and_deadline(monkeypatch, ollama_test_reset):
+    import ollama_client as oc
+    from ai_insights import fetch_insight
+
+    deadline = 2.0
+    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", deadline)
+
+    def infinite_hang():
+        time.sleep(10**6)
+        yield {"message": {"content": "never"}}
+
+    client = MagicMock()
+    client.chat.side_effect = lambda **_kwargs: infinite_hang()
+    client._client = MagicMock()
+
+    started = time.monotonic()
+    with patch("ai_insights.ollama_installed", return_value=True):
+        with patch("ai_insights.get_ollama_client", return_value=client):
+            with pytest.raises(RuntimeError, match="Timed out waiting for Ollama"):
+                fetch_insight("ctx", model=DEFAULT_MODEL, host=DEFAULT_OLLAMA_HOST)
+    elapsed = time.monotonic() - started
+    assert elapsed < deadline + 0.35
+
+
+def test_ollama_chat_after_first_token_timeout_recovers_client_cache(monkeypatch, ollama_test_reset):
+    import ollama_client as oc
+
+    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.05)
+
+    def hang():
+        time.sleep(60)
+        yield {"message": {"content": "late"}}
+
+    def ok_stream():
+        yield {"message": {"content": "recovered"}}
+
+    bad_client = MagicMock()
+    bad_client.chat.side_effect = lambda **_kwargs: hang()
+    bad_client._client = MagicMock()
+
+    good_client = MagicMock()
+    good_client.chat.side_effect = lambda **_kwargs: ok_stream()
+
+    oc._client = bad_client  # type: ignore[attr-defined]
+    oc._client_host = DEFAULT_OLLAMA_HOST  # type: ignore[attr-defined]
+
+    with pytest.raises(OllamaFirstTokenTimeout):
+        ollama_chat(bad_client, model="m", messages=[{"role": "user", "content": "hi"}])
+
+    oc._client = good_client  # type: ignore[attr-defined]
+    result = ollama_chat(good_client, model="m", messages=[{"role": "user", "content": "hi"}])
+    assert result["message"]["content"] == "recovered"
+
+
 def test_ollama_chat_turn_timeout_survives_generator_close(monkeypatch, ollama_test_reset):
     import ollama_client as oc
 

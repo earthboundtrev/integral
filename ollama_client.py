@@ -33,6 +33,8 @@ OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS = 60.0
 OLLAMA_TURN_TIMEOUT_SECONDS = 120.0
 # Backward-compatible alias for the whole-turn budget.
 OLLAMA_TIMEOUT_SECONDS = OLLAMA_TURN_TIMEOUT_SECONDS
+# After a timed-out read, do not block the caller waiting on the daemon reader.
+_READER_JOIN_AFTER_ABORT_SECONDS = 0.05
 
 LOOPBACK_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -224,6 +226,7 @@ def _httpx_timeout() -> Any:
 @dataclass
 class _StreamReadSession:
     reader_thread: threading.Thread | None = None
+    abandon_inflight: bool = False
 
 
 def _close_stream(stream: Any) -> None:
@@ -243,19 +246,21 @@ def _abort_in_flight_http(client: Any) -> bool:
 
 
 def _finalize_ollama_stream(client: Any, stream: Any, session: _StreamReadSession) -> None:
-    """Unblock a timed-out reader and close the stream without masking errors."""
+    """Best-effort teardown without delaying timeout return to the caller."""
     global _client
     reader = session.reader_thread
-    aborted_http = False
     if reader is not None and reader.is_alive():
-        aborted_http = _abort_in_flight_http(client)
-        reader.join(timeout=OLLAMA_CONNECT_TIMEOUT_SECONDS + 1.0)
+        if session.abandon_inflight:
+            _abort_in_flight_http(client)
+            reader.join(timeout=_READER_JOIN_AFTER_ABORT_SECONDS)
+        else:
+            reader.join(timeout=_READER_JOIN_AFTER_ABORT_SECONDS)
 
     if reader is None or not reader.is_alive():
         with contextlib.suppress(Exception):
             _close_stream(stream)
 
-    if aborted_http and _client is client:
+    if session.abandon_inflight and _client is client:
         reset_ollama_client_cache()
 
 
@@ -314,6 +319,7 @@ def _timed_stream_next(
     try:
         kind, payload = result_queue.get(timeout=timeout_seconds)
     except queue.Empty:
+        session.abandon_inflight = True
         raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout()
 
     if kind == "stop":
@@ -342,8 +348,12 @@ def _consume_chat_stream(
     while True:
         now = time.monotonic()
         if now > turn_deadline:
+            if read_session.reader_thread is not None and read_session.reader_thread.is_alive():
+                read_session.abandon_inflight = True
             raise OllamaTurnTimeout()
         if not got_token and now > first_token_deadline:
+            if read_session.reader_thread is not None and read_session.reader_thread.is_alive():
+                read_session.abandon_inflight = True
             raise OllamaFirstTokenTimeout()
 
         remaining_turn = turn_deadline - now
@@ -378,6 +388,8 @@ def _consume_chat_stream(
 
     if not got_token:
         if time.monotonic() - turn_started > OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS:
+            if read_session.reader_thread is not None and read_session.reader_thread.is_alive():
+                read_session.abandon_inflight = True
             raise OllamaFirstTokenTimeout()
         return ""
 
