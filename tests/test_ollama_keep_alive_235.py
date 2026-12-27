@@ -137,19 +137,38 @@ def test_no_warmup_when_remote_host_unconfirmed():
 
 
 def _panel_status_text(parent) -> str:
+    """Read the insight panel status line as shown in the UI (not a stale Tcl name)."""
+    import tkinter as tk
     from tkinter import ttk
 
     for widget in parent.winfo_children():
-        if isinstance(widget, ttk.Label):
-            textvar = widget.cget("textvariable")
-            if textvar:
+        if not isinstance(widget, ttk.Label):
+            continue
+        pinned = getattr(widget, "_status_var", None)
+        if pinned is None:
+            continue
+        text = str(pinned.get()).strip()
+        if text:
+            return text
+        try:
+            visible = str(widget.cget("text")).strip()
+            if visible:
+                return visible
+        except tk.TclError:
+            pass
+        textvar = widget.cget("textvariable")
+        if textvar:
+            try:
                 return str(parent.getvar(textvar))
+            except tk.TclError:
+                return ""
     return ""
 
 
 def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch):
     """Model list holds the single-flight slot; status must update on list failure, not after warm-up."""
     import ollama_client as oc
+    import tkinter as tk
     from tkinter import ttk
 
     from theme import get_theme
@@ -175,6 +194,7 @@ def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch
     root = create_tk_root()
     _immediate_after(root)
     body = ttk.Frame(root)
+    body.pack(fill=tk.BOTH, expand=True)
     expected = user_message_for_failure(OllamaFailureKind.NOT_RUNNING, model=DEFAULT_MODEL)
 
     def model_list_sync_warm_async(target, *, name="ollama-worker"):
@@ -223,6 +243,7 @@ def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch
 
 
 def test_model_list_ollama_connection_error_sets_not_running_status():
+    import tkinter as tk
     from tkinter import ttk
 
     from theme import get_theme
@@ -230,6 +251,7 @@ def test_model_list_ollama_connection_error_sets_not_running_status():
     root = create_tk_root()
     _immediate_after(root)
     body = ttk.Frame(root)
+    body.pack(fill=tk.BOTH, expand=True)
     expected = user_message_for_failure(OllamaFailureKind.NOT_RUNNING, model=DEFAULT_MODEL)
 
     client = MagicMock()

@@ -645,11 +645,11 @@ def mount_insight_panel(
         if on_assistant_settings_changed is not None:
             on_assistant_settings_changed({"assistant": assistant_state["settings"]})
 
-    days_var = tk.StringVar(value=str(default_days))
+    days_var = tk.StringVar(parent, value=str(default_days))
     default_kind = "day_scanner" if default_days == 1 else "weekly_review"
-    kind_var = tk.StringVar(value=str(INSIGHT_KINDS[default_kind]["label"]))
+    kind_var = tk.StringVar(parent, value=str(INSIGHT_KINDS[default_kind]["label"]))
     saved_model = assistant_state["settings"]["model"]
-    model_var = tk.StringVar(value=saved_model)
+    model_var = tk.StringVar(parent, value=saved_model)
 
     ttk.Label(controls, text="Period").pack(side=tk.LEFT)
     days_combo = ttk.Combobox(
@@ -691,13 +691,16 @@ def mount_insight_panel(
     model_combo.pack(side=tk.LEFT, padx=(6, 14))
 
     status_var = tk.StringVar(
+        parent,
         value="Ready."
         if ollama_installed()
-        else "Optional: pip install ollama, start Ollama, then pull a small model."
+        else "Optional: pip install ollama, start Ollama, then pull a small model.",
     )
     status = ttk.Label(parent, textvariable=status_var, style="Muted.TLabel", padding=(12, 0))
     status.pack(fill=tk.X)
-    # Windows Tk drops Tcl variables when the Python StringVar is GC'd (#540).
+    # Windows Tk drops unattached Tcl variables; tie vars to the panel (#540, #501).
+    panel_string_vars = (days_var, kind_var, model_var, status_var)
+    parent._integral_insight_panel_vars = panel_string_vars  # type: ignore[attr-defined]
     status._status_var = status_var  # type: ignore[attr-defined]
     days_combo._text_var = days_var  # type: ignore[attr-defined]
     kind_combo._text_var = kind_var  # type: ignore[attr-defined]
