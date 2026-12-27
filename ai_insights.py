@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import date, datetime, timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import journal
-from ollama_failures import OllamaEmptyResponse, ollama_failure_runtime_error
+from ollama_failures import OllamaEmptyResponse, ollama_failure_message, ollama_failure_runtime_error
 from ollama_client import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MODEL,
@@ -203,6 +204,71 @@ INSIGHT_KINDS: dict[str, dict[str, str | int]] = {
 
 INSIGHT_KIND_ORDER = list(INSIGHT_KINDS.keys())
 PERIOD_DAY_OPTIONS = ("1", "7", "30")
+
+_warmup_session_started = False
+_warmup_session_lock = threading.Lock()
+
+
+def reset_assistant_warmup_for_tests() -> None:
+    """Allow warm-up to run again (tests only)."""
+    global _warmup_session_started
+    with _warmup_session_lock:
+        _warmup_session_started = False
+
+
+def notify_assistant_panel_visible(
+    root,
+    *,
+    settings: dict[str, Any],
+    set_status: Callable[[str], None],
+) -> None:
+    """Start at most one background Ollama warm-up per app session when the panel is shown."""
+    global _warmup_session_started
+    if not ollama_installed():
+        return
+    assistant = normalize_assistant_settings({"assistant": settings})
+    if remote_host_requires_confirmation(
+        assistant["host"],
+        assistant.get("confirmed_remote_hosts"),
+    ):
+        return
+
+    with _warmup_session_lock:
+        if _warmup_session_started:
+            return
+        _warmup_session_started = True
+
+    host = assistant["host"]
+    model = assistant["model"]
+    keep_alive = assistant["keep_alive"]
+    confirmed = assistant.get("confirmed_remote_hosts")
+
+    def worker() -> None:
+        status_message = "Ready."
+        try:
+            ensure_remote_host_confirmed(host, confirmed)
+            client = get_ollama_client(host)
+            ollama_chat(
+                client,
+                model=model,
+                messages=[{"role": "user", "content": "."}],
+                keep_alive=keep_alive,
+            )
+        except Exception as exc:  # noqa: BLE001
+            status_message = ollama_failure_message(exc, model=model)
+
+        def apply() -> None:
+            try:
+                set_status(status_message)
+            except Exception:  # noqa: BLE001 — Tcl if widget destroyed
+                pass
+
+        try:
+            root.after(0, apply)
+        except Exception:  # noqa: BLE001
+            pass
+
+    start_ollama_daemon(worker, name="ollama-warmup")
 
 
 def ollama_installed() -> bool:
@@ -528,6 +594,7 @@ def mount_insight_panel(
     default_days: int = 7,
     app_settings: dict | None = None,
     on_assistant_settings_changed: Callable[[dict], None] | None = None,
+    visibility_warmup: Literal["off", "signal"] = "off",
 ):
     """Classic Tkinter panel: options, status, scrollable result. Returns primary action button."""
     import tkinter as tk
@@ -799,6 +866,18 @@ def mount_insight_panel(
 
     run_btn.config(command=on_click)
     run_btn.pack(side=tk.LEFT)
+
+    if visibility_warmup == "signal":
+
+        def trigger_visibility_warmup() -> None:
+            notify_assistant_panel_visible(
+                parent.winfo_toplevel(),
+                settings=dict(assistant_state["settings"]),
+                set_status=status_var.set,
+            )
+
+        setattr(parent, "trigger_visibility_warmup", trigger_visibility_warmup)
+
     return run_btn
 
 
@@ -841,7 +920,15 @@ def show_insight_dialog(
         default_days=default_days,
         app_settings=app_settings,
         on_assistant_settings_changed=on_assistant_settings_changed,
+        visibility_warmup="signal",
     )
+
+    def _warm_on_dialog_map(_event=None) -> None:
+        trigger = getattr(body, "trigger_visibility_warmup", None)
+        if callable(trigger):
+            trigger()
+
+    dialog.bind("<Map>", _warm_on_dialog_map, add="+")
     from ui_accent import wire_dialog_accent_keys
 
     wire_dialog_accent_keys(dialog, run_btn, cancel_btn=close_btn)
