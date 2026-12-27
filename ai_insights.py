@@ -697,6 +697,11 @@ def mount_insight_panel(
     )
     status = ttk.Label(parent, textvariable=status_var, style="Muted.TLabel", padding=(12, 0))
     status.pack(fill=tk.X)
+    # Windows Tk drops Tcl variables when the Python StringVar is GC'd (#540).
+    status._status_var = status_var  # type: ignore[attr-defined]
+    days_combo._text_var = days_var  # type: ignore[attr-defined]
+    kind_combo._text_var = kind_var  # type: ignore[attr-defined]
+    model_combo._text_var = model_var  # type: ignore[attr-defined]
 
     result = scrolledtext.ScrolledText(parent, wrap=tk.WORD, font=("Helvetica", 11), height=22)
     result.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 12))
