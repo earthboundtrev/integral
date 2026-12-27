@@ -367,16 +367,11 @@ def test_fetch_insight_maps_connect_error_without_string_matching(ollama_test_re
 
 def test_run_insight_async_reports_error_without_nameerror():
     from ai_insights import run_insight_async
-    from tests.conftest import create_tk_root
+    from tests.conftest import create_tk_root, pump_tk_until
+    from tk_worker import close_bridge
 
     root = create_tk_root()
     errors: list[str] = []
-
-    def fake_after(_delay_ms, callback):
-        callback()
-        return "after-id"
-
-    root.after = fake_after  # type: ignore[method-assign]
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("No recent data to analyze. Log a few days first.")
@@ -396,7 +391,9 @@ def test_run_insight_async_reports_error_without_nameerror():
                 on_error=errors.append,
             )
 
+    assert pump_tk_until(root, lambda: bool(errors), timeout_s=2.0)
     assert errors == ["No recent data to analyze. Log a few days first."]
+    close_bridge(root)
     root.destroy()
 
 

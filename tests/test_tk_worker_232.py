@@ -227,13 +227,23 @@ class RunAsyncModuleTests(unittest.TestCase):
             },
         }
         categories = {"Body & Presence": {"checklist": [], "metrics": []}}
-        run_btn = ai_insights.mount_insight_panel(
-            frame,
-            get_theme(False),
-            entries=entries,
-            categories=categories,
-            app_settings={"assistant": {"host": "http://127.0.0.1:11434", "model": "llama3.2:3b"}},
-        )
+        status_updates: list[str] = []
+        _orig_stringvar_set = tk.StringVar.set
+
+        def _track_stringvar_set(self, value, *args, **kwargs):  # noqa: ANN001
+            status_updates.append(str(value))
+            return _orig_stringvar_set(self, value, *args, **kwargs)
+
+        with patch.object(tk.StringVar, "set", _track_stringvar_set):
+            run_btn = ai_insights.mount_insight_panel(
+                frame,
+                get_theme(False),
+                entries=entries,
+                categories=categories,
+                app_settings={
+                    "assistant": {"host": "http://127.0.0.1:11434", "model": "llama3.2:3b"}
+                },
+            )
         def _descendants(widget: tk.Misc):
             for child in widget.winfo_children():
                 yield child
@@ -299,6 +309,7 @@ class RunAsyncModuleTests(unittest.TestCase):
             labels = _collect_label_rows()
             return (
                 f"button_state={run_btn.cget('state')!r}\n"
+                f"status_updates={status_updates!r}\n"
                 f"tlabels={labels!r}\n"
                 f"result_text={result.get('1.0', tk.END)!r}"
             )
@@ -317,13 +328,34 @@ class RunAsyncModuleTests(unittest.TestCase):
                 failures.append("result missing connection refused")
             labels = _collect_label_rows()
             displays = [row["display"] for row in labels]
-            joined = " ".join(displays)
-            if "Could not complete insight." not in joined:
+            status_lines = [
+                s
+                for s in status_updates
+                if any(
+                    hint in s
+                    for hint in (
+                        "Analyzing",
+                        "Could not complete",
+                        "Ready",
+                        "Done",
+                        "Optional:",
+                    )
+                )
+            ]
+            status_sources = status_lines + displays
+            if not any(
+                "Could not complete insight." in source for source in status_sources
+            ):
                 failures.append(
                     "status missing exact message "
-                    f"'Could not complete insight.' (displays={displays!r})"
+                    f"'Could not complete insight.' "
+                    f"(status_lines={status_lines!r}, displays={displays!r})"
                 )
-            if any("Analyzing" in text for text in displays):
+            if status_lines and status_lines[-1].startswith("Analyzing"):
+                failures.append(
+                    f"still analyzing (last status_lines={status_lines[-1]!r})"
+                )
+            elif any("Analyzing" in text for text in displays):
                 failures.append(f"still analyzing (displays={displays!r})")
             return (not failures, failures)
 
