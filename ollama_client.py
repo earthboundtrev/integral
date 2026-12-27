@@ -5,12 +5,14 @@ All Ollama traffic uses an explicit host on ``ollama.Client`` — never ``OLLAMA
 
 from __future__ import annotations
 
+import contextlib
 import os
 import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -219,10 +221,42 @@ def _httpx_timeout() -> Any:
     )
 
 
+@dataclass
+class _StreamReadSession:
+    reader_thread: threading.Thread | None = None
+
+
 def _close_stream(stream: Any) -> None:
     close = getattr(stream, "close", None)
     if callable(close):
         close()
+
+
+def _abort_in_flight_http(client: Any) -> bool:
+    http = getattr(client, "_client", None)
+    if http is None:
+        return False
+    with contextlib.suppress(Exception):
+        http.close()
+        return True
+    return False
+
+
+def _finalize_ollama_stream(client: Any, stream: Any, session: _StreamReadSession) -> None:
+    """Unblock a timed-out reader and close the stream without masking errors."""
+    global _client
+    reader = session.reader_thread
+    aborted_http = False
+    if reader is not None and reader.is_alive():
+        aborted_http = _abort_in_flight_http(client)
+        reader.join(timeout=OLLAMA_CONNECT_TIMEOUT_SECONDS + 1.0)
+
+    if reader is None or not reader.is_alive():
+        with contextlib.suppress(Exception):
+            _close_stream(stream)
+
+    if aborted_http and _client is client:
+        reset_ollama_client_cache()
 
 
 def get_ollama_client(host: str):
@@ -254,7 +288,13 @@ def _chunk_content(chunk: Any) -> str:
     return str(getattr(message, "content", None) or "")
 
 
-def _timed_stream_next(iterator: Iterator[Any], timeout_seconds: float, *, got_token: bool) -> Any:
+def _timed_stream_next(
+    iterator: Iterator[Any],
+    timeout_seconds: float,
+    *,
+    got_token: bool,
+    session: _StreamReadSession,
+) -> Any:
     if timeout_seconds <= 0:
         raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout()
 
@@ -268,7 +308,9 @@ def _timed_stream_next(iterator: Iterator[Any], timeout_seconds: float, *, got_t
         except BaseException as exc:
             result_queue.put(("error", exc))
 
-    start_ollama_daemon(reader, name="ollama-stream-read")
+    thread = threading.Thread(target=reader, daemon=True, name="ollama-stream-read")
+    session.reader_thread = thread
+    thread.start()
     try:
         kind, payload = result_queue.get(timeout=timeout_seconds)
     except queue.Empty:
@@ -286,9 +328,11 @@ def _consume_chat_stream(
     stream: Iterator[Any],
     *,
     turn_started: float,
+    session: _StreamReadSession | None = None,
 ) -> str:
     from ollama_failures import is_connect_failure, is_read_timeout
 
+    read_session = session or _StreamReadSession()
     parts: list[str] = []
     got_token = False
     first_token_deadline = turn_started + OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS
@@ -307,7 +351,12 @@ def _consume_chat_stream(
         wait_seconds = remaining_turn if got_token else min(remaining_turn, remaining_first)
 
         try:
-            chunk = _timed_stream_next(iterator, wait_seconds, got_token=got_token)
+            chunk = _timed_stream_next(
+                iterator,
+                wait_seconds,
+                got_token=got_token,
+                session=read_session,
+            )
         except StopIteration:
             break
         except Exception as exc:  # noqa: BLE001
@@ -361,6 +410,7 @@ def ollama_chat(
 ) -> dict:
     payload_keep = keep_alive if keep_alive is not None else DEFAULT_KEEP_ALIVE
     turn_started = time.monotonic()
+    read_session = _StreamReadSession()
     with ollama_request_slot():
         stream = client.chat(
             model=model,
@@ -369,20 +419,27 @@ def ollama_chat(
             stream=True,
         )
         try:
-            try:
-                content = _consume_chat_stream(stream, turn_started=turn_started)
-            except OllamaConnectionLost:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                from ollama_failures import is_connect_failure
+            content = _consume_chat_stream(
+                stream,
+                turn_started=turn_started,
+                session=read_session,
+            )
+        except OllamaConnectionLost:
+            raise
+        except OllamaFirstTokenTimeout:
+            raise
+        except OllamaTurnTimeout:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            from ollama_failures import is_connect_failure
 
-                if is_connect_failure(exc):
-                    raise
-                if is_stream_disconnect(exc):
-                    raise OllamaConnectionLost(partial_text="") from exc
+            if is_connect_failure(exc):
                 raise
+            if is_stream_disconnect(exc):
+                raise OllamaConnectionLost(partial_text="") from exc
+            raise
         finally:
-            _close_stream(stream)
+            _finalize_ollama_stream(client, stream, read_session)
     return {"message": {"content": content}}
 
 

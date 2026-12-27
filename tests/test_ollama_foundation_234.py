@@ -106,6 +106,61 @@ def test_first_token_timeout_on_blocking_stream(monkeypatch):
         _consume_chat_stream(hang_stream(), turn_started=time.monotonic())
 
 
+def test_ollama_chat_first_token_timeout_survives_stream_close(monkeypatch, ollama_test_reset):
+    import ollama_client as oc
+
+    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.05)
+
+    def hang_stream():
+        time.sleep(2.0)
+        yield {"message": {"content": "late"}}
+
+    client = MagicMock()
+    client.chat.side_effect = lambda **_kwargs: hang_stream()
+    client._client = MagicMock()
+
+    with pytest.raises(OllamaFirstTokenTimeout) as err:
+        ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}])
+
+    assert classify_ollama_exception(err.value) == OllamaFailureKind.TIMED_OUT
+    assert user_message_for_failure(OllamaFailureKind.TIMED_OUT, model=DEFAULT_MODEL) == (
+        "Timed out waiting for Ollama."
+    )
+    client._client.close.assert_called_once()
+
+
+def test_ollama_chat_turn_timeout_survives_generator_close(monkeypatch, ollama_test_reset):
+    import ollama_client as oc
+
+    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 30.0)
+    monkeypatch.setattr(oc, "OLLAMA_TURN_TIMEOUT_SECONDS", 0.05)
+
+    class BusyStream:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if not hasattr(self, "_sent"):
+                self._sent = True
+                return {"message": {"content": "tok"}}
+            time.sleep(2.0)
+            return {"message": {"content": "more"}}
+
+        def close(self):
+            raise ValueError("generator already executing")
+
+    client = MagicMock()
+    client.chat.side_effect = lambda **_kwargs: BusyStream()
+    client._client = MagicMock()
+
+    with pytest.raises(OllamaTurnTimeout) as err:
+        ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}])
+
+    assert classify_ollama_exception(err.value) == OllamaFailureKind.TIMED_OUT
+    wrapped = ollama_failure_message(err.value, model=DEFAULT_MODEL)
+    assert wrapped == "Timed out waiting for Ollama."
+
+
 def test_turn_timeout_on_blocking_stream(monkeypatch):
     import ollama_client as oc
 
