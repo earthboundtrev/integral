@@ -254,9 +254,16 @@ class RunAsyncModuleTests(unittest.TestCase):
                 except tk.TclError:
                     pass
             try:
-                return str(label.cget("text"))
+                label.update_idletasks()
             except tk.TclError:
-                return ""
+                pass
+            try:
+                text = str(label.cget("text"))
+                if text.strip():
+                    return text
+            except tk.TclError:
+                pass
+            return ""
 
         def _collect_label_rows() -> list[dict[str, str]]:
             rows: list[dict[str, str]] = []
@@ -271,13 +278,18 @@ class RunAsyncModuleTests(unittest.TestCase):
                     cget_text = str(w.cget("text"))
                 except tk.TclError:
                     cget_text = ""
+                if var_name:
+                    try:
+                        textvariable_value = str(w.getvar(var_name))
+                    except tk.TclError as exc:
+                        textvariable_value = f"<TclError: {exc}>"
+                else:
+                    textvariable_value = ""
                 rows.append(
                     {
                         "cget_text": cget_text,
                         "textvariable": var_name,
-                        "textvariable_value": (
-                            str(w.getvar(var_name)) if var_name else ""
-                        ),
+                        "textvariable_value": textvariable_value,
                         "display": _label_display_text(w),
                     }
                 )

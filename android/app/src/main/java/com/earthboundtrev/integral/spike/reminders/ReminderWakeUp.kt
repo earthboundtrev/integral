@@ -20,6 +20,9 @@ object ReminderWakeUp {
             return false
         }
         val zoneId = now.zone
+        if (LoggedTodayMarker.isLoggedToday(app, zoneId)) {
+            return false
+        }
         val dayState = ReminderDayState.from(app, zoneId)
         val sent = dayState.sentSlotsForToday()
         val collapse = ReminderScheduleLogic.collapseMissedSlots(now, sent)

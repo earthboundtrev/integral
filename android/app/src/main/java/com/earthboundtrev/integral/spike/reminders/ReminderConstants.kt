@@ -8,6 +8,7 @@ object ReminderConstants {
     const val KEY_POST_NOTIFICATION_PROMPT_SHOWN = "post_notification_prompt_shown"
     const val KEY_STATE_DATE = "reminder_state_date"
     const val KEY_SENT_SLOTS = "reminder_sent_slots"
+    const val KEY_LAST_LOGGED_LOCAL_DATE = "last_logged_local_date"
 
     const val CHANNEL_ID = "logging_reminders"
     const val CHANNEL_NAME = "Logging reminders"

@@ -336,6 +336,32 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+@pytest.fixture
+def block_non_loopback_sockets(monkeypatch) -> Iterator[None]:
+    """Block outbound sockets except the configured loopback Ollama host (#234)."""
+    import socket
+
+    from ollama_client import DEFAULT_OLLAMA_HOST, hostname_from_host_url
+
+    allowed = {
+        hostname_from_host_url(DEFAULT_OLLAMA_HOST),
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }
+    original_connect = socket.socket.connect
+
+    def guarded_connect(self, address, *args, **kwargs):  # type: ignore[no-untyped-def]
+        host = address[0] if isinstance(address, tuple) else str(address)
+        normalized = host.strip("[]").lower()
+        if normalized not in allowed:
+            raise OSError(101, "Network blocked by pytest fixture", host)
+        return original_connect(self, address, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    yield
+
+
 def pytest_sessionstart(session: pytest.Session) -> None:
     ensure_windows_ci_tcl_tk_env()
     install_tk_constructor_guard()

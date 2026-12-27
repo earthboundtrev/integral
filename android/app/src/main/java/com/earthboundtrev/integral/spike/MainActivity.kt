@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import com.earthboundtrev.integral.spike.reminders.ReminderScheduler
+import com.earthboundtrev.integral.spike.reminders.ReminderTabNavigation
 import com.earthboundtrev.integral.spike.ui.MainAppScreen
 import com.earthboundtrev.integral.spike.ui.SetupPassphraseScreen
 import com.earthboundtrev.integral.spike.ui.VaultUnlockScreen
@@ -83,6 +84,7 @@ class MainActivity : ComponentActivity() {
         }
         viewModel.recordColdStart(android.os.Process.getStartElapsedRealtime())
         ReminderScheduler.ensureReminderScheduled(applicationContext)
+        deliverOpenTabIntentIfNeeded(intent, savedInstanceState)
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
@@ -168,6 +170,13 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        deliverOpenTabIntentIfNeeded(intent, savedInstanceState = null)
+    }
+
+    private fun deliverOpenTabIntentIfNeeded(intent: Intent?, savedInstanceState: Bundle?) {
+        if (!ReminderTabNavigation.shouldDeliverTabOnCreate(savedInstanceState, intent)) return
+        val tab = ReminderTabNavigation.parseOpenTab(intent) ?: return
+        viewModel.deliverOpenTabFromIntent(tab)
     }
 
     override fun onStop() {

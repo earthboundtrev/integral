@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.earthboundtrev.integral.spike.local.PhoneLocalState
+import com.earthboundtrev.integral.spike.reminders.LoggedTodayMarker
+import com.earthboundtrev.integral.spike.reminders.ReminderNotifier
 import com.earthboundtrev.integral.spike.storage.PhoneVaultStore
 import com.earthboundtrev.integral.spike.sync.MergeSummary
 import com.earthboundtrev.integral.spike.sync.PhoneBundleMerge
@@ -83,6 +85,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingImportPassphrase: String? = null
     private var importExitSnapshot: Pair<PhoneLocalState, String>? = null
     private var importMergePersisted: Boolean = false
+    private val openTabState = IntegralOpenTabState()
     var isInteractive: () -> Boolean = { true }
 
     fun beginSafPicker() {
@@ -201,11 +204,13 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         val snapshot = state.frozenSnapshot()
         localState = snapshot
         activePassphrase = passphrase
+        refreshLoggedTodayMarkerAfterUnlock(snapshot)
         val peers = pairingStore.listPinnedDesktops(passphrase)
         val peer = peers.firstOrNull()
+        val initialTab = openTabState.consumePendingForUnlock()
         _uiState.value = UiState.Main(
             state = snapshot,
-            selectedTab = MainTab.Capture,
+            selectedTab = initialTab,
             syncMessage = null,
             importInProgress = false,
             pairedDesktopLabel = peer?.let { "${it.displayName} · ${SyncNetCopy.formatShortFingerprint(it.certFingerprint)}" },
@@ -223,21 +228,55 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Stores a reminder navigation target until unlock, or switches tab when already open (#479).
+     */
+    fun deliverOpenTabFromIntent(tab: MainTab) {
+        val current = _uiState.value
+        val immediate = openTabState.onReminderTab(
+            tab = tab,
+            isUnlockedMain = current is UiState.Main,
+            importInProgress = (current as? UiState.Main)?.importInProgress == true,
+        )
+        if (immediate != null) {
+            selectTab(immediate)
+        }
+    }
+
     fun addCapture(text: String, workDate: String, category: String) {
+        val before = localState?.todos?.size ?: 0
         mutate { it.addCaptureTodo(text, workDate, category) }
+        if ((localState?.todos?.size ?: 0) > before) {
+            markLoggedTodayFromPhoneAction()
+        }
     }
 
     fun finishTodo(id: String) {
-        mutate { it.finishTodo(id) }
+        var finished = false
+        mutate { finished = it.finishTodo(id) }
+        if (finished) {
+            markLoggedTodayFromPhoneAction()
+        }
     }
 
     fun finishTodoWithCategory(id: String, category: String) {
-        mutate { it.assignCategoryAndFinish(id, category) }
+        var finished = false
+        mutate { finished = it.assignCategoryAndFinish(id, category) }
+        if (finished) {
+            markLoggedTodayFromPhoneAction()
+        }
     }
 
     fun saveDayRating(category: String, rating: Int, notes: String) {
         val today = localState?.todayIso() ?: return
-        mutate { it.saveDayRating(today, category, rating, notes) }
+        var saved = false
+        mutate {
+            it.saveDayRating(today, category, rating, notes)
+            saved = true
+        }
+        if (saved) {
+            markLoggedTodayFromPhoneAction()
+        }
     }
 
     fun adjustWorkoutReps(delta: Int) {
@@ -256,8 +295,12 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveWorkout(): String? {
         var message: String? = null
+        val sessionsBefore = localState?.workoutSessions?.size ?: 0
         mutate {
             message = it.saveWorkout(it.lastWorkoutReps)
+        }
+        if ((localState?.workoutSessions?.size ?: 0) > sessionsBefore) {
+            markLoggedTodayFromPhoneAction()
         }
         return message
     }
@@ -387,6 +430,7 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         }
         localState = working
         publishMain(working)
+        refreshLoggedTodayMarkerAfterUnlock(working)
         return buildImportMessage(summary)
     }
 
@@ -725,6 +769,20 @@ class IntegralViewModel(app: Application) : AndroidViewModel(app) {
         localState = snapshot
         publishMain(snapshot)
         scheduleVaultSave(snapshot)
+    }
+
+    private fun markLoggedTodayFromPhoneAction() {
+        val app = getApplication<Application>()
+        LoggedTodayMarker.markLoggedToday(app)
+        ReminderNotifier.cancelActiveReminder(app)
+    }
+
+    private fun refreshLoggedTodayMarkerAfterUnlock(state: PhoneLocalState) {
+        val app = getApplication<Application>()
+        LoggedTodayMarker.syncFromVaultState(app, state)
+        if (LoggedTodayMarker.isLoggedToday(app)) {
+            ReminderNotifier.cancelActiveReminder(app)
+        }
     }
 
     private fun scheduleVaultSave(snapshot: PhoneLocalState) {
