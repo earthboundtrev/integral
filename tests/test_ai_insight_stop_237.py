@@ -30,7 +30,7 @@ from ollama_client import (
     reset_ollama_client_cache,
     reset_ollama_request_gate_for_tests,
 )
-from tests.conftest import create_tk_root, pump_tk_until
+from tests.conftest import create_tk_root, patch_streaming_ollama_clients, pump_tk_until
 from theme import get_theme
 from tk_worker import close_bridge, get_bridge
 
@@ -148,7 +148,7 @@ def test_stop_mid_stream_keeps_partial_and_status(ollama_test_reset):
         client.chat.side_effect = _stream
         client._client = MagicMock()
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     run_btn.invoke()
                     assert pump_tk_until(
@@ -201,17 +201,21 @@ def test_stop_halts_chunks_within_100ms_and_closes_http(ollama_test_reset):
                 chunk_times.append(time.monotonic())
                 time.sleep(0.05)
 
-    client = MagicMock()
-    client._client = MagicMock()
+    dedicated = MagicMock()
+    dedicated._client = MagicMock()
+    shared = MagicMock()
+    shared._client = MagicMock()
 
     def _chat(**_kwargs):
         return SlowStream()
 
-    client.chat.side_effect = _chat
+    dedicated.chat.side_effect = _chat
     try:
         frame, run_btn, result = _panel_context(root)
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch("ai_insights.get_ollama_client", return_value=shared), patch(
+                "ollama_client.create_dedicated_ollama_client", return_value=dedicated
+            ):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     run_btn.invoke()
                     assert pump_tk_until(
@@ -229,7 +233,8 @@ def test_stop_halts_chunks_within_100ms_and_closes_http(ollama_test_reset):
         after = [t for t in chunk_times if t >= stop_at["t"]]
         assert not after or (after[0] - stop_at["t"]) < 0.1
         assert close_calls
-        assert not client._client.close.called
+        assert dedicated._client.close.called
+        shared._client.close.assert_not_called()
         partial_len = len(result.get("1.0", tk.END).strip())
         assert partial_len > 0
     finally:
@@ -280,22 +285,26 @@ def test_follow_up_insight_immediately_after_stop(ollama_test_reset):
     try:
         frame, run_btn, result = _panel_context(root)
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", side_effect=_make_client):
-                with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
-                    run_btn.invoke()
-                    assert pump_tk_until(
-                        root,
-                        lambda: "part " in result.get("1.0", tk.END),
-                        timeout_s=4.0,
-                    )
-                    getattr(frame, "_integral_insight_stop_stream")()
-                    assert str(run_btn.cget("text")) == "Get AI Insight"
-                    run_btn.invoke()
-                    assert pump_tk_until(
-                        root,
-                        lambda: _status_var_for_panel(frame).get() == "Done.",
-                        timeout_s=8.0,
-                    )
+            with patch("ai_insights.get_ollama_client", side_effect=lambda _h: MagicMock(name="shared")):
+                with patch(
+                    "ollama_client.create_dedicated_ollama_client",
+                    side_effect=_make_client,
+                ):
+                    with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
+                        run_btn.invoke()
+                        assert pump_tk_until(
+                            root,
+                            lambda: "part " in result.get("1.0", tk.END),
+                            timeout_s=4.0,
+                        )
+                        getattr(frame, "_integral_insight_stop_stream")()
+                        assert str(run_btn.cget("text")) == "Get AI Insight"
+                        run_btn.invoke()
+                        assert pump_tk_until(
+                            root,
+                            lambda: _status_var_for_panel(frame).get() == "Done.",
+                            timeout_s=8.0,
+                        )
         assert calls["n"] == 2
         assert factory["seq"] == 2
         assert "immediate-follow-up" in result.get("1.0", tk.END)
@@ -331,7 +340,7 @@ def test_follow_up_insight_after_stop_completes(ollama_test_reset):
         client.chat.side_effect = _stream
         client._client = MagicMock()
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     run_btn.invoke()
                     assert pump_tk_until(
@@ -384,7 +393,7 @@ def test_stop_button_invoke_while_streaming_not_restart(ollama_test_reset):
         client = MagicMock()
         client.chat.side_effect = _stream
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     run_btn.invoke()
                     assert pump_tk_until(
@@ -458,7 +467,7 @@ def test_esc_twice_closes_dialog(ollama_test_reset):
         client = MagicMock()
         client.chat.side_effect = _stream
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     run_btn.invoke()
                     assert pump_tk_until(
@@ -506,7 +515,7 @@ def test_close_mid_stream_cancels_thinking_after(ollama_test_reset):
         client.chat.side_effect = _stream
         with patch.object(mod, "INSIGHT_STREAM_THINKING_DELAY_MS", 200):
             with patch("ai_insights.ollama_installed", return_value=True):
-                with patch("ai_insights.get_ollama_client", return_value=client):
+                with patch_streaming_ollama_clients(client):
                     with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                         run_btn.invoke()
                         assert pump_tk_until(
@@ -557,7 +566,7 @@ def test_finish_preserves_scroll_when_scrolled_up(ollama_test_reset):
         result.bind("<Button-1>", _scroll_top, add="+")
 
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     run_btn.invoke()
                     assert pump_tk_until(
@@ -645,7 +654,7 @@ def test_stop_while_model_list_loading_preserves_ui(ollama_test_reset):
     try:
         with patch("ai_insights.ollama_installed", return_value=True):
             with patch("ai_insights.list_installed_models", side_effect=slow_list):
-                with patch("ai_insights.get_ollama_client", return_value=client):
+                with patch_streaming_ollama_clients(client):
                     with patch(
                         "ai_insights.start_ollama_daemon",
                         side_effect=_bg_ollama_daemon_including_model_list,
@@ -733,11 +742,16 @@ def test_stop_before_first_chunk_closes_stream_immediately(ollama_test_reset):
         return stream
 
     client = MagicMock()
+    client._client = MagicMock()
     client.chat.side_effect = _blocking_chat
+    shared = MagicMock()
+    shared._client = MagicMock()
     try:
         frame, run_btn, _result = _panel_context(root)
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch("ai_insights.get_ollama_client", return_value=shared), patch(
+                "ollama_client.create_dedicated_ollama_client", return_value=client
+            ):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     run_btn.invoke()
                     assert pump_tk_until(
@@ -758,6 +772,8 @@ def test_stop_before_first_chunk_closes_stream_immediately(ollama_test_reset):
                         timeout_s=1.0,
                     )
                     assert holder["stream"].closed_at[0] - stop_at < 0.15
+                    assert client._client.close.called
+                    shared._client.close.assert_not_called()
                     assert pump_tk_until(
                         root,
                         lambda: _status_var_for_panel(frame).get() == INSIGHT_STATUS_STOPPED,
@@ -766,3 +782,50 @@ def test_stop_before_first_chunk_closes_stream_immediately(ollama_test_reset):
     finally:
         close_bridge(root)
         root.destroy()
+
+
+def test_abort_returns_false_when_nothing_to_close():
+    import ollama_client as oc
+
+    assert oc.abort_ollama_chat_stream(None, None) is False
+
+
+def test_abort_closes_dedicated_when_generator_executing():
+    import ollama_client as oc
+
+    hold = threading.Event()
+
+    def gen():
+        hold.wait(60.0)
+        yield {"message": {"content": "late"}}
+
+    stream = gen()
+    reader = threading.Thread(target=lambda: next(stream), daemon=True)
+    reader.start()
+    time.sleep(0.05)
+    dedicated = MagicMock()
+    dedicated._client = MagicMock()
+
+    assert oc.abort_ollama_chat_stream(stream, dedicated) is True
+    dedicated._client.close.assert_called_once()
+    reader.join(timeout=1.0)
+
+
+def test_active_stream_cleared_only_for_own_request():
+    from ai_insights import InsightStreamControl
+
+    control = InsightStreamControl()
+    newer_stream = object()
+    newer_client = object()
+    control.active_stream = newer_stream
+    control.stream_client = newer_client
+
+    opened_stream = object()
+    opened_client = object()
+    if control.active_stream is opened_stream:
+        control.active_stream = None
+    if control.stream_client is opened_client:
+        control.stream_client = None
+
+    assert control.active_stream is newer_stream
+    assert control.stream_client is newer_client

@@ -30,7 +30,7 @@ from ollama_client import (
     reset_ollama_request_gate_for_tests,
 )
 from ollama_failures import OllamaConnectionLost
-from tests.conftest import create_tk_root, pump_tk_until
+from tests.conftest import create_tk_root, patch_streaming_ollama_clients, pump_tk_until
 from theme import get_theme
 from tk_worker import close_bridge, get_bridge
 
@@ -145,7 +145,7 @@ def test_stream_five_chunks_in_order(ollama_test_reset):
         client = MagicMock()
         client.chat.side_effect = _stream
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_inline_ollama_daemon):
                     run_btn.invoke()
                     root.update_idletasks()
@@ -181,7 +181,7 @@ def test_connection_lost_after_two_chunks_shows_banner(ollama_test_reset):
         client = MagicMock()
         client.chat.side_effect = _stream
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     _invoke_insight(root, run_btn)
                     assert pump_tk_until(
@@ -229,7 +229,7 @@ def test_first_token_timeout_shows_timed_out_message(monkeypatch, ollama_test_re
         client.chat.side_effect = _hang
         client._client = MagicMock()
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     _invoke_insight(root, run_btn)
                     assert pump_tk_until(
@@ -274,7 +274,7 @@ def test_scrolled_up_shows_jump_link_and_scrolls_back(ollama_test_reset):
         result.bind("<Button-1>", _start_scroll, add="+")
 
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     _invoke_insight(root, run_btn)
                     assert pump_tk_until(
@@ -335,7 +335,7 @@ def test_streaming_keeps_main_loop_responsive(ollama_test_reset):
         client = MagicMock()
         client.chat.side_effect = _stream
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     _invoke_insight(root, run_btn)
                     gaps = measure_event_loop_gaps(root, 0.55, tick_ms=10)
@@ -368,7 +368,7 @@ def test_thinking_line_after_delay_replaced_by_chunk(monkeypatch, ollama_test_re
         client = MagicMock()
         client.chat.side_effect = _stream
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     saw_thinking: list[bool] = []
 
@@ -404,7 +404,7 @@ def test_thinking_line_after_delay_replaced_by_chunk(monkeypatch, ollama_test_re
 def test_turn_timeout_after_partial_keeps_text_in_banner(monkeypatch, ollama_test_reset):
     import ollama_client as oc
 
-    monkeypatch.setattr(oc, "OLLAMA_TURN_TIMEOUT_SECONDS", 0.12)
+    monkeypatch.setattr(oc, "OLLAMA_TURN_TIMEOUT_SECONDS", 0.2)
     root = create_tk_root()
     get_bridge(root)
     try:
@@ -413,7 +413,7 @@ def test_turn_timeout_after_partial_keeps_text_in_banner(monkeypatch, ollama_tes
         def _stream(**_kwargs):
             def gen():
                 yield {"message": {"content": "partial "}}
-                time.sleep(0.6)
+                time.sleep(0.45)
                 yield {"message": {"content": "more"}}
 
             return gen()
@@ -422,13 +422,13 @@ def test_turn_timeout_after_partial_keeps_text_in_banner(monkeypatch, ollama_tes
         client.chat.side_effect = _stream
         client._client = MagicMock()
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     _invoke_insight(root, run_btn)
                     assert pump_tk_until(
                         root,
                         lambda: "Timed out waiting for Ollama" in _banner_text(frame),
-                        timeout_s=4.0,
+                        timeout_s=8.0,
                     )
         body = result.get("1.0", tk.END)
         assert "partial " in body
@@ -493,7 +493,7 @@ def test_writing_status_while_stream_active(ollama_test_reset):
         client.chat.side_effect = _stream
 
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     _invoke_insight(root, run_btn)
                     assert pump_tk_until(

@@ -237,17 +237,39 @@ def _close_stream(stream: Any) -> None:
             close()
 
 
-def abort_ollama_chat_stream(stream: Any) -> bool:
-    """End one in-flight ``client.chat(stream=True)`` iterator without closing the shared httpx client."""
-    if stream is None:
+def create_dedicated_ollama_client(host: str):
+    """Per-request ``ollama.Client`` for one streaming chat (safe to close on stop/timeout)."""
+    try:
+        import ollama
+    except ImportError as exc:
+        raise ImportError("ollama") from exc
+    normalized = coerce_host(host)
+    return ollama.Client(host=normalized, timeout=_httpx_timeout())
+
+
+def close_dedicated_ollama_client(client: Any) -> bool:
+    """Close httpx for a dedicated streaming client without touching the shared cache."""
+    return _abort_in_flight_http(client)
+
+
+def abort_ollama_chat_stream(stream: Any, stream_client: Any | None = None) -> bool:
+    """End one in-flight chat stream without closing the shared cached ``ollama.Client``."""
+    if stream is None and stream_client is None:
         return False
-    # Closing the generator exits ollama's per-request ``httpx.stream`` context immediately.
     closed = False
     close = getattr(stream, "close", None)
     if callable(close):
-        with contextlib.suppress(Exception):
+        try:
             close()
             closed = True
+        except ValueError as exc:
+            # Reader thread may be inside the generator; fall through to httpx close.
+            if "already executing" not in str(exc).lower():
+                raise
+        except Exception:
+            pass
+    if stream_client is not None and close_dedicated_ollama_client(stream_client):
+        closed = True
     return closed
 
 
@@ -270,18 +292,23 @@ def abort_ollama_in_flight_http(client: Any) -> bool:
     return closed
 
 
-def _finalize_ollama_stream(client: Any, stream: Any, session: _StreamReadSession) -> None:
+def _finalize_ollama_stream(
+    stream_client: Any,
+    stream: Any,
+    session: _StreamReadSession,
+) -> None:
     """Best-effort teardown without delaying timeout return to the caller."""
     reader = session.reader_thread
     if reader is not None and reader.is_alive():
         if session.abandon_inflight:
-            abort_ollama_chat_stream(stream)
+            abort_ollama_chat_stream(stream, stream_client)
             reader.join(timeout=_READER_JOIN_AFTER_ABORT_SECONDS)
         else:
             reader.join(timeout=_READER_JOIN_AFTER_ABORT_SECONDS)
 
     if reader is None or not reader.is_alive():
-        abort_ollama_chat_stream(stream)
+        abort_ollama_chat_stream(stream, stream_client)
+    close_dedicated_ollama_client(stream_client)
 
 
 def get_ollama_client(host: str):
@@ -383,6 +410,7 @@ def _consume_chat_stream(
     on_chunk: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
     chat_stream: Any | None = None,
+    stream_client: Any | None = None,
 ) -> str:
     from ollama_failures import is_connect_failure, is_read_timeout
 
@@ -396,7 +424,7 @@ def _consume_chat_stream(
     while True:
         if cancel_event is not None and cancel_event.is_set():
             read_session.abandon_inflight = True
-            abort_ollama_chat_stream(chat_stream)
+            abort_ollama_chat_stream(chat_stream, stream_client)
             raise OllamaCancelled(partial_text="".join(parts))
 
         now = time.monotonic()
@@ -423,7 +451,7 @@ def _consume_chat_stream(
             )
         except OllamaCancelled:
             read_session.abandon_inflight = True
-            abort_ollama_chat_stream(chat_stream)
+            abort_ollama_chat_stream(chat_stream, stream_client)
             raise OllamaCancelled(partial_text="".join(parts)) from None
         except StopIteration:
             break
@@ -441,7 +469,7 @@ def _consume_chat_stream(
 
         if cancel_event is not None and cancel_event.is_set():
             read_session.abandon_inflight = True
-            abort_ollama_chat_stream(chat_stream)
+            abort_ollama_chat_stream(chat_stream, stream_client)
             raise OllamaCancelled(partial_text="".join(parts))
 
         content = _chunk_content(chunk)
@@ -483,23 +511,26 @@ def ollama_chat(
     *,
     model: str,
     messages: list[dict[str, str]],
+    host: str | None = None,
     keep_alive: str | float | None = None,
     on_chunk: Callable[[str], None] | None = None,
     cancel_event: threading.Event | None = None,
-    on_stream_open: Callable[[Any], None] | None = None,
+    on_stream_open: Callable[[Any, Any], None] | None = None,
 ) -> dict:
     payload_keep = keep_alive if keep_alive is not None else DEFAULT_KEEP_ALIVE
     turn_started = time.monotonic()
     read_session = _StreamReadSession()
+    resolved_host = coerce_host(host) if host else (_client_host or DEFAULT_OLLAMA_HOST)
+    stream_client = create_dedicated_ollama_client(resolved_host)
     with ollama_request_slot():
-        stream = client.chat(
+        stream = stream_client.chat(
             model=model,
             messages=messages,
             keep_alive=payload_keep,
             stream=True,
         )
         if on_stream_open is not None:
-            on_stream_open(stream)
+            on_stream_open(stream, stream_client)
         try:
             content = _consume_chat_stream(
                 stream,
@@ -508,6 +539,7 @@ def ollama_chat(
                 on_chunk=on_chunk,
                 cancel_event=cancel_event,
                 chat_stream=stream,
+                stream_client=stream_client,
             )
         except OllamaCancelled:
             raise
@@ -526,7 +558,7 @@ def ollama_chat(
                 raise OllamaConnectionLost(partial_text="") from exc
             raise
         finally:
-            _finalize_ollama_stream(client, stream, read_session)
+            _finalize_ollama_stream(stream_client, stream, read_session)
     return {"message": {"content": content}}
 
 

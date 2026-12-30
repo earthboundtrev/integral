@@ -240,18 +240,19 @@ class InsightStreamControl:
     cancel_event: threading.Event = field(default_factory=threading.Event)
     gate: DeliveryGate = field(default_factory=DeliveryGate)
     active_stream: Any | None = None
+    stream_client: Any | None = None
 
     def reset(self) -> None:
         # New event so an in-flight worker keeps its stopped flag; follow-up gets a fresh gate.
         self.cancel_event = threading.Event()
         self.gate = DeliveryGate()
         self.active_stream = None
+        self.stream_client = None
 
     def request_stop(self, _root: tk.Misc | None = None) -> None:
         self.cancel_event.set()
         self.gate.cancel()
-        if self.active_stream is not None:
-            abort_ollama_chat_stream(self.active_stream)
+        abort_ollama_chat_stream(self.active_stream, self.stream_client)
 
 
 def reset_assistant_warmup_for_tests() -> None:
@@ -299,6 +300,7 @@ def notify_assistant_panel_visible(
                 model=model,
                 messages=[{"role": "user", "content": "."}],
                 keep_alive=keep_alive,
+                host=host,
             )
         except Exception as exc:  # noqa: BLE001
             status_message = ollama_failure_message(exc, model=model)
@@ -570,9 +572,16 @@ def fetch_insight(
     try:
         client = get_ollama_client(host)
 
-        def _on_stream_open(stream: Any) -> None:
+        opened_stream: Any | None = None
+        opened_client: Any | None = None
+
+        def _on_stream_open(stream: Any, dedicated_client: Any) -> None:
+            nonlocal opened_stream, opened_client
+            opened_stream = stream
+            opened_client = dedicated_client
             if stream_control is not None:
                 stream_control.active_stream = stream
+                stream_control.stream_client = dedicated_client
 
         resolved_cancel = cancel_event
         if resolved_cancel is None and stream_control is not None:
@@ -582,6 +591,7 @@ def fetch_insight(
                 client,
                 model=resolved_model,
                 messages=build_chat_messages(context, kind=kind, days=days),
+                host=host,
                 keep_alive=keep_alive,
                 on_chunk=on_chunk,
                 cancel_event=resolved_cancel,
@@ -589,7 +599,10 @@ def fetch_insight(
             )
         finally:
             if stream_control is not None:
-                stream_control.active_stream = None
+                if stream_control.active_stream is opened_stream:
+                    stream_control.active_stream = None
+                if stream_control.stream_client is opened_client:
+                    stream_control.stream_client = None
     except OllamaCancelled:
         raise
     except OllamaConnectionLost:
