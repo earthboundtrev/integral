@@ -36,6 +36,7 @@ class _StallChatServer:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self.disconnect_at: float | None = None
+        self.headers_sent_at: float | None = None
         self._thread = threading.Thread(target=self._accept_loop, name="stall-chat-server", daemon=True)
         self._thread.start()
 
@@ -77,6 +78,8 @@ class _StallChatServer:
                 b"Content-Type: application/x-ndjson\r\n"
                 b"\r\n"
             )
+            with self._lock:
+                self.headers_sent_at = time.monotonic()
             while True:
                 data = conn.recv(4096)
                 if not data:
@@ -160,6 +163,7 @@ def test_stop_and_first_token_timeout_disconnect_stall_server_without_leaks(
     monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.15)
 
     baseline_fds = _fd_count()
+    connect_wait_s = 20.0 if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1" else 8.0
 
     for _ in range(10):
         readers_before = len(_live_reader_threads())
@@ -181,10 +185,27 @@ def test_stop_and_first_token_timeout_disconnect_stall_server_without_leaks(
             )
             worker.start()
             assert _wait_until(
-                lambda: handle_box.get("handle") is not None
-                and handle_box["handle"].http_response is not None,
-                timeout_s=5.0,
+                lambda: handle_box.get("handle") is not None,
+                timeout_s=connect_wait_s,
             )
+            assert _wait_until(
+                lambda: server.headers_sent_at is not None
+                or (
+                    handle_box.get("handle") is not None
+                    and handle_box["handle"].http_response is not None
+                ),
+                timeout_s=connect_wait_s,
+            )
+            assert _wait_until(
+                lambda: (
+                    handle_box.get("handle") is not None
+                    and handle_box["handle"].http_response is not None
+                )
+                or error_box.get("exc") is not None,
+                timeout_s=connect_wait_s,
+            )
+            if error_box.get("exc") is not None:
+                raise AssertionError(f"chat failed before connect: {error_box['exc']!r}")
             handle = handle_box["handle"]
             stop_at = time.monotonic()
             assert abort_ollama_chat_stream(

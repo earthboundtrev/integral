@@ -8,7 +8,6 @@ from __future__ import annotations
 import contextlib
 import os
 import queue
-import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -274,7 +273,8 @@ def _shutdown_response_socket(response: Any) -> bool:
         sock = network.get_extra_info("socket")
         if sock is not None:
             try:
-                sock.shutdown(socket.SHUT_RDWR)
+                # SHUT_RDWR / Winsock SD_BOTH (2) — avoid importing socket per ADR-010.
+                sock.shutdown(2)
                 socket_shutdown = True
             except OSError:
                 socket_shutdown = False
