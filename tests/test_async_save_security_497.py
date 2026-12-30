@@ -132,6 +132,7 @@ def test_orphan_disk_save_result_clears_busy_without_flight_metadata():
     idle = threading.Event()
     stub = SimpleNamespace(
         _disk_save_result_queue=queue.Queue(),
+        _disk_save_flight_registry={},
         _disk_save_flight_payload=None,
         _disk_save_flight_callbacks=None,
         _save_write_in_progress=True,
@@ -140,12 +141,17 @@ def test_orphan_disk_save_result_clears_busy_without_flight_metadata():
         _finish_calls=[],
     )
 
+    def pop_flight(flight_id: int):
+        return None
+
+    stub._pop_disk_save_flight = pop_flight
+
     def finish(ok, err, callbacks, *, payload, sync):
         stub._finish_calls.append((ok, err, payload, sync))
         return None
 
     stub._finish_in_flight_save_on_main = finish
-    stub._disk_save_result_queue.put((True, None))
+    stub._disk_save_result_queue.put((999, True, None))
 
     personal_dev_tracker.PersonalDevelopmentTracker._drain_disk_save_results(stub)
 

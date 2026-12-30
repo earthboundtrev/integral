@@ -242,6 +242,10 @@ class TestSaveFailureBanner(unittest.TestCase):
                 )
             )
             tracker._guard_journal_before_disk_write = lambda **_kw: None
+            tracker._disk_save_worker_thread_is_alive = lambda: False
+            tracker._journal_disk_save_worker_busy = (
+                lambda: tracker._save_write_in_progress or tracker._disk_save_worker_thread_is_alive()
+            )
             with (
                 patch(
                     "progression.fitness_store_io.persist_active_profile_fitness_store",
@@ -301,6 +305,10 @@ class TestSaveFailureBanner(unittest.TestCase):
                 PersonalDevelopmentTracker._show_save_error_banner(tracker, err)
 
             tracker._show_save_error_banner = count_errors
+            tracker._disk_save_worker_thread_is_alive = lambda: False
+            tracker._journal_disk_save_worker_busy = (
+                lambda: tracker._save_write_in_progress or tracker._disk_save_worker_thread_is_alive()
+            )
             with (
                 patch(
                     "progression.fitness_store_io.persist_active_profile_fitness_store",
