@@ -1148,11 +1148,12 @@ def mount_insight_panel(
 
             if ui_bridge_active(panel_root):
                 post_to_ui(panel_root, deliver)
-            else:
-                try:
+                return
+            try:
+                if panel_root.winfo_exists():
                     panel_root.after(0, deliver)
-                except tk.TclError:
-                    pass
+            except (tk.TclError, RuntimeError):
+                pass
 
         start_ollama_daemon(worker, name="ollama-model-list")
 
