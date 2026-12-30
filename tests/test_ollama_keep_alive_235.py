@@ -139,10 +139,16 @@ def test_no_warmup_when_remote_host_unconfirmed():
 def _find_insight_status_label(parent):
     from tkinter import ttk
 
-    for widget in parent.winfo_children():
-        if isinstance(widget, ttk.Label) and getattr(widget, "_status_var", None) is not None:
-            return widget
-    return None
+    def _walk(widget) -> object | None:
+        for child in widget.winfo_children():
+            if isinstance(child, ttk.Label) and getattr(child, "_status_var", None) is not None:
+                return child
+            found = _walk(child)
+            if found is not None:
+                return found
+        return None
+
+    return _walk(parent)
 
 
 def _label_visible_text(label) -> str:

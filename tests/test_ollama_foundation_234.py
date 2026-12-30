@@ -368,28 +368,35 @@ def test_fetch_insight_maps_connect_error_without_string_matching(ollama_test_re
 def test_run_insight_async_reports_error_without_nameerror():
     from ai_insights import run_insight_async
     from tests.conftest import create_tk_root, pump_tk_until
-    from tk_worker import close_bridge
+    from tk_worker import close_bridge, get_bridge
 
     root = create_tk_root()
+
+    get_bridge(root)
     errors: list[str] = []
 
     def boom(*_args, **_kwargs):
         raise RuntimeError("No recent data to analyze. Log a few days first.")
 
+    def _inline_daemon(target, *, name=""):
+        target()
+        return threading.Thread(name=name)
+
     with patch("ai_insights.collect_recent_context", return_value="ctx"):
         with patch("ai_insights.fetch_insight", side_effect=boom):
-            run_insight_async(
-                root,
-                entries={},
-                categories={},
-                journal_data=None,
-                fitness_settings=None,
-                days=7,
-                kind="weekly_review",
-                model=DEFAULT_MODEL,
-                on_success=lambda _t: None,
-                on_error=errors.append,
-            )
+            with patch("ai_insights.start_ollama_daemon", side_effect=_inline_daemon):
+                run_insight_async(
+                    root,
+                    entries={},
+                    categories={},
+                    journal_data=None,
+                    fitness_settings=None,
+                    days=7,
+                    kind="weekly_review",
+                    model=DEFAULT_MODEL,
+                    on_success=lambda _t: None,
+                    on_error=errors.append,
+                )
 
     assert pump_tk_until(root, lambda: bool(errors), timeout_s=2.0)
     assert errors == ["No recent data to analyze. Log a few days first."]

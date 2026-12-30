@@ -335,6 +335,7 @@ def _consume_chat_stream(
     *,
     turn_started: float,
     session: _StreamReadSession | None = None,
+    on_chunk: Callable[[str], None] | None = None,
 ) -> str:
     from ollama_failures import is_connect_failure, is_read_timeout
 
@@ -385,6 +386,8 @@ def _consume_chat_stream(
         if content:
             got_token = True
             parts.append(content)
+            if on_chunk is not None:
+                on_chunk(content)
 
     if not got_token:
         if time.monotonic() - turn_started > OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS:
@@ -419,6 +422,7 @@ def ollama_chat(
     model: str,
     messages: list[dict[str, str]],
     keep_alive: str | float | None = None,
+    on_chunk: Callable[[str], None] | None = None,
 ) -> dict:
     payload_keep = keep_alive if keep_alive is not None else DEFAULT_KEEP_ALIVE
     turn_started = time.monotonic()
@@ -435,6 +439,7 @@ def ollama_chat(
                 stream,
                 turn_started=turn_started,
                 session=read_session,
+                on_chunk=on_chunk,
             )
         except OllamaConnectionLost:
             raise

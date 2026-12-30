@@ -8,6 +8,7 @@ from typing import Any, Callable, Literal
 
 import journal
 from ollama_failures import (
+    OllamaConnectionLost,
     OllamaEmptyResponse,
     OllamaFailureKind,
     is_connect_failure,
@@ -31,7 +32,16 @@ from ollama_client import (
     start_ollama_daemon,
 )
 from theme import style_text_widget
-from tk_worker import run_async as tk_run_async
+from tk_worker import get_bridge, post_to_ui
+
+INSIGHT_STREAM_THINKING_DELAY_MS = 180
+INSIGHT_STATUS_WRITING = "Writing insight…"
+INSIGHT_THINKING_LINE = "Thinking…"
+INSIGHT_JUMP_LATEST_LABEL = "Jump to latest ↓"
+INSIGHT_CONNECTION_BANNER = (
+    "Connection to Ollama lost. The partial answer is kept below."
+)
+
 MAX_NOTE_CHARS = 140
 MAX_JOURNAL_EXCERPTS = 4
 MAX_JOURNAL_CHARS = 200
@@ -518,6 +528,7 @@ def fetch_insight(
     host: str = DEFAULT_OLLAMA_HOST,
     keep_alive: str = DEFAULT_KEEP_ALIVE,
     confirmed_remote_hosts: list[str] | None = None,
+    on_chunk: Callable[[str], None] | None = None,
 ) -> str:
     """Blocking Ollama call. Run off the UI thread."""
     resolved_model = (model or "").strip() or DEFAULT_MODEL
@@ -534,7 +545,10 @@ def fetch_insight(
             model=resolved_model,
             messages=build_chat_messages(context, kind=kind, days=days),
             keep_alive=keep_alive,
+            on_chunk=on_chunk,
         )
+    except OllamaConnectionLost:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise ollama_failure_runtime_error(exc, model=resolved_model) from exc
 
@@ -559,39 +573,65 @@ def run_insight_async(
     keep_alive: str = DEFAULT_KEEP_ALIVE,
     confirmed_remote_hosts: list[str] | None = None,
     on_start: Callable[[], None] | None = None,
+    on_chunk: Callable[[str], None] | None = None,
+    on_connection_lost: Callable[[str], None] | None = None,
     on_success: Callable[[str], None],
     on_error: Callable[[str], None],
 ) -> None:
     """Gather context and call Ollama on a background thread."""
 
-    def worker() -> str:
-        context = collect_recent_context(
-            entries,
-            categories,
-            journal_data=journal_data,
-            fitness_settings=fitness_settings,
-            days=days,
-        )
-        if not context.strip():
-            raise RuntimeError("No recent data to analyze. Log a few days first.")
-        return fetch_insight(
-            context,
-            kind=kind,
-            days=days,
-            model=model,
-            host=host,
-            keep_alive=keep_alive,
-            confirmed_remote_hosts=confirmed_remote_hosts,
-        )
+    def worker() -> None:
+        def chunk_from_worker(text: str) -> None:
+            if on_chunk is not None:
+                post_to_ui(root, lambda chunk=text: on_chunk(chunk))
 
+        try:
+            context = collect_recent_context(
+                entries,
+                categories,
+                journal_data=journal_data,
+                fitness_settings=fitness_settings,
+                days=days,
+            )
+            if not context.strip():
+                raise RuntimeError("No recent data to analyze. Log a few days first.")
+            text = fetch_insight(
+                context,
+                kind=kind,
+                days=days,
+                model=model,
+                host=host,
+                keep_alive=keep_alive,
+                confirmed_remote_hosts=confirmed_remote_hosts,
+                on_chunk=chunk_from_worker if on_chunk is not None else None,
+            )
+        except OllamaConnectionLost as exc:
+            partial = exc.partial_text
+
+            def deliver_lost() -> None:
+                if on_connection_lost is not None:
+                    on_connection_lost(partial)
+
+            post_to_ui(root, deliver_lost)
+            return
+        except BaseException as exc:
+            captured = exc
+
+            def deliver_err() -> None:
+                on_error(str(captured))
+
+            post_to_ui(root, deliver_err)
+            return
+
+        def deliver_ok() -> None:
+            on_success(text)
+
+        post_to_ui(root, deliver_ok)
+
+    get_bridge(root)
     if on_start:
         on_start()
-    tk_run_async(
-        root,
-        worker,
-        on_success=on_success,
-        on_error=lambda exc: on_error(str(exc)),
-    )
+    start_ollama_daemon(worker, name="ollama-insight")
 
 
 def mount_insight_panel(
@@ -700,15 +740,17 @@ def mount_insight_panel(
         if ollama_installed()
         else "Optional: pip install ollama, start Ollama, then pull a small model.",
     )
+    status_row = ttk.Frame(parent, padding=(12, 0))
+    status_row.pack(fill=tk.X)
     status = ttk.Label(
-        parent,
+        status_row,
         textvariable=status_var,
         style="Muted.TLabel",
-        padding=(12, 0),
     )
+    status.pack(fill=tk.X)
     setattr(status, "_status_var", status_var)
     setattr(parent, "_insight_status_var", status_var)
-    status.pack(fill=tk.X)
+    connection_banner: tk.Frame | None = None
     # Windows Tk drops unattached Tcl variables; tie vars to the panel (#540, #501).
     panel_string_vars = (days_var, kind_var, model_var, status_var)
     parent._integral_insight_panel_vars = panel_string_vars  # type: ignore[attr-defined]
@@ -732,11 +774,227 @@ def mount_insight_panel(
         except tk.TclError:
             pass
 
+    def _hide_connection_banner() -> None:
+        nonlocal connection_banner
+        if connection_banner is not None:
+            connection_banner.destroy()
+            connection_banner = None
+        try:
+            status.pack(fill=tk.X)
+        except tk.TclError:
+            pass
+
+    def _show_connection_banner(*, on_retry: Callable[[], None]) -> None:
+        nonlocal connection_banner
+        _hide_connection_banner()
+        try:
+            status.pack_forget()
+        except tk.TclError:
+            pass
+        warn_bg = theme.get("warning_bg", "#FEF3C7")
+        warn_fg = theme.get("fg", "#1A1D21")
+        connection_banner = tk.Frame(status_row, bg=warn_bg)
+        connection_banner.pack(fill=tk.X)
+        row = tk.Frame(connection_banner, bg=warn_bg)
+        row.pack(fill=tk.X, padx=4, pady=4)
+        tk.Label(
+            row,
+            text=INSIGHT_CONNECTION_BANNER,
+            bg=warn_bg,
+            fg=warn_fg,
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=720,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        retry_btn = ttk.Button(row, text="Try again", command=on_retry)
+        retry_btn.pack(side=tk.RIGHT, padx=(8, 0))
+
     _sync_status_label()
 
-    result = scrolledtext.ScrolledText(parent, wrap=tk.WORD, font=("Helvetica", 11), height=22)
-    result.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 12))
+    insight_busy = {"active": False}
+
+    result_holder = ttk.Frame(parent)
+    result_holder.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 12))
+    result = scrolledtext.ScrolledText(result_holder, wrap=tk.WORD, font=("Helvetica", 11), height=22)
+    result.pack(fill=tk.BOTH, expand=True)
     style_text_widget(result, theme)
+    muted_fg = theme.get("muted", "#5C6370")
+    result.tag_configure("thinking", foreground=muted_fg)
+    jump_overlay = tk.Frame(result_holder, bg=theme.get("input_bg", theme.get("bg", "#FFFFFF")))
+    jump_link = tk.Button(
+        jump_overlay,
+        text=INSIGHT_JUMP_LATEST_LABEL,
+        fg=theme.get("accent", "#2F7A7B"),
+        bg=theme.get("input_bg", theme.get("bg", "#FFFFFF")),
+        activebackground=theme.get("input_bg", theme.get("bg", "#FFFFFF")),
+        activeforeground=theme.get("accent", "#2F7A7B"),
+        relief=tk.FLAT,
+        borderwidth=0,
+        cursor="hand2",
+        font=("Helvetica", 9),
+    )
+    jump_link.pack()
+    setattr(jump_link, "_integral_jump_latest", True)
+    setattr(parent, "_insight_jump_link", jump_link)
+    stream_follow_end = {"value": True}
+    stream_thinking_after: list[str | None] = [None]
+    stream_thinking_mark: dict[str, str | None] = {"index": None}
+    stream_accumulated: list[str] = []
+
+    def _result_at_bottom() -> bool:
+        try:
+            return float(result.yview()[1]) >= 0.98
+        except tk.TclError:
+            return True
+
+    def _hide_jump_link() -> None:
+        try:
+            jump_overlay.place_forget()
+        except tk.TclError:
+            pass
+
+    def _show_jump_link() -> None:
+        try:
+            jump_overlay.place(relx=1.0, rely=1.0, anchor="se", x=-28, y=-6)
+            jump_overlay.lift()
+        except tk.TclError:
+            pass
+
+    def _scroll_result_to_end() -> None:
+        try:
+            result.see(tk.END)
+            stream_follow_end["value"] = True
+            _hide_jump_link()
+        except tk.TclError:
+            pass
+
+    def _update_follow_from_scroll() -> None:
+        if not insight_busy.get("active"):
+            return
+        if _result_at_bottom():
+            stream_follow_end["value"] = True
+            _hide_jump_link()
+        else:
+            stream_follow_end["value"] = False
+            _show_jump_link()
+
+    def _bind_scroll_events() -> None:
+        try:
+            result.bind("<MouseWheel>", lambda _e: (_update_follow_from_scroll(),), add="+")
+            result.bind("<Button-4>", lambda _e: (_update_follow_from_scroll(),), add="+")
+            result.bind("<Button-5>", lambda _e: (_update_follow_from_scroll(),), add="+")
+            if result.vbar is not None:
+                result.vbar.bind("<ButtonRelease-1>", lambda _e: _update_follow_from_scroll(), add="+")
+                result.vbar.bind("<B1-Motion>", lambda _e: _update_follow_from_scroll(), add="+")
+                vbar = result.vbar
+
+                def _proxy_yscroll(first: str, last: str) -> None:
+                    vbar.set(first, last)
+                    try:
+                        parent.winfo_toplevel().after_idle(_update_follow_from_scroll)
+                    except tk.TclError:
+                        pass
+
+                result.configure(yscrollcommand=_proxy_yscroll)
+        except tk.TclError:
+            pass
+
+    jump_link.configure(command=_scroll_result_to_end)
+    _bind_scroll_events()
+
+    def _clear_thinking_line() -> None:
+        mark = stream_thinking_mark["index"]
+        if not mark:
+            return
+        try:
+            if result.compare(mark, "<", tk.END):
+                result.delete(mark, tk.END)
+        except tk.TclError:
+            pass
+        stream_thinking_mark["index"] = None
+
+    def _cancel_thinking_schedule() -> None:
+        aid = stream_thinking_after[0]
+        if aid is not None:
+            try:
+                parent.winfo_toplevel().after_cancel(aid)
+            except tk.TclError:
+                pass
+            stream_thinking_after[0] = None
+
+    def _schedule_thinking_line() -> None:
+        _cancel_thinking_schedule()
+
+        def show_thinking() -> None:
+            stream_thinking_after[0] = None
+            if stream_thinking_mark["index"] is not None:
+                return
+            if stream_accumulated:
+                return
+            try:
+                stream_thinking_mark["index"] = result.index(tk.END)
+                result.insert(tk.END, INSIGHT_THINKING_LINE, ("thinking",))
+                if stream_follow_end["value"]:
+                    result.see(tk.END)
+            except tk.TclError:
+                pass
+
+        try:
+            stream_thinking_after[0] = parent.winfo_toplevel().after(
+                INSIGHT_STREAM_THINKING_DELAY_MS,
+                show_thinking,
+            )
+        except tk.TclError:
+            pass
+
+    def _begin_insight_stream() -> None:
+        stream_accumulated.clear()
+        stream_follow_end["value"] = True
+        stream_thinking_mark["index"] = None
+        _cancel_thinking_schedule()
+        _hide_jump_link()
+        try:
+            result.config(state=tk.NORMAL)
+            result.delete("1.0", tk.END)
+        except tk.TclError:
+            pass
+        _schedule_thinking_line()
+
+    def _append_insight_chunk(chunk: str) -> None:
+        if not chunk:
+            return
+        _clear_thinking_line()
+        stream_accumulated.append(chunk)
+        try:
+            result.insert(tk.END, chunk)
+            if stream_follow_end["value"]:
+                result.see(tk.END)
+            elif not _result_at_bottom():
+                _show_jump_link()
+        except tk.TclError:
+            pass
+
+    def _finish_insight_stream(final_text: str) -> None:
+        _cancel_thinking_schedule()
+        _clear_thinking_line()
+        _hide_jump_link()
+        try:
+            result.config(state=tk.NORMAL)
+            result.delete("1.0", tk.END)
+            result.insert(tk.END, final_text)
+            result.config(state=tk.DISABLED)
+        except tk.TclError:
+            pass
+        stream_accumulated.clear()
+
+    def _freeze_insight_stream_partial() -> None:
+        _cancel_thinking_schedule()
+        _clear_thinking_line()
+        _hide_jump_link()
+        try:
+            result.config(state=tk.DISABLED)
+        except tk.TclError:
+            pass
     result.insert(
         tk.END,
         "Pick an insight type and period, then click Get AI Insight.\n\n"
@@ -751,7 +1009,6 @@ def mount_insight_panel(
 
     run_btn = ttk.Button(controls, text="Get AI Insight", style="Accent.TButton")
     remote_block = {"active": False}
-    insight_busy = {"active": False}
 
     def _remote_pending() -> bool:
         settings = assistant_state["settings"]
@@ -820,7 +1077,7 @@ def mount_insight_panel(
         cancel_btn = ttk.Button(btn_row, text="Cancel", command=on_cancel)
         cancel_btn.pack(side=tk.RIGHT, padx=(8, 0))
         ttk.Button(btn_row, text="Use this host", command=on_use).pack(side=tk.RIGHT)
-        confirm_holder.pack(fill=tk.X, before=status)
+        confirm_holder.pack(fill=tk.X, before=status_row)
         confirm_bar.bind("<Return>", lambda _e: on_cancel())
         confirm_bar.bind("<Escape>", lambda _e: on_cancel())
         cancel_btn.focus_set()
@@ -831,10 +1088,8 @@ def mount_insight_panel(
         set_busy(False)
 
     def show_result(text: str) -> None:
-        result.config(state=tk.NORMAL)
-        result.delete("1.0", tk.END)
-        result.insert(tk.END, text)
-        result.config(state=tk.DISABLED)
+        _hide_connection_banner()
+        _finish_insight_stream(text)
 
     def _apply_idle_panel_status(message: str) -> None:
         if insight_busy["active"]:
@@ -880,31 +1135,47 @@ def mount_insight_panel(
     if not _remote_pending():
         _refresh_model_list()
 
-    def on_click() -> None:
-        if _remote_pending():
-            _show_confirm_bar()
-            return
-        try:
-            days = int(str(days_var.get()).strip())
-        except (TypeError, ValueError, tk.TclError):
-            days = default_days
-        kind = _resolve_kind()
-        model = model_var.get().strip() or DEFAULT_MODEL
+    last_request: dict[str, object] = {}
+
+    def _run_insight_for(
+        *,
+        days: int,
+        kind: str,
+        model: str,
+    ) -> None:
         settings = assistant_state["settings"]
-        persist_assistant({"model": model})
+        last_request.clear()
+        last_request.update(
+            {"days": days, "kind": kind, "model": model},
+        )
 
         def on_start() -> None:
             insight_busy["active"] = True
-            machine = "your machine" if not remote_warning else "the configured host"
-            _set_panel_status(f"Analyzing… (Ollama is thinking on {machine})")
+            _hide_connection_banner()
+            _set_panel_status(INSIGHT_STATUS_WRITING)
             set_busy(True)
-            show_result("")
+            _begin_insight_stream()
+
+        def on_chunk(chunk: str) -> None:
+            _append_insight_chunk(chunk)
 
         def on_success(text: str) -> None:
             insight_busy["active"] = False
             _set_panel_status("Done.")
             set_busy(False)
-            show_result(text)
+            joined = "".join(stream_accumulated)
+            final_text = text if text else joined
+            _finish_insight_stream(final_text)
+
+        def on_connection_lost(_partial: str) -> None:
+            insight_busy["active"] = False
+            _freeze_insight_stream_partial()
+            set_busy(False)
+
+            def retry() -> None:
+                _run_insight_for(days=days, kind=kind, model=model)
+
+            _show_connection_banner(on_retry=retry)
 
         def on_error(message: str) -> None:
             insight_busy["active"] = False
@@ -925,9 +1196,24 @@ def mount_insight_panel(
             keep_alive=settings["keep_alive"],
             confirmed_remote_hosts=settings.get("confirmed_remote_hosts"),
             on_start=on_start,
+            on_chunk=on_chunk,
+            on_connection_lost=on_connection_lost,
             on_success=on_success,
             on_error=on_error,
         )
+
+    def on_click() -> None:
+        if _remote_pending():
+            _show_confirm_bar()
+            return
+        try:
+            days = int(str(days_var.get()).strip())
+        except (TypeError, ValueError, tk.TclError):
+            days = default_days
+        kind = _resolve_kind()
+        model = model_var.get().strip() or DEFAULT_MODEL
+        persist_assistant({"model": model})
+        _run_insight_for(days=days, kind=kind, model=model)
 
     run_btn.config(command=on_click)
     run_btn.pack(side=tk.LEFT)
