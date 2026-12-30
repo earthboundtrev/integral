@@ -51,6 +51,13 @@ def ollama_test_reset():
     reset_assistant_warmup_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def fast_insight_context():
+    """Avoid slow fitness/profile work on insight worker threads during UI stream tests."""
+    with patch("ai_insights.collect_recent_context", return_value="ctx"):
+        yield
+
+
 def _inline_ollama_daemon(target, *, name=""):
     if name == "ollama-model-list":
         return threading.Thread(name=name)
@@ -218,9 +225,11 @@ def test_first_token_timeout_shows_timed_out_message(monkeypatch, ollama_test_re
     try:
         frame, run_btn, result = _panel_context(root)
 
+        release = threading.Event()
+
         def _hang(**_kwargs):
             def gen():
-                time.sleep(2.5)
+                release.wait(3.0)
                 yield {"message": {"content": "late"}}
 
             return gen()
@@ -228,6 +237,7 @@ def test_first_token_timeout_shows_timed_out_message(monkeypatch, ollama_test_re
         client = MagicMock()
         client.chat.side_effect = _hang
         client._client = MagicMock()
+        client._client.close.side_effect = lambda: release.set()
         with patch("ai_insights.ollama_installed", return_value=True):
             with patch_streaming_ollama_clients(client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
@@ -239,7 +249,11 @@ def test_first_token_timeout_shows_timed_out_message(monkeypatch, ollama_test_re
                     )
         assert not result.get("1.0", tk.END).strip()
         assert _insight_run_finished(run_btn)
+        from ollama_client import ollama_request_in_flight
+
+        assert pump_tk_until(root, lambda: not ollama_request_in_flight(), timeout_s=5.0)
     finally:
+        release.set()
         close_bridge(root)
         root.destroy()
 

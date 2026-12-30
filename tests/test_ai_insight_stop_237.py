@@ -49,6 +49,12 @@ def ollama_test_reset():
     reset_assistant_warmup_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def fast_insight_context():
+    with patch("ai_insights.collect_recent_context", return_value="ctx"):
+        yield
+
+
 def _bg_ollama_daemon(target, *, name=""):
     if name == "ollama-model-list":
         return threading.Thread(name=name)
@@ -752,42 +758,40 @@ def test_stop_before_first_chunk_closes_stream_immediately(ollama_test_reset):
             with patch("ai_insights.get_ollama_client", return_value=shared), patch(
                 "ollama_client.create_dedicated_ollama_client", return_value=client
             ):
-                with patch("ai_insights.collect_recent_context", return_value="ctx"):
-                    with patch(
-                        "ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon
-                    ):
-                        run_btn.invoke()
-                        assert pump_tk_until(
-                            root,
-                            lambda: str(run_btn.cget("text")) == INSIGHT_STOP_BTN_TEXT,
-                            timeout_s=3.0,
-                        )
-                        assert pump_tk_until(
-                            root,
-                            lambda: "stream" in holder,
-                            timeout_s=3.0,
-                        )
-                        stop_at = time.monotonic()
-                        run_btn.invoke()
-                        assert pump_tk_until(
-                            root,
-                            lambda: bool(holder["stream"].closed_at),
-                            timeout_s=1.0,
-                        )
-                        assert holder["stream"].closed_at[0] - stop_at < 0.15
-                        assert client._client.close.called
-                        shared._client.close.assert_not_called()
-                        assert pump_tk_until(
-                            root,
-                            lambda: _status_var_for_panel(frame).get()
-                            == INSIGHT_STATUS_STOPPED,
-                            timeout_s=2.0,
-                        )
-                        assert pump_tk_until(
-                            root,
-                            lambda: not ollama_request_in_flight(),
-                            timeout_s=5.0,
-                        )
+                with patch(
+                    "ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon
+                ):
+                    run_btn.invoke()
+                    assert pump_tk_until(
+                        root,
+                        lambda: str(run_btn.cget("text")) == INSIGHT_STOP_BTN_TEXT,
+                        timeout_s=3.0,
+                    )
+                    assert pump_tk_until(
+                        root,
+                        lambda: "stream" in holder,
+                        timeout_s=3.0,
+                    )
+                    stop_at = time.monotonic()
+                    run_btn.invoke()
+                    assert pump_tk_until(
+                        root,
+                        lambda: bool(holder["stream"].closed_at),
+                        timeout_s=1.0,
+                    )
+                    assert holder["stream"].closed_at[0] - stop_at < 0.15
+                    assert client._client.close.called
+                    shared._client.close.assert_not_called()
+                    assert pump_tk_until(
+                        root,
+                        lambda: _status_var_for_panel(frame).get() == INSIGHT_STATUS_STOPPED,
+                        timeout_s=2.0,
+                    )
+                    assert pump_tk_until(
+                        root,
+                        lambda: not ollama_request_in_flight(),
+                        timeout_s=5.0,
+                    )
     finally:
         stream = holder.get("stream")
         if stream is not None:
