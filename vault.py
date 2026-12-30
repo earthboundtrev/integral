@@ -387,6 +387,22 @@ def confirmed_live_journal_encrypted(data_path: str) -> bool | None:
     return None
 
 
+def journal_confirms_plaintext_on_disk(data_path: str) -> bool:
+    """True only when live ``data.json`` is readable and not vault-encrypted."""
+    return confirmed_live_journal_encrypted(data_path) is False
+
+
+def plaintext_fitness_recovery_permitted(data_path: str) -> bool:
+    """Whether startup may promote a plaintext ``fitness.db.bak`` (#517).
+
+    Encrypted-journal and unknown-journal states block plaintext workout recovery;
+    callers keep skipped plaintext backups on disk.
+    """
+    if journal_confirms_plaintext_on_disk(data_path):
+        return True
+    return False
+
+
 def try_remove_leftover_save_temp(data_path: str, *, container_dir: str | None = None) -> bool:
     """Remove ``data.json.tmp`` in the same folder as ``data_path`` if present."""
     if container_dir is not None and not _journal_artifacts_contained(data_path, container_dir):

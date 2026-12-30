@@ -213,10 +213,10 @@ def _ordered_fitness_recovery_candidates(
     container_dir: str,
     live_path: str,
 ) -> list[str]:
-    from vault import confirmed_live_journal_encrypted
+    from vault import plaintext_fitness_recovery_permitted
 
     journal_path = os.path.join(container_dir, "data.json")
-    vault_journal_encrypted = confirmed_live_journal_encrypted(journal_path) is True
+    allow_plain_recovery = plaintext_fitness_recovery_permitted(journal_path)
     staging_path = f"{live_path}{_ENCRYPTED_STAGING_SUFFIX}"
     bak_path = f"{live_path}.bak"
     ranked: list[tuple[tuple[int, int], str]] = []
@@ -224,7 +224,7 @@ def _ordered_fitness_recovery_candidates(
         kind = _fitness_recovery_candidate_kind(path)
         if kind is None:
             continue
-        if vault_journal_encrypted and kind == "plain":
+        if kind == "plain" and not allow_plain_recovery:
             continue
         prefer_encrypted = 0 if kind == "encrypted" else 1
         prefer_bak = 0 if path == bak_path else 1
