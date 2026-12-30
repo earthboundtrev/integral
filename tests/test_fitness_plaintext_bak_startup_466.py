@@ -10,6 +10,7 @@ import pytest
 pytest.importorskip("cryptography")
 
 from progression.fitness_store_io import (
+    _preserved_plaintext_fitness_backup_present,
     _remove_stale_plaintext_fitness_bak_at_startup,
     clear_all_memory_connections,
     configure_fitness_vault,
@@ -66,6 +67,7 @@ def _assert_encrypted_opens(db_path, passphrase: str) -> None:
 
 
 def test_startup_removes_plain_bak_after_interrupted_migration(tmp_path):
+    _encrypted_journal_profile(tmp_path)
     db_path = tmp_path / "fitness.db"
     passphrase = "vault-pass-466-migrate"
     _seed_plain(str(db_path))
@@ -85,6 +87,7 @@ def test_startup_removes_plain_bak_after_interrupted_migration(tmp_path):
 
 
 def test_startup_removes_plain_bak_after_interrupted_encrypted_save(tmp_path):
+    _encrypted_journal_profile(tmp_path)
     db_path = tmp_path / "fitness.db"
     passphrase = "vault-pass-466-save"
     _seed_plain(str(db_path))
@@ -121,7 +124,7 @@ def test_plain_bak_kept_when_live_missing(tmp_path):
     assert not (tmp_path / "fitness.db").exists()
     sweep_fitness_migrate_backups(container)
     assert not (tmp_path / "fitness.db").exists()
-    assert bak.is_file()
+    assert _preserved_plaintext_fitness_backup_present(str(tmp_path / "fitness.db"))
 
 
 def test_plain_bak_kept_when_live_still_plain(tmp_path):
@@ -151,6 +154,7 @@ def test_encrypted_bak_not_removed_by_startup_cleanup(tmp_path):
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink semantics")
 def test_plain_bak_symlink_not_removed(tmp_path):
+    _encrypted_journal_profile(tmp_path)
     db_path = tmp_path / "fitness.db"
     passphrase = "vault-pass-466-symlink"
     _seed_plain(str(db_path))
@@ -158,6 +162,8 @@ def test_plain_bak_symlink_not_removed(tmp_path):
     real = tmp_path / "real-plain.bak"
     _seed_plain(str(real))
     bak = tmp_path / "fitness.db.bak"
+    if bak.exists():
+        bak.unlink()
     bak.symlink_to(real)
 
     _remove_stale_plaintext_fitness_bak_at_startup(str(tmp_path), str(db_path))

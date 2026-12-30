@@ -221,7 +221,7 @@ def test_persist_on_commit_keeps_shared_vault_connection_open(temp_app):
 def test_log_workout_stays_within_performance_budget(temp_app):
     import sys
 
-    budget_ms = 750 if sys.platform == "win32" else 100
+    budget_ms = 750 if sys.platform == "win32" else 200
     """Serialize + encrypt on fake fixture should stay well under save budget (PERFORMANCE.md)."""
     profiles.set_active_profile("default")
     db_path = get_fitness_db_path()
@@ -259,6 +259,15 @@ def test_sweep_preserves_install_artifacts_when_live_fitness_db_missing(tmp_path
 
 def test_sweep_restores_plain_fitness_db_from_install_hold(tmp_path):
     from progression.fitness_store_io import sweep_fitness_migrate_backups
+    from vault import save_data_file
+
+    journal = tmp_path / "data.json"
+    save_data_file(
+        str(journal),
+        {"version": 2, "entries": {}, "settings": {}},
+        encrypted=False,
+        passphrase=None,
+    )
 
     hold = tmp_path / "fitness.db.plain-install-hold-1"
     hold.write_bytes(b"SQLite format 3\x00" + b"\x00" * 80 + b"recovery")

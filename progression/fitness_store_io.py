@@ -162,6 +162,8 @@ def _remove_mismatched_fitness_backup(path: str, *, encrypted: bool) -> None:
     mismatch = (encrypted and not bak_encrypted) or (not encrypted and bak_encrypted)
     if not mismatch:
         return
+    if encrypted and not bak_encrypted and _preserved_plaintext_fitness_backup_present(path):
+        return
     try:
         os.remove(bak_path)
     except OSError:
@@ -181,6 +183,11 @@ def _is_fitness_migrate_artifact_name(name: str) -> bool:
 
 
 def _try_recover_fitness_db_from_install_hold(container_dir: str) -> None:
+    from vault import plaintext_fitness_recovery_permitted
+
+    journal_path = os.path.join(container_dir, "data.json")
+    if not plaintext_fitness_recovery_permitted(journal_path):
+        return
     live_path = os.path.join(container_dir, "fitness.db")
     if os.path.isfile(live_path):
         return
@@ -234,10 +241,90 @@ def _ordered_fitness_recovery_candidates(
 
 
 _SKIPPED_PLAINTEXT_FITNESS_BAK_USER_MSG = (
-    "A plaintext workout backup is on disk but was not restored because your "
-    "journal is encrypted or Integral could not confirm whether it is encrypted. "
-    "The backup file was not deleted."
+    "Integral kept a plaintext workout backup because your journal is encrypted "
+    "or Integral could not confirm whether it is encrypted. That backup was not "
+    "restored. New workouts are saved encrypted; the older backup was not deleted."
 )
+
+_PLAINTEXT_FITNESS_BAK_HELD_TAG = ".plaintext-held"
+
+
+def _plaintext_fitness_bak_preserve_on_disk(live_path: str) -> bool:
+    """True when a plaintext ``.bak`` must not be promoted or deleted (#517)."""
+    from vault import confirmed_live_journal_encrypted
+
+    journal_path = os.path.join(os.path.dirname(live_path), "data.json")
+    journal_state = confirmed_live_journal_encrypted(journal_path)
+    bak_path = f"{live_path}.bak"
+    if not (os.path.isfile(bak_path) and is_plain_sqlite_file(bak_path)):
+        return False
+    if journal_state is False:
+        return False
+    if os.path.isfile(live_path) and is_encrypted_fitness_envelope(live_path):
+        return False
+    return True
+
+
+def _quarantine_skipped_plaintext_fitness_bak(container_dir: str, live_path: str) -> None:
+    """Move a skipped plaintext ``.bak`` to a held name before encrypted live is created (#517)."""
+    from vault import plaintext_fitness_recovery_permitted
+
+    journal_path = os.path.join(container_dir, "data.json")
+    if plaintext_fitness_recovery_permitted(journal_path):
+        return
+    if os.path.isfile(live_path):
+        return
+    _relocate_plaintext_fitness_bak_for_encrypted_save(live_path, force=True)
+
+
+def _relocate_plaintext_fitness_bak_for_encrypted_save(
+    live_path: str,
+    *,
+    force: bool = False,
+) -> None:
+    """Move a preserved plaintext ``.bak`` aside before encrypted rotate/save touches it."""
+    if not force and not _plaintext_fitness_bak_preserve_on_disk(live_path):
+        return
+    bak_path = f"{live_path}.bak"
+    if not (os.path.isfile(bak_path) and is_plain_sqlite_file(bak_path)):
+        return
+    held_path = _next_nonexistent_fitness_sibling(f"{bak_path}{_PLAINTEXT_FITNESS_BAK_HELD_TAG}")
+    os.replace(bak_path, held_path)
+
+
+def _plain_fitness_bak_must_survive_encrypted_rotate(live_path: str) -> bool:
+    """True when a plaintext ``.bak`` must not be removed during encrypted live rotation."""
+    from vault import plaintext_fitness_recovery_permitted
+
+    container_dir = os.path.dirname(live_path) or "."
+    journal_path = os.path.join(container_dir, "data.json")
+    bak_path = f"{live_path}.bak"
+    if not (os.path.isfile(bak_path) and is_plain_sqlite_file(bak_path)):
+        return False
+    if _preserved_plaintext_fitness_backup_present(live_path):
+        return True
+    if _fitness_bak_recovery_deferred(container_dir, live_path):
+        return True
+    if not plaintext_fitness_recovery_permitted(journal_path):
+        return True
+    return False
+
+
+def _preserved_plaintext_fitness_backup_present(live_path: str) -> bool:
+    if _plaintext_fitness_bak_preserve_on_disk(live_path):
+        return True
+    parent = os.path.dirname(live_path) or "."
+    base = os.path.basename(live_path)
+    prefix = f"{base}.bak{_PLAINTEXT_FITNESS_BAK_HELD_TAG}"
+    try:
+        for name in os.listdir(parent):
+            if name.startswith(prefix):
+                candidate = os.path.join(parent, name)
+                if is_plain_sqlite_file(candidate):
+                    return True
+    except OSError:
+        return False
+    return False
 
 
 def message_for_skipped_plaintext_fitness_backup(container_dir: str) -> str | None:
@@ -246,30 +333,15 @@ def message_for_skipped_plaintext_fitness_backup(container_dir: str) -> str | No
 
     journal_path = os.path.join(container_dir, "data.json")
     live_path = os.path.join(container_dir, "fitness.db")
-    if os.path.isfile(live_path):
-        return None
     if plaintext_fitness_recovery_permitted(journal_path):
         return None
-    bak_path = f"{live_path}.bak"
-    if not (os.path.isfile(bak_path) and is_plain_sqlite_file(bak_path)):
+    if not _preserved_plaintext_fitness_backup_present(live_path):
         return None
-    if _ordered_fitness_recovery_candidates(container_dir, live_path):
+    if not os.path.isfile(live_path) and _ordered_fitness_recovery_candidates(
+        container_dir, live_path
+    ):
         return None
     return _SKIPPED_PLAINTEXT_FITNESS_BAK_USER_MSG
-
-
-def _plaintext_fitness_bak_blocked_by_journal_policy(
-    container_dir: str,
-    live_path: str,
-) -> bool:
-    """True when a plaintext ``.bak`` was kept because journal encryption is not confirmed off."""
-    from vault import plaintext_fitness_recovery_permitted
-
-    journal_path = os.path.join(container_dir, "data.json")
-    if plaintext_fitness_recovery_permitted(journal_path):
-        return False
-    bak_path = f"{live_path}.bak"
-    return os.path.isfile(bak_path) and is_plain_sqlite_file(bak_path) and not os.path.isfile(live_path)
 
 
 _FITNESS_RESTORE_SNAP_SUFFIX = ".pre-restore-snap"
@@ -334,6 +406,7 @@ def sweep_fitness_save_artifacts_at_startup() -> None:
         seen.add(key)
         _recover_fitness_db_from_interrupted_save(container_dir)
         live_path = os.path.join(container_dir, "fitness.db")
+        _quarantine_skipped_plaintext_fitness_bak(container_dir, live_path)
         _remove_stale_plaintext_fitness_bak_at_startup(container_dir, live_path)
 
 
@@ -341,7 +414,9 @@ def _remove_stale_plaintext_fitness_bak_at_startup(container_dir: str, live_path
     """Drop a plaintext ``.bak`` when the live workout store is already encrypted (#466)."""
     if _fitness_bak_recovery_deferred(container_dir, live_path):
         return
-    if _plaintext_fitness_bak_blocked_by_journal_policy(container_dir, live_path):
+    if _plaintext_fitness_bak_preserve_on_disk(live_path):
+        return
+    if _preserved_plaintext_fitness_backup_present(live_path):
         return
     if not os.path.isfile(live_path) or not is_encrypted_fitness_envelope(live_path):
         return
@@ -360,7 +435,12 @@ def sweep_fitness_migrate_backups(container_dir: str) -> None:
     """Remove leftover pre-vault / encrypt migrate copies in a profile folder."""
     _recover_fitness_db_from_interrupted_save(container_dir)
     live_path = os.path.join(container_dir, "fitness.db")
+    _quarantine_skipped_plaintext_fitness_bak(container_dir, live_path)
     live_encrypted = os.path.isfile(live_path) and is_encrypted_fitness_envelope(live_path)
+    from vault import plaintext_fitness_recovery_permitted
+
+    journal_path = os.path.join(container_dir, "data.json")
+    allow_plain_recovery = plaintext_fitness_recovery_permitted(journal_path)
     try:
         names = os.listdir(container_dir)
     except OSError:
@@ -369,6 +449,8 @@ def sweep_fitness_migrate_backups(container_dir: str) -> None:
         if not _is_fitness_migrate_artifact_name(name):
             continue
         if not live_encrypted:
+            continue
+        if ".plain-install-hold-" in name and not allow_plain_recovery:
             continue
         try:
             os.remove(os.path.join(container_dir, name))
@@ -753,6 +835,8 @@ def save_fitness_store_file(
         temp_path = f"{path}{_ENCRYPTED_STAGING_SUFFIX}"
         bak_path = f"{path}.bak"
         try:
+            if os.path.exists(path):
+                _relocate_plaintext_fitness_bak_for_encrypted_save(path)
             if os.path.lexists(temp_path):
                 os.remove(temp_path)
             with open(temp_path, "w", encoding="utf-8") as handle:
@@ -764,7 +848,9 @@ def save_fitness_store_file(
                     path, temp_path, assume_plain_dest=True
                 )
             elif os.path.exists(path):
-                if os.path.exists(bak_path):
+                if _plain_fitness_bak_must_survive_encrypted_rotate(path):
+                    _relocate_plaintext_fitness_bak_for_encrypted_save(path, force=True)
+                elif os.path.exists(bak_path):
                     _remove_path_with_lock_retry(bak_path)
                 _atomic_copy_to_path(path, bak_path)
                 _os_replace_with_lock_retry(temp_path, path, lock_path=path)
@@ -773,9 +859,10 @@ def save_fitness_store_file(
             _remove_fitness_sqlite_sidecars(path)
             if os.path.isfile(path):
                 _remove_mismatched_fitness_backup(path, encrypted=True)
-                with contextlib.suppress(OSError):
-                    if os.path.exists(bak_path):
-                        os.remove(bak_path)
+                if not _preserved_plaintext_fitness_backup_present(path):
+                    with contextlib.suppress(OSError):
+                        if os.path.exists(bak_path):
+                            os.remove(bak_path)
         except Exception:
             if os.path.exists(temp_path):
                 try:
@@ -1120,9 +1207,7 @@ def ensure_vault_fitness_on_disk_encrypted(db_path: str) -> None:
         return
     if not os.path.isfile(db_path):
         get_vault_memory_connection(db_path)
-        container_dir = os.path.dirname(db_path)
-        if not _plaintext_fitness_bak_blocked_by_journal_policy(container_dir, db_path):
-            persist_vault_memory_connection(db_path)
+        persist_vault_memory_connection(db_path)
 
 
 def persist_vault_memory_connection(db_path: str) -> None:
@@ -1131,15 +1216,14 @@ def persist_vault_memory_connection(db_path: str) -> None:
     passphrase = _vault_passphrase
     if not passphrase:
         raise FitnessStorePassphraseError("Unlock the vault first.")
-    container_dir = os.path.dirname(db_path)
-    if _plaintext_fitness_bak_blocked_by_journal_policy(container_dir, db_path):
-        return
     conn = _memory_by_path.get(db_path)
     if conn is None:
         ensure_vault_fitness_on_disk_encrypted(db_path)
         conn = _memory_by_path.get(db_path)
     if conn is None:
         return
+    if not os.path.isfile(db_path):
+        _quarantine_skipped_plaintext_fitness_bak(os.path.dirname(db_path) or ".", db_path)
     save_fitness_store_file(db_path, conn, encrypted=True, passphrase=passphrase)
 
 
