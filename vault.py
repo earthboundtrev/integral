@@ -392,7 +392,7 @@ def effective_journal_encryption_state(data_path: str) -> bool | None:
     state = confirmed_live_journal_encrypted(data_path)
     if state is not None:
         return state
-    if os.path.isfile(data_path):
+    if os.path.lexists(data_path):
         return None
     bak_path = f"{data_path}.bak"
     if not os.path.isfile(bak_path) or os.path.islink(bak_path):

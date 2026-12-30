@@ -140,12 +140,21 @@ def _mark_workout_backup_restore_failed(container_dir: str) -> None:
     _workout_backup_restore_failed.add(_fitness_container_key(container_dir))
 
 
+def _sqlite_immutable_readonly_uri(db_path: str) -> str:
+    from urllib.parse import quote
+
+    path_for_uri = os.path.abspath(db_path).replace("\\", "/")
+    if not path_for_uri.startswith("/") and len(path_for_uri) >= 2 and path_for_uri[1] == ":":
+        path_for_uri = f"/{path_for_uri}"
+    return f"file:{quote(path_for_uri, safe='/')}?mode=ro&immutable=1"
+
+
 def _plain_sqlite_passes_quick_check(path: str) -> bool:
     if not is_plain_sqlite_file(path):
         return False
     conn: sqlite3.Connection | None = None
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+        conn = sqlite3.connect(_sqlite_immutable_readonly_uri(path), uri=True, timeout=5.0)
         row = conn.execute("PRAGMA quick_check").fetchone()
         return bool(row) and str(row[0]).lower() == "ok"
     except sqlite3.Error:

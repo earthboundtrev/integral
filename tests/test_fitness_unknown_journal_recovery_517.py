@@ -156,6 +156,59 @@ def test_corrupt_live_journal_plaintext_journal_bak_does_not_restore_fitness_bak
     assert profile_layout["journal_bak"].is_file()
 
 
+def test_journal_directory_does_not_fallback_to_plaintext_bak(profile_layout):
+    save_data_file(
+        str(profile_layout["journal_bak"]),
+        {"version": 2, "entries": {}, "settings": {}},
+        encrypted=False,
+        passphrase=None,
+    )
+    profile_layout["journal"].mkdir()
+    container = str(profile_layout["container"])
+    fitness_bak = _bak_db(profile_layout)
+    _seed_plain(str(fitness_bak))
+    assert not _live_db(profile_layout).exists()
+
+    assert _recover_fitness_db_from_interrupted_save(container) is False
+    assert fitness_bak.is_file()
+    assert not _live_db(profile_layout).exists()
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "symlink"),
+    reason="platform does not support symlinks",
+)
+def test_dangling_journal_symlink_does_not_fallback_to_plaintext_bak(profile_layout):
+    save_data_file(
+        str(profile_layout["journal_bak"]),
+        {"version": 2, "entries": {}, "settings": {}},
+        encrypted=False,
+        passphrase=None,
+    )
+    profile_layout["journal"].symlink_to(
+        profile_layout["app_dir"] / "missing-journal-target.json"
+    )
+    container = str(profile_layout["container"])
+    fitness_bak = _bak_db(profile_layout)
+    _seed_plain(str(fitness_bak))
+
+    assert _recover_fitness_db_from_interrupted_save(container) is False
+    assert fitness_bak.is_file()
+    assert not _live_db(profile_layout).exists()
+
+
+def test_quick_check_leaves_no_wal_shm_beside_backup(profile_layout):
+    from progression.fitness_store_io import _plain_sqlite_passes_quick_check
+
+    container = _plaintext_journal_at_root(profile_layout)
+    bak_path = _bak_db(profile_layout)
+    _seed_plain(str(bak_path))
+    assert _plain_sqlite_passes_quick_check(str(bak_path))
+    assert not bak_path.with_name(bak_path.name + "-wal").exists()
+    assert not bak_path.with_name(bak_path.name + "-shm").exists()
+    assert _recover_fitness_db_from_interrupted_save(container) is True
+
+
 def test_missing_journal_plaintext_bak_allows_fitness_restore(profile_layout):
     save_data_file(
         str(profile_layout["journal_bak"]),
