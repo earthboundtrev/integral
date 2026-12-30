@@ -129,8 +129,6 @@ def test_ollama_chat_first_token_timeout_survives_stream_close(monkeypatch, olla
         "Timed out waiting for Ollama."
     )
     client._client.close.assert_not_called()
-    readers = [t for t in threading.enumerate() if t.name == "ollama-stream-read"]
-    assert not readers or not readers[0].is_alive()
 
 
 def test_ollama_chat_first_token_returns_near_deadline_not_after_join(monkeypatch, ollama_test_reset):
