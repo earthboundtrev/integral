@@ -122,6 +122,48 @@ def test_corrupt_live_journal_skips_plaintext_fitness_bak(profile_layout):
     assert bak_path.is_file()
 
 
+def test_corrupt_live_journal_plaintext_journal_bak_does_not_restore_fitness_bak(
+    profile_layout,
+):
+    """Unreadable live journal must not be inferred from a readable plaintext ``data.json.bak``."""
+    save_data_file(
+        str(profile_layout["journal_bak"]),
+        {"version": 2, "entries": {}, "settings": {}},
+        encrypted=False,
+        passphrase=None,
+    )
+    profile_layout["journal"].write_bytes(b"not-json-or-sqlite")
+    container = str(profile_layout["container"])
+    fitness_bak = _bak_db(profile_layout)
+    db_path = _live_db(profile_layout)
+    _seed_plain(str(fitness_bak))
+    assert profile_layout["journal_bak"].is_file()
+    assert not db_path.exists()
+
+    assert _recover_fitness_db_from_interrupted_save(container) is False
+    assert not db_path.exists()
+    assert fitness_bak.is_file()
+    assert profile_layout["journal_bak"].is_file()
+
+
+def test_missing_journal_plaintext_bak_allows_fitness_restore(profile_layout):
+    save_data_file(
+        str(profile_layout["journal_bak"]),
+        {"version": 2, "entries": {}, "settings": {}},
+        encrypted=False,
+        passphrase=None,
+    )
+    assert not profile_layout["journal"].exists()
+    container = str(profile_layout["container"])
+    fitness_bak = _bak_db(profile_layout)
+    db_path = _live_db(profile_layout)
+    _seed_plain(str(fitness_bak))
+
+    assert _recover_fitness_db_from_interrupted_save(container) is True
+    assert db_path.is_file()
+    assert is_plain_sqlite_file(str(db_path))
+
+
 def test_unknown_journal_restores_encrypted_fitness_bak(profile_layout):
     container = _encrypted_journal_bak_only(profile_layout)
     db_path = _live_db(profile_layout)
