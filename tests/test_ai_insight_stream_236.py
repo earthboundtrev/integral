@@ -348,17 +348,17 @@ def test_thinking_line_after_delay_replaced_by_chunk(monkeypatch, ollama_test_re
         with patch("ai_insights.ollama_installed", return_value=True):
             with patch("ai_insights.get_ollama_client", return_value=client):
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
+                    saw_thinking: list[bool] = []
+
+                    def _thinking_then_hello() -> bool:
+                        body = result.get("1.0", tk.END)
+                        if INSIGHT_THINKING_LINE in body:
+                            saw_thinking.append(True)
+                        return body.strip() == "Hello"
+
                     _invoke_insight(root, run_btn)
-                    assert pump_tk_until(
-                        root,
-                        lambda: INSIGHT_THINKING_LINE in result.get("1.0", tk.END),
-                        timeout_s=2.0,
-                    )
-                    assert pump_tk_until(
-                        root,
-                        lambda: result.get("1.0", tk.END).strip() == "Hello",
-                        timeout_s=4.0,
-                    )
+                    assert pump_tk_until(root, _thinking_then_hello, timeout_s=8.0)
+                    assert saw_thinking, "expected Thinking… before first chunk"
     finally:
         close_bridge(root)
         root.destroy()

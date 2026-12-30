@@ -1125,11 +1125,9 @@ def mount_insight_panel(
                         )
                     )
 
-            try:
-                panel_root.after(0, apply)
-            except tk.TclError:
-                pass
+            post_to_ui(panel_root, apply)
 
+        get_bridge(panel_root)
         start_ollama_daemon(worker, name="ollama-model-list")
 
     if not _remote_pending():
