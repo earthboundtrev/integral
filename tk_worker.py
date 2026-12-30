@@ -146,6 +146,13 @@ def get_bridge(root: tk.Misc) -> TkWorkerBridge:
         return bridge
 
 
+def ui_bridge_active(root: tk.Misc) -> bool:
+    """True when *root* has a worker bridge that can accept ``post_to_ui``."""
+    with _BRIDGE_LOCK:
+        bridge = _BRIDGES.get(root)
+    return bridge is not None and not bridge.closed
+
+
 def post_to_ui(root: tk.Misc, callback: Callable[[], None]) -> None:
     """Enqueue on an existing bridge; workers must not create bridges."""
     with _BRIDGE_LOCK:

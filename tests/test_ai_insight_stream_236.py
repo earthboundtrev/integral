@@ -338,7 +338,7 @@ def test_thinking_line_after_delay_replaced_by_chunk(monkeypatch, ollama_test_re
 
         def _stream(**_kwargs):
             def gen():
-                time.sleep(0.08)
+                time.sleep(0.25)
                 yield {"message": {"content": "Hello"}}
 
             return gen()

@@ -32,7 +32,7 @@ from ollama_client import (
     start_ollama_daemon,
 )
 from theme import style_text_widget
-from tk_worker import get_bridge, post_to_ui
+from tk_worker import get_bridge, post_to_ui, ui_bridge_active
 
 INSIGHT_STREAM_THINKING_DELAY_MS = 180
 INSIGHT_STATUS_WRITING = "Writing insight…"
@@ -886,16 +886,6 @@ def mount_insight_panel(
             if result.vbar is not None:
                 result.vbar.bind("<ButtonRelease-1>", lambda _e: _update_follow_from_scroll(), add="+")
                 result.vbar.bind("<B1-Motion>", lambda _e: _update_follow_from_scroll(), add="+")
-                vbar = result.vbar
-
-                def _proxy_yscroll(first: str, last: str) -> None:
-                    vbar.set(first, last)
-                    try:
-                        parent.winfo_toplevel().after_idle(_update_follow_from_scroll)
-                    except tk.TclError:
-                        pass
-
-                result.configure(yscrollcommand=_proxy_yscroll)
         except tk.TclError:
             pass
 
@@ -1125,9 +1115,17 @@ def mount_insight_panel(
                         )
                     )
 
-            post_to_ui(panel_root, apply)
+            def deliver() -> None:
+                apply()
 
-        get_bridge(panel_root)
+            if ui_bridge_active(panel_root):
+                post_to_ui(panel_root, deliver)
+            else:
+                try:
+                    panel_root.after(0, deliver)
+                except tk.TclError:
+                    pass
+
         start_ollama_daemon(worker, name="ollama-model-list")
 
     if not _remote_pending():
