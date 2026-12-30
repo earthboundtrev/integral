@@ -233,6 +233,45 @@ def _ordered_fitness_recovery_candidates(
     return [path for _key, path in ranked]
 
 
+_SKIPPED_PLAINTEXT_FITNESS_BAK_USER_MSG = (
+    "A plaintext workout backup is on disk but was not restored because your "
+    "journal is encrypted or Integral could not confirm whether it is encrypted. "
+    "The backup file was not deleted."
+)
+
+
+def message_for_skipped_plaintext_fitness_backup(container_dir: str) -> str | None:
+    """User-facing note when a plaintext ``.bak`` remains after startup recovery (#517)."""
+    from vault import plaintext_fitness_recovery_permitted
+
+    journal_path = os.path.join(container_dir, "data.json")
+    live_path = os.path.join(container_dir, "fitness.db")
+    if os.path.isfile(live_path):
+        return None
+    if plaintext_fitness_recovery_permitted(journal_path):
+        return None
+    bak_path = f"{live_path}.bak"
+    if not (os.path.isfile(bak_path) and is_plain_sqlite_file(bak_path)):
+        return None
+    if _ordered_fitness_recovery_candidates(container_dir, live_path):
+        return None
+    return _SKIPPED_PLAINTEXT_FITNESS_BAK_USER_MSG
+
+
+def _plaintext_fitness_bak_blocked_by_journal_policy(
+    container_dir: str,
+    live_path: str,
+) -> bool:
+    """True when a plaintext ``.bak`` was kept because journal encryption is not confirmed off."""
+    from vault import plaintext_fitness_recovery_permitted
+
+    journal_path = os.path.join(container_dir, "data.json")
+    if plaintext_fitness_recovery_permitted(journal_path):
+        return False
+    bak_path = f"{live_path}.bak"
+    return os.path.isfile(bak_path) and is_plain_sqlite_file(bak_path) and not os.path.isfile(live_path)
+
+
 _FITNESS_RESTORE_SNAP_SUFFIX = ".pre-restore-snap"
 _FITNESS_ROLLBACK_MARKER_BASENAME = ".integral-restore-rollback-pending.json"
 
@@ -301,6 +340,8 @@ def sweep_fitness_save_artifacts_at_startup() -> None:
 def _remove_stale_plaintext_fitness_bak_at_startup(container_dir: str, live_path: str) -> None:
     """Drop a plaintext ``.bak`` when the live workout store is already encrypted (#466)."""
     if _fitness_bak_recovery_deferred(container_dir, live_path):
+        return
+    if _plaintext_fitness_bak_blocked_by_journal_policy(container_dir, live_path):
         return
     if not os.path.isfile(live_path) or not is_encrypted_fitness_envelope(live_path):
         return
@@ -1079,7 +1120,9 @@ def ensure_vault_fitness_on_disk_encrypted(db_path: str) -> None:
         return
     if not os.path.isfile(db_path):
         get_vault_memory_connection(db_path)
-        persist_vault_memory_connection(db_path)
+        container_dir = os.path.dirname(db_path)
+        if not _plaintext_fitness_bak_blocked_by_journal_policy(container_dir, db_path):
+            persist_vault_memory_connection(db_path)
 
 
 def persist_vault_memory_connection(db_path: str) -> None:
@@ -1088,6 +1131,9 @@ def persist_vault_memory_connection(db_path: str) -> None:
     passphrase = _vault_passphrase
     if not passphrase:
         raise FitnessStorePassphraseError("Unlock the vault first.")
+    container_dir = os.path.dirname(db_path)
+    if _plaintext_fitness_bak_blocked_by_journal_policy(container_dir, db_path):
+        return
     conn = _memory_by_path.get(db_path)
     if conn is None:
         ensure_vault_fitness_on_disk_encrypted(db_path)

@@ -13,11 +13,15 @@ pytest.importorskip("cryptography")
 from progression.fitness_store_io import (
     _ordered_fitness_recovery_candidates,
     _recover_fitness_db_from_interrupted_save,
+    _remove_stale_plaintext_fitness_bak_at_startup,
     clear_all_memory_connections,
     configure_fitness_vault,
+    ensure_vault_fitness_on_disk_encrypted,
     is_encrypted_fitness_envelope,
     is_plain_sqlite_file,
+    message_for_skipped_plaintext_fitness_backup,
     migrate_plain_to_encrypted_if_needed,
+    persist_vault_memory_connection,
     prepare_plain_sqlite_for_encrypt_migration,
 )
 from vault import save_data_file
@@ -117,6 +121,35 @@ def test_confirmed_plaintext_journal_still_restores_plaintext_bak(tmp_path):
     assert _recover_fitness_db_from_interrupted_save(container) is True
     assert db_path.is_file()
     assert is_plain_sqlite_file(str(db_path))
+
+
+def test_user_message_when_plaintext_bak_skipped_for_unknown_journal(tmp_path):
+    container = _encrypted_journal_bak_only(tmp_path)
+    bak_path = tmp_path / "fitness.db.bak"
+    _seed_plain(str(bak_path))
+    msg = message_for_skipped_plaintext_fitness_backup(container)
+    assert msg is not None
+    assert "not deleted" in msg.lower()
+
+
+def test_blocked_plaintext_bak_survives_empty_live_and_466_cleanup(tmp_path):
+    container = _encrypted_journal_bak_only(tmp_path)
+    live_path = tmp_path / "fitness.db"
+    bak_path = tmp_path / "fitness.db.bak"
+    passphrase = "vault-pass-517-persist-guard"
+    _seed_plain(str(bak_path))
+    assert _recover_fitness_db_from_interrupted_save(container) is False
+    assert not live_path.exists()
+    assert bak_path.is_file()
+
+    configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+    ensure_vault_fitness_on_disk_encrypted(str(live_path))
+    persist_vault_memory_connection(str(live_path))
+    assert not live_path.exists()
+    assert bak_path.is_file()
+
+    _remove_stale_plaintext_fitness_bak_at_startup(container, str(live_path))
+    assert bak_path.is_file()
 
 
 def test_ordered_candidates_empty_when_only_plaintext_and_journal_unknown(tmp_path):

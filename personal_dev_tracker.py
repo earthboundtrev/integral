@@ -1195,7 +1195,13 @@ class PersonalDevelopmentTracker:
             from progression.db import get_fitness_db_path
             from progression.fitness_store_io import sweep_fitness_migrate_backups
 
-            sweep_fitness_migrate_backups(os.path.dirname(get_fitness_db_path()))
+            profile_dir = os.path.dirname(get_fitness_db_path())
+            sweep_fitness_migrate_backups(profile_dir)
+            from progression.fitness_store_io import message_for_skipped_plaintext_fitness_backup
+
+            skipped_workout_msg = message_for_skipped_plaintext_fitness_backup(profile_dir)
+            if skipped_workout_msg:
+                messagebox.showwarning("Workout store", skipped_workout_msg)
             self._prepare_fitness_store_after_journal_load()
             self._journal_load_complete = True
             if both_corrupt_start_empty:
