@@ -13,6 +13,10 @@ from paths import APP_NAME
 DEFAULT_REMINDER_TIMES = ("09:00", "12:00", "15:00", "18:00")
 DEFAULT_END_OF_DAY_REMINDER = "21:00"
 CHECK_INTERVAL_MS = 30_000
+QUIET_HOURS_START = (22, 0)
+DAYTIME_CATCHUP_START = (9, 0)
+EVENING_REMINDER_START = (21, 0)
+EVENING_REMINDER_END = (22, 0)
 
 NOT_LOGGED_MESSAGES = (
     "Integral is here when you want it — one quick rating is enough.",
@@ -183,6 +187,28 @@ def _time_reached(now: datetime, target_hhmm: str) -> bool:
     return (now.hour, now.minute) >= (hour, minute)
 
 
+def _clock(now: datetime) -> tuple[int, int]:
+    return now.hour, now.minute
+
+
+def _in_overnight_quiet_hours(now: datetime) -> bool:
+    """No logging reminders during [22:00, 09:00)."""
+    clock = _clock(now)
+    return clock >= QUIET_HOURS_START or clock < DAYTIME_CATCHUP_START
+
+
+def _in_evening_reminder_window(now: datetime) -> bool:
+    """Evening reminder allowed during [21:00, 22:00)."""
+    clock = _clock(now)
+    return EVENING_REMINDER_START <= clock < EVENING_REMINDER_END
+
+
+def _in_daytime_catchup_window(now: datetime) -> bool:
+    """Daytime catch-up slots apply during [09:00, 21:00)."""
+    clock = _clock(now)
+    return DAYTIME_CATCHUP_START <= clock < EVENING_REMINDER_START
+
+
 def _reminder_key(reminder_time: str, *, end_of_day: bool = False) -> str:
     return f"end:{reminder_time}" if end_of_day else reminder_time
 
@@ -222,6 +248,68 @@ def reset_reminder_state(settings: dict, today: date | None = None) -> dict:
     return updated
 
 
+def plan_reminder_delivery(
+    settings: dict,
+    *,
+    now: datetime | None = None,
+    logged_today: bool,
+) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Return reminders to toast and keys to mark sent without showing (catch-up skips)."""
+    normalized = normalize_notification_settings(settings)
+    notifications = normalized["notifications"]
+    if not notifications.get("enabled", True):
+        return [], []
+
+    now = now or datetime.now()
+    if _in_overnight_quiet_hours(now):
+        return [], []
+
+    today = now.date()
+    state = reminder_state_for_day(settings, today)
+    sent_keys = set(state["sent_keys"])
+    logged_once = bool(state["logged_once"] or logged_today)
+    reminder_times = list(notifications.get("reminder_times") or DEFAULT_REMINDER_TIMES)
+    end_time = str(notifications.get("end_of_day_reminder") or DEFAULT_END_OF_DAY_REMINDER)
+    end_key = _reminder_key(end_time, end_of_day=True)
+
+    to_show: list[tuple[str, str, str]] = []
+    to_suppress: list[str] = []
+
+    if logged_once:
+        if (
+            end_key not in sent_keys
+            and _time_reached(now, end_time)
+            and _in_evening_reminder_window(now)
+        ):
+            to_show.append((end_key, APP_NAME, LOGGED_ONCE_MESSAGE))
+        return to_show, to_suppress
+
+    pending_daytime: list[tuple[str, str, str]] = []
+    for index, reminder_time in enumerate(reminder_times):
+        key = _reminder_key(reminder_time)
+        if key in sent_keys:
+            continue
+        if not _time_reached(now, reminder_time):
+            continue
+        if not _in_daytime_catchup_window(now) and not _in_evening_reminder_window(now):
+            continue
+        message = NOT_LOGGED_MESSAGES[index % len(NOT_LOGGED_MESSAGES)]
+        pending_daytime.append((key, APP_NAME, message))
+
+    if _in_daytime_catchup_window(now) and pending_daytime:
+        if len(pending_daytime) > 1:
+            to_suppress.extend(item[0] for item in pending_daytime[:-1])
+        to_show.append(pending_daytime[-1])
+    elif pending_daytime and _in_evening_reminder_window(now):
+        to_suppress.extend(item[0] for item in pending_daytime)
+
+    if _in_evening_reminder_window(now) and end_key not in sent_keys and _time_reached(now, end_time):
+        evening_message = NOT_LOGGED_MESSAGES[len(reminder_times) % len(NOT_LOGGED_MESSAGES)]
+        to_show.append((end_key, APP_NAME, evening_message))
+
+    return to_show, to_suppress
+
+
 def due_reminders(
     settings: dict,
     *,
@@ -229,34 +317,19 @@ def due_reminders(
     logged_today: bool,
 ) -> list[tuple[str, str, str]]:
     """Return pending reminders as (key, title, message)."""
-    normalized = normalize_notification_settings(settings)
-    notifications = normalized["notifications"]
-    if not notifications.get("enabled", True):
-        return []
+    to_show, _ = plan_reminder_delivery(settings, now=now, logged_today=logged_today)
+    return to_show
 
-    now = now or datetime.now()
-    today = now.date()
-    state = reminder_state_for_day(settings, today)
-    sent_keys = set(state["sent_keys"])
-    logged_once = bool(state["logged_once"] or logged_today)
-    due: list[tuple[str, str, str]] = []
 
-    if logged_once:
-        end_time = str(notifications.get("end_of_day_reminder") or DEFAULT_END_OF_DAY_REMINDER)
-        key = _reminder_key(end_time, end_of_day=True)
-        if key not in sent_keys and _time_reached(now, end_time):
-            due.append((key, APP_NAME, LOGGED_ONCE_MESSAGE))
-        return due
-
-    for index, reminder_time in enumerate(notifications.get("reminder_times") or DEFAULT_REMINDER_TIMES):
-        key = _reminder_key(reminder_time)
-        if key in sent_keys:
-            continue
-        if not _time_reached(now, reminder_time):
-            continue
-        message = NOT_LOGGED_MESSAGES[index % len(NOT_LOGGED_MESSAGES)]
-        due.append((key, APP_NAME, message))
-    return due
+def reminder_suppressed_keys(
+    settings: dict,
+    *,
+    now: datetime | None = None,
+    logged_today: bool,
+) -> list[str]:
+    """Keys for missed slots that should be marked sent without a toast (catch-up)."""
+    _, to_suppress = plan_reminder_delivery(settings, now=now, logged_today=logged_today)
+    return to_suppress
 
 
 def practice_reminder_key(label: str, reminder_time: str) -> str:
@@ -357,20 +430,27 @@ class ReminderScheduler:
 
     def _process_due_reminders(self) -> None:
         settings = self._get_settings()
-        pending = due_reminders(settings, logged_today=self._has_logged_today())
-        pending = pending + due_practice_reminders(settings)
-        if not pending:
+        logged_today = self._has_logged_today()
+        daily_pending, suppressed = plan_reminder_delivery(settings, logged_today=logged_today)
+        practice_pending = due_practice_reminders(settings)
+        if not daily_pending and not practice_pending:
             return
 
-        sent_keys: list[str] = []
-        for key, title, message in pending:
+        keys_to_record: list[str] = []
+        for key, title, message in daily_pending:
             if show_windows_notification(title, message):
-                sent_keys.append(key)
+                keys_to_record.append(key)
+        if keys_to_record and suppressed:
+            keys_to_record.extend(suppressed)
 
-        if not sent_keys:
+        for key, title, message in practice_pending:
+            if show_windows_notification(title, message):
+                keys_to_record.append(key)
+
+        if not keys_to_record:
             return
 
-        updated = record_sent_reminders(settings, sent_keys)
+        updated = record_sent_reminders(settings, keys_to_record)
         self._set_settings(updated)
         if self._persist_settings is not None:
             self._persist_settings()
