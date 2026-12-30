@@ -241,6 +241,7 @@ class InsightStreamControl:
     gate: DeliveryGate = field(default_factory=DeliveryGate)
     active_stream: Any | None = None
     stream_client: Any | None = None
+    stream_handle: Any | None = None
 
     def reset(self) -> None:
         # New event so an in-flight worker keeps its stopped flag; follow-up gets a fresh gate.
@@ -248,11 +249,16 @@ class InsightStreamControl:
         self.gate = DeliveryGate()
         self.active_stream = None
         self.stream_client = None
+        self.stream_handle = None
 
     def request_stop(self, _root: tk.Misc | None = None) -> None:
         self.cancel_event.set()
         self.gate.cancel()
-        abort_ollama_chat_stream(self.active_stream, self.stream_client)
+        abort_ollama_chat_stream(
+            self.active_stream,
+            self.stream_client,
+            stream_handle=self.stream_handle,
+        )
 
 
 def reset_assistant_warmup_for_tests() -> None:
@@ -574,14 +580,17 @@ def fetch_insight(
 
         opened_stream: Any | None = None
         opened_client: Any | None = None
+        opened_handle: Any | None = None
 
-        def _on_stream_open(stream: Any, dedicated_client: Any) -> None:
-            nonlocal opened_stream, opened_client
+        def _on_stream_open(stream: Any, dedicated_client: Any, handle: Any) -> None:
+            nonlocal opened_stream, opened_client, opened_handle
             opened_stream = stream
             opened_client = dedicated_client
+            opened_handle = handle
             if stream_control is not None:
                 stream_control.active_stream = stream
                 stream_control.stream_client = dedicated_client
+                stream_control.stream_handle = handle
 
         resolved_cancel = cancel_event
         if resolved_cancel is None and stream_control is not None:
@@ -603,6 +612,8 @@ def fetch_insight(
                     stream_control.active_stream = None
                 if stream_control.stream_client is opened_client:
                     stream_control.stream_client = None
+                if stream_control.stream_handle is opened_handle:
+                    stream_control.stream_handle = None
     except OllamaCancelled:
         raise
     except OllamaConnectionLost:
