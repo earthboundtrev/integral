@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import tkinter as tk
+from tkinter import ttk
 
 pytestmark = pytest.mark.usefixtures("block_non_loopback_sockets")
 
@@ -51,6 +52,12 @@ def ollama_test_reset():
 def _bg_ollama_daemon(target, *, name=""):
     if name == "ollama-model-list":
         return threading.Thread(name=name)
+    thread = threading.Thread(target=target, daemon=True, name=name)
+    thread.start()
+    return thread
+
+
+def _bg_ollama_daemon_including_model_list(target, *, name=""):
     thread = threading.Thread(target=target, daemon=True, name=name)
     thread.start()
     return thread
@@ -221,7 +228,8 @@ def test_stop_halts_chunks_within_100ms_and_closes_http(ollama_test_reset):
                     )
         after = [t for t in chunk_times if t >= stop_at["t"]]
         assert not after or (after[0] - stop_at["t"]) < 0.1
-        assert client._client.close.called
+        assert close_calls
+        assert not client._client.close.called
         partial_len = len(result.get("1.0", tk.END).strip())
         assert partial_len > 0
     finally:
@@ -310,7 +318,7 @@ def test_follow_up_insight_after_stop_completes(ollama_test_reset):
 
                 def gen():
                     yield {"message": {"content": "part "}}
-                    time.sleep(0.25)
+                    time.sleep(0.08)
 
                 return gen()
 
@@ -331,12 +339,21 @@ def test_follow_up_insight_after_stop_completes(ollama_test_reset):
                         lambda: str(run_btn.cget("text")) == INSIGHT_STOP_BTN_TEXT,
                         timeout_s=3.0,
                     )
+                    assert pump_tk_until(
+                        root,
+                        lambda: "part " in result.get("1.0", tk.END),
+                        timeout_s=3.0,
+                    )
                     getattr(frame, "_integral_insight_stop_stream")()
                     assert pump_tk_until(
                         root,
-                        lambda: not ollama_request_in_flight(),
-                        timeout_s=4.0,
+                        lambda: _status_var_for_panel(frame).get() == INSIGHT_STATUS_STOPPED,
+                        timeout_s=2.0,
                     )
+                    settle = time.monotonic() + 0.35
+                    while time.monotonic() < settle:
+                        root.update()
+                        time.sleep(0.02)
                     run_btn.invoke()
                     assert pump_tk_until(
                         root,
@@ -566,3 +583,186 @@ def test_finish_preserves_scroll_when_scrolled_up(ollama_test_reset):
 
 def test_writing_status_includes_stop_hint(ollama_test_reset):
     assert INSIGHT_STATUS_WRITING == "Writing insight… (Esc or Stop to end)"
+
+
+def _model_combo(frame: tk.Widget) -> ttk.Combobox:
+    return next(w for w in _descendants(frame) if isinstance(w, ttk.Combobox))
+
+
+def test_stop_while_model_list_loading_preserves_ui(ollama_test_reset):
+    """Stop during a slow /api/tags must not kill the list GET or overwrite stopped status."""
+    root = create_tk_root()
+    get_bridge(root)
+    list_done = threading.Event()
+
+    def slow_list(_client):
+        time.sleep(0.55)
+        list_done.set()
+        return ["alpha:7b", "beta:3b"]
+
+    frame = tk.Frame(root)
+    frame.pack(fill=tk.BOTH, expand=True)
+    today = datetime.now().date().isoformat()
+    entries = {
+        today: {
+            "Body & Presence": {
+                "rating": 7,
+                "notes": "walk",
+                "checklist": {},
+                "metrics": {},
+            }
+        }
+    }
+    categories = {"Body & Presence": {"checklist": [], "metrics": []}}
+    calls = {"n": 0}
+
+    def _insight_stream(**_kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1 and not list_done.is_set():
+
+            class Stream:
+                def __init__(self) -> None:
+                    self._release = threading.Event()
+
+                def close(self) -> None:
+                    self._release.set()
+
+                def __iter__(self):
+                    self._release.wait(timeout=60.0)
+                    yield {"message": {"content": "partial "}}
+
+            return Stream()
+
+        def gen2():
+            yield {"message": {"content": "follow-ok"}}
+
+        return gen2()
+
+    client = MagicMock()
+    client.chat.side_effect = _insight_stream
+    client.list = MagicMock(return_value={"models": []})
+
+    try:
+        with patch("ai_insights.ollama_installed", return_value=True):
+            with patch("ai_insights.list_installed_models", side_effect=slow_list):
+                with patch("ai_insights.get_ollama_client", return_value=client):
+                    with patch(
+                        "ai_insights.start_ollama_daemon",
+                        side_effect=_bg_ollama_daemon_including_model_list,
+                    ):
+                        run_btn = mount_insight_panel(
+                            frame,
+                            get_theme(False),
+                            entries=entries,
+                            categories=categories,
+                            app_settings={
+                                "assistant": {
+                                    "host": "http://127.0.0.1:11434",
+                                    "model": DEFAULT_MODEL,
+                                }
+                            },
+                        )
+                        result = next(w for w in _descendants(frame) if isinstance(w, tk.Text))
+                        combo = _model_combo(frame)
+                        run_btn.invoke()
+                        assert pump_tk_until(
+                            root,
+                            lambda: str(run_btn.cget("text")) == INSIGHT_STOP_BTN_TEXT,
+                            timeout_s=4.0,
+                        )
+                        run_btn.invoke()
+                        assert pump_tk_until(
+                            root,
+                            lambda: _status_var_for_panel(frame).get() == INSIGHT_STATUS_STOPPED,
+                            timeout_s=2.0,
+                        )
+                        assert pump_tk_until(root, lambda: list_done.is_set(), timeout_s=3.0)
+                        settle_until = time.monotonic() + 2.0
+                        while time.monotonic() < settle_until:
+                            root.update()
+                            time.sleep(0.02)
+                        assert pump_tk_until(
+                            root,
+                            lambda: len(_model_combo(frame).cget("values")) >= 2,
+                            timeout_s=3.0,
+                        )
+                        root.update_idletasks()
+                        status = _status_var_for_panel(frame).get()
+                        assert status == INSIGHT_STATUS_STOPPED
+                        assert "Could not reach" not in status
+                        calls_before = calls["n"]
+                        run_btn.invoke()
+                        assert pump_tk_until(
+                            root,
+                            lambda: calls["n"] > calls_before,
+                            timeout_s=10.0,
+                        )
+                        assert pump_tk_until(
+                            root,
+                            lambda: "follow-ok" in result.get("1.0", tk.END),
+                            timeout_s=8.0,
+                        )
+                        assert _status_var_for_panel(frame).get() == "Done."
+    finally:
+        close_bridge(root)
+        root.destroy()
+
+
+def test_stop_before_first_chunk_closes_stream_immediately(ollama_test_reset):
+    root = create_tk_root()
+    get_bridge(root)
+    holder: dict = {}
+
+    class BlockingStream:
+        def __init__(self) -> None:
+            self._wait = threading.Event()
+            self.closed_at: list[float] = []
+
+        def close(self) -> None:
+            self.closed_at.append(time.monotonic())
+            self._wait.set()
+
+        def __iter__(self):
+            self._wait.wait(timeout=60.0)
+            if not self.closed_at:
+                yield {"message": {"content": "late"}}
+
+    def _blocking_chat(**_kwargs):
+        stream = BlockingStream()
+        holder["stream"] = stream
+        return stream
+
+    client = MagicMock()
+    client.chat.side_effect = _blocking_chat
+    try:
+        frame, run_btn, _result = _panel_context(root)
+        with patch("ai_insights.ollama_installed", return_value=True):
+            with patch("ai_insights.get_ollama_client", return_value=client):
+                with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
+                    run_btn.invoke()
+                    assert pump_tk_until(
+                        root,
+                        lambda: str(run_btn.cget("text")) == INSIGHT_STOP_BTN_TEXT,
+                        timeout_s=3.0,
+                    )
+                    assert pump_tk_until(
+                        root,
+                        lambda: "stream" in holder,
+                        timeout_s=3.0,
+                    )
+                    stop_at = time.monotonic()
+                    run_btn.invoke()
+                    assert pump_tk_until(
+                        root,
+                        lambda: bool(holder["stream"].closed_at),
+                        timeout_s=1.0,
+                    )
+                    assert holder["stream"].closed_at[0] - stop_at < 0.15
+                    assert pump_tk_until(
+                        root,
+                        lambda: _status_var_for_panel(frame).get() == INSIGHT_STATUS_STOPPED,
+                        timeout_s=2.0,
+                    )
+    finally:
+        close_bridge(root)
+        root.destroy()

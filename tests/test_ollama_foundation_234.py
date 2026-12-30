@@ -111,8 +111,10 @@ def test_ollama_chat_first_token_timeout_survives_stream_close(monkeypatch, olla
 
     monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.05)
 
+    hold = threading.Event()
+
     def hang_stream():
-        time.sleep(2.0)
+        hold.wait(5.0)
         yield {"message": {"content": "late"}}
 
     client = MagicMock()
@@ -126,7 +128,9 @@ def test_ollama_chat_first_token_timeout_survives_stream_close(monkeypatch, olla
     assert user_message_for_failure(OllamaFailureKind.TIMED_OUT, model=DEFAULT_MODEL) == (
         "Timed out waiting for Ollama."
     )
-    client._client.close.assert_called_once()
+    client._client.close.assert_not_called()
+    readers = [t for t in threading.enumerate() if t.name == "ollama-stream-read"]
+    assert not readers or not readers[0].is_alive()
 
 
 def test_ollama_chat_first_token_returns_near_deadline_not_after_join(monkeypatch, ollama_test_reset):
@@ -151,7 +155,7 @@ def test_ollama_chat_first_token_returns_near_deadline_not_after_join(monkeypatc
     elapsed = time.monotonic() - started
 
     assert elapsed < deadline + 0.35
-    assert oc._client is None
+    assert oc._client is client
     readers = [t for t in threading.enumerate() if t.name == "ollama-stream-read"]
     assert readers and readers[0].is_alive()
 

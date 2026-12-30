@@ -22,7 +22,7 @@ from ollama_client import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MODEL,
     DEFAULT_OLLAMA_HOST,
-    abort_ollama_in_flight_http,
+    abort_ollama_chat_stream,
     apply_assistant_settings,
     ensure_remote_host_confirmed,
     get_ollama_client,
@@ -239,25 +239,19 @@ class InsightStreamControl:
 
     cancel_event: threading.Event = field(default_factory=threading.Event)
     gate: DeliveryGate = field(default_factory=DeliveryGate)
-    http_client: Any | None = None
+    active_stream: Any | None = None
 
     def reset(self) -> None:
         # New event so an in-flight worker keeps its stopped flag; follow-up gets a fresh gate.
         self.cancel_event = threading.Event()
         self.gate = DeliveryGate()
-        self.http_client = None
+        self.active_stream = None
 
-    def request_stop(self, root: tk.Misc) -> None:
+    def request_stop(self, _root: tk.Misc | None = None) -> None:
         self.cancel_event.set()
         self.gate.cancel()
-        if self.http_client is not None:
-            abort_ollama_in_flight_http(self.http_client)
-        try:
-            if bool(root.winfo_exists()):
-                bridge = get_bridge(root)
-                bridge.cancel_pending()
-        except Exception:  # noqa: BLE001 — Tcl if root is gone
-            pass
+        if self.active_stream is not None:
+            abort_ollama_chat_stream(self.active_stream)
 
 
 def reset_assistant_warmup_for_tests() -> None:
@@ -563,6 +557,7 @@ def fetch_insight(
     confirmed_remote_hosts: list[str] | None = None,
     on_chunk: Callable[[str], None] | None = None,
     stream_control: InsightStreamControl | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> str:
     """Blocking Ollama call. Run off the UI thread."""
     resolved_model = (model or "").strip() or DEFAULT_MODEL
@@ -574,8 +569,14 @@ def fetch_insight(
 
     try:
         client = get_ollama_client(host)
-        if stream_control is not None:
-            stream_control.http_client = client
+
+        def _on_stream_open(stream: Any) -> None:
+            if stream_control is not None:
+                stream_control.active_stream = stream
+
+        resolved_cancel = cancel_event
+        if resolved_cancel is None and stream_control is not None:
+            resolved_cancel = stream_control.cancel_event
         try:
             response = ollama_chat(
                 client,
@@ -583,11 +584,12 @@ def fetch_insight(
                 messages=build_chat_messages(context, kind=kind, days=days),
                 keep_alive=keep_alive,
                 on_chunk=on_chunk,
-                cancel_event=stream_control.cancel_event if stream_control else None,
+                cancel_event=resolved_cancel,
+                on_stream_open=_on_stream_open if stream_control is not None else None,
             )
         finally:
             if stream_control is not None:
-                stream_control.http_client = None
+                stream_control.active_stream = None
     except OllamaCancelled:
         raise
     except OllamaConnectionLost:
@@ -626,6 +628,10 @@ def run_insight_async(
 
     def worker() -> None:
         gate = stream_control.gate if stream_control is not None else DeliveryGate()
+        cancel_event = (
+            stream_control.cancel_event if stream_control is not None else None
+        )
+
         def chunk_from_worker(text: str) -> None:
             if on_chunk is None:
                 return
@@ -643,7 +649,7 @@ def run_insight_async(
                 fitness_settings=fitness_settings,
                 days=days,
             )
-            if stream_control is not None and stream_control.cancel_event.is_set():
+            if cancel_event is not None and cancel_event.is_set():
                 return
             if not context.strip():
                 raise RuntimeError("No recent data to analyze. Log a few days first.")
@@ -657,6 +663,7 @@ def run_insight_async(
                 confirmed_remote_hosts=confirmed_remote_hosts,
                 on_chunk=chunk_from_worker if on_chunk is not None else None,
                 stream_control=stream_control,
+                cancel_event=cancel_event,
             )
         except OllamaCancelled:
             return
@@ -1222,7 +1229,7 @@ def mount_insight_panel(
         _finish_insight_stream(text)
 
     def _apply_idle_panel_status(message: str) -> None:
-        if insight_busy["active"]:
+        if insight_busy["active"] or insight_busy.get("stopped"):
             return
         _set_panel_status(message)
 
@@ -1432,7 +1439,8 @@ def mount_insight_panel(
                 parent.winfo_toplevel(),
                 settings=dict(assistant_state["settings"]),
                 set_status=_set_panel_status,
-                may_update_status=lambda: not insight_busy["active"],
+                may_update_status=lambda: not insight_busy["active"]
+                and not insight_busy.get("stopped"),
             )
 
         setattr(parent, "trigger_visibility_warmup", trigger_visibility_warmup)
