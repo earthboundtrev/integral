@@ -228,7 +228,8 @@ def _background_journal_disk_write_worker(
     encrypted: bool,
     passphrase: str | None,
     allow_plaintext_downgrade: bool,
-    result_queue: queue.Queue[tuple[bool, BaseException | None]],
+    flight_id: int,
+    result_queue: queue.Queue[tuple[int, bool, BaseException | None]],
 ) -> None:
     """Module-level journal writer: plain data only, no tracker/root/Tk refs."""
     global _BACKGROUND_SAVE_COUNT
@@ -246,7 +247,7 @@ def _background_journal_disk_write_worker(
     except Exception as exc:  # noqa: BLE001
         err = exc
     finally:
-        result_queue.put((ok, err))
+        result_queue.put((flight_id, ok, err))
         with _BACKGROUND_SAVE_LOCK:
             _BACKGROUND_SAVE_COUNT -= 1
             if _BACKGROUND_SAVE_COUNT <= 0:
@@ -339,9 +340,17 @@ class PersonalDevelopmentTracker:
         self._save_write_in_progress = False
         self._save_idle_event = threading.Event()
         self._save_idle_event.set()
-        self._disk_save_result_queue: queue.Queue[tuple[bool, BaseException | None]] = (
-            queue.Queue()
-        )
+        self._disk_save_result_queue: queue.Queue[
+            tuple[int, bool, BaseException | None]
+        ] = queue.Queue()
+        self._disk_save_next_flight_id = 0
+        self._disk_save_flight_registry: dict[
+            int,
+            tuple[
+                dict,
+                list[Callable[[bool, BaseException | None], None]],
+            ],
+        ] = {}
         self._disk_save_flight_callbacks: list[
             Callable[[bool, BaseException | None], None]
         ] | None = None
@@ -1325,28 +1334,54 @@ class PersonalDevelopmentTracker:
         self._schedule_chained_flush(sync=False)
         return None
 
+    def _allocate_disk_save_flight_id(
+        self,
+        payload: dict,
+        callbacks: list[Callable[[bool, BaseException | None], None]],
+    ) -> int:
+        self._disk_save_next_flight_id += 1
+        flight_id = self._disk_save_next_flight_id
+        self._disk_save_flight_registry[flight_id] = (payload, list(callbacks))
+        self._disk_save_flight_payload = payload
+        self._disk_save_flight_callbacks = list(callbacks)
+        return flight_id
+
+    def _pop_disk_save_flight(
+        self, flight_id: int
+    ) -> tuple[dict, list[Callable[[bool, BaseException | None], None]]] | None:
+        meta = self._disk_save_flight_registry.pop(flight_id, None)
+        if meta is None:
+            return None
+        payload, callbacks = meta
+        if self._disk_save_flight_payload is payload:
+            self._disk_save_flight_payload = None
+            self._disk_save_flight_callbacks = None
+        return payload, callbacks
+
     def _drain_disk_save_results(self) -> None:
         while True:
             try:
-                ok, err = self._disk_save_result_queue.get_nowait()
+                flight_id, ok, err = self._disk_save_result_queue.get_nowait()
             except queue.Empty:
                 break
-            flight_payload = self._disk_save_flight_payload
-            callbacks = list(self._disk_save_flight_callbacks or [])
-            if flight_payload is None:
+            flight = self._pop_disk_save_flight(flight_id)
+            if flight is None:
                 if getattr(self, "_save_write_in_progress", False):
                     self._save_write_in_progress = False
                     self._disk_save_flight_callbacks = None
+                    self._disk_save_flight_payload = None
                     idle = getattr(self, "_save_idle_event", None)
                     if idle is not None:
                         idle.set()
                     logging.warning(
                         "Orphan async journal save result with no in-flight metadata; "
-                        "cleared busy state (ok=%s, err=%s)",
+                        "cleared busy state (flight_id=%s, ok=%s, err=%s)",
+                        flight_id,
                         ok,
                         err,
                     )
                 continue
+            flight_payload, callbacks = flight
             self._finish_in_flight_save_on_main(
                 ok,
                 err,
@@ -1354,10 +1389,19 @@ class PersonalDevelopmentTracker:
                 payload=flight_payload,
                 sync=False,
             )
+            self._reap_disk_save_worker_thread()
 
     def _disk_save_worker_thread_is_alive(self) -> bool:
         worker = getattr(self, "_disk_save_worker_thread", None)
         return worker is not None and worker.is_alive()
+
+    def _reap_disk_save_worker_thread(self) -> None:
+        worker = getattr(self, "_disk_save_worker_thread", None)
+        if worker is not None and not worker.is_alive():
+            self._disk_save_worker_thread = None
+
+    def _journal_disk_save_worker_busy(self) -> bool:
+        return self._save_write_in_progress or self._disk_save_worker_thread_is_alive()
 
     def _join_disk_save_worker_thread(self, *, timeout_s: float = 0.0) -> bool:
         worker = getattr(self, "_disk_save_worker_thread", None)
@@ -1374,6 +1418,13 @@ class PersonalDevelopmentTracker:
         """Drain async journal save completions on the UI thread (#97)."""
         self._drain_disk_save_results()
         self._drain_save_completion_queue()
+        if (
+            not getattr(self, "_save_write_in_progress", False)
+            and self._pending_save_payload is not None
+            and not self._disk_save_worker_thread_is_alive()
+            and not self._save_after_id
+        ):
+            self._flush_save(sync=False)
         delay = 15 if getattr(self, "_save_write_in_progress", False) else 100
         try:
             self.root.after(delay, self._poll_save_completions)
@@ -1641,7 +1692,7 @@ class PersonalDevelopmentTracker:
                     )
                 )
             return (False, None) if sync else None
-        if self._save_write_in_progress:
+        if self._journal_disk_save_worker_busy():
             if pending_payload is not None:
                 self._pending_save_payload = pending_payload
             if hasattr(self, "_pending_save_allow_plaintext_downgrade"):
@@ -1738,16 +1789,22 @@ class PersonalDevelopmentTracker:
                 return finish_local(False, exc) or (False, exc)
             result = finish_local(True, None)
             return result if result is not None else (True, None)
+        if self._disk_save_worker_thread_is_alive():
+            self._pending_save_payload = payload
+            self._pending_save_allow_plaintext_downgrade = allow_downgrade
+            self._save_after_callbacks = callbacks
+            self._save_write_in_progress = False
+            idle = getattr(self, "_save_idle_event", None)
+            if idle is not None:
+                idle.set()
+            self._schedule_chained_flush(sync=False)
+            return None
         disk_payload = copy.deepcopy(payload)
-        self._disk_save_flight_callbacks = callbacks
-        self._disk_save_flight_payload = payload
+        flight_id = self._allocate_disk_save_flight_id(payload, callbacks)
         global _BACKGROUND_SAVE_COUNT
         with _BACKGROUND_SAVE_LOCK:
             _BACKGROUND_SAVE_COUNT += 1
             _BACKGROUND_SAVES_IDLE.clear()
-        prev = getattr(self, "_disk_save_worker_thread", None)
-        if prev is not None and prev.is_alive():
-            prev.join(timeout=30.0)
         worker = threading.Thread(
             target=_background_journal_disk_write_worker,
             kwargs={
@@ -1756,6 +1813,7 @@ class PersonalDevelopmentTracker:
                 "encrypted": encrypted,
                 "passphrase": passphrase,
                 "allow_plaintext_downgrade": allow_downgrade,
+                "flight_id": flight_id,
                 "result_queue": self._disk_save_result_queue,
             },
             daemon=True,
@@ -1764,6 +1822,7 @@ class PersonalDevelopmentTracker:
         try:
             worker.start()
         except Exception as exc:  # noqa: BLE001
+            self._pop_disk_save_flight(flight_id)
             with _BACKGROUND_SAVE_LOCK:
                 _BACKGROUND_SAVE_COUNT -= 1
                 if _BACKGROUND_SAVE_COUNT <= 0:
