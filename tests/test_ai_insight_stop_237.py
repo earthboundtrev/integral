@@ -793,22 +793,15 @@ def test_abort_returns_false_when_nothing_to_close():
 def test_abort_closes_dedicated_when_generator_executing():
     import ollama_client as oc
 
-    hold = threading.Event()
+    class ExecutingStream:
+        def close(self) -> None:
+            raise ValueError("generator already executing")
 
-    def gen():
-        hold.wait(60.0)
-        yield {"message": {"content": "late"}}
-
-    stream = gen()
-    reader = threading.Thread(target=lambda: next(stream), daemon=True)
-    reader.start()
-    time.sleep(0.05)
     dedicated = MagicMock()
     dedicated._client = MagicMock()
 
-    assert oc.abort_ollama_chat_stream(stream, dedicated) is True
+    assert oc.abort_ollama_chat_stream(ExecutingStream(), dedicated) is True
     dedicated._client.close.assert_called_once()
-    reader.join(timeout=1.0)
 
 
 def test_active_stream_cleared_only_for_own_request():
