@@ -1027,13 +1027,13 @@ class PersonalDevelopmentTracker:
 
     def _show_workout_store_startup_messages(self, profile_dir: str) -> None:
         from progression.fitness_store_io import (
-            message_for_failed_plaintext_fitness_backup_restore,
+            consume_workout_backup_restore_failed_message,
             message_for_skipped_plaintext_fitness_backup,
         )
 
         for workout_msg in (
             message_for_skipped_plaintext_fitness_backup(profile_dir),
-            message_for_failed_plaintext_fitness_backup_restore(profile_dir),
+            consume_workout_backup_restore_failed_message(profile_dir),
         ):
             if workout_msg:
                 messagebox.showwarning("Workout store", workout_msg)
@@ -1197,6 +1197,8 @@ class PersonalDevelopmentTracker:
                             "Your data is safe. Backups were created if migration started.",
                         )
 
+            drop_mismatched_journal_backups_after_journal_open()
+            profile_dir = self._sweep_profile_fitness_at_startup()
             dirty = migration_dirty or category_merge_dirty
             if sync_fitness_sessions_to_entries(self.entries, self.settings.get("fitness")):
                 dirty = True
@@ -1212,8 +1214,6 @@ class PersonalDevelopmentTracker:
                     self.settings, qc_flags
                 )
                 dirty = True
-            drop_mismatched_journal_backups_after_journal_open()
-            profile_dir = self._sweep_profile_fitness_at_startup()
             self._show_workout_store_startup_messages(profile_dir)
             self._prepare_fitness_store_after_journal_load()
             self._journal_load_complete = True

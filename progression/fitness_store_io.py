@@ -124,6 +124,59 @@ def is_plain_sqlite_file(path: str) -> bool:
         return False
 
 
+_workout_backup_restore_failed: set[str] = set()
+
+
+def _fitness_container_key(container_dir: str) -> str:
+    return os.path.normcase(os.path.normpath(container_dir))
+
+
+def clear_workout_backup_restore_failed_flags() -> None:
+    """Test helper — reset startup restore-failure markers."""
+    _workout_backup_restore_failed.clear()
+
+
+def _mark_workout_backup_restore_failed(container_dir: str) -> None:
+    _workout_backup_restore_failed.add(_fitness_container_key(container_dir))
+
+
+def _plain_sqlite_passes_quick_check(path: str) -> bool:
+    if not is_plain_sqlite_file(path):
+        return False
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5.0)
+        row = conn.execute("PRAGMA quick_check").fetchone()
+        return bool(row) and str(row[0]).lower() == "ok"
+    except sqlite3.Error:
+        return False
+    finally:
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+
+
+def _maybe_mark_failed_plaintext_fitness_backup_restore(
+    container_dir: str,
+    live_path: str,
+) -> None:
+    from vault import plaintext_fitness_recovery_permitted
+
+    if os.path.isfile(live_path):
+        return
+    if _fitness_bak_recovery_deferred(container_dir, live_path):
+        return
+    journal_path = _journal_path_for_fitness_container(container_dir)
+    if not plaintext_fitness_recovery_permitted(journal_path):
+        return
+    bak_path = f"{live_path}.bak"
+    if not os.path.isfile(bak_path):
+        return
+    if _plain_sqlite_passes_quick_check(bak_path):
+        return
+    _mark_workout_backup_restore_failed(container_dir)
+
+
 def is_encrypted_fitness_envelope(path: str) -> bool:
     if not os.path.isfile(path):
         return False
@@ -221,7 +274,7 @@ def _try_recover_fitness_db_from_install_hold(container_dir: str) -> None:
         if ".plain-install-hold-" not in name:
             continue
         hold_path = os.path.join(container_dir, name)
-        if not is_plain_sqlite_file(hold_path):
+        if not _plain_sqlite_passes_quick_check(hold_path):
             continue
         with contextlib.suppress(OSError):
             os.replace(hold_path, live_path)
@@ -234,6 +287,8 @@ def _fitness_recovery_candidate_kind(path: str) -> str | None:
     if is_encrypted_fitness_envelope(path):
         return "encrypted"
     if is_plain_sqlite_file(path):
+        if not _plain_sqlite_passes_quick_check(path):
+            return None
         return "plain"
     return None
 
@@ -374,6 +429,9 @@ _WORKOUTS_COULD_NOT_BE_RESTORED_MSG = (
 
 def message_for_failed_plaintext_fitness_backup_restore(container_dir: str) -> str | None:
     """User-facing note when a plain ``.bak`` exists but could not be promoted (#517)."""
+    key = _fitness_container_key(container_dir)
+    if key in _workout_backup_restore_failed:
+        return _WORKOUTS_COULD_NOT_BE_RESTORED_MSG
     from vault import plaintext_fitness_recovery_permitted
 
     journal_path = _journal_path_for_fitness_container(container_dir)
@@ -390,6 +448,17 @@ def message_for_failed_plaintext_fitness_backup_restore(container_dir: str) -> s
     if is_plain_sqlite_file(bak_path):
         return None
     return _WORKOUTS_COULD_NOT_BE_RESTORED_MSG
+
+
+def consume_workout_backup_restore_failed_message(container_dir: str) -> str | None:
+    """Return and clear the startup could-not-restore message when flagged."""
+    msg = message_for_failed_plaintext_fitness_backup_restore(container_dir)
+    if msg is None:
+        return None
+    key = _fitness_container_key(container_dir)
+    if key in _workout_backup_restore_failed:
+        _workout_backup_restore_failed.discard(key)
+    return msg
 
 
 _FITNESS_RESTORE_SNAP_SUFFIX = ".pre-restore-snap"
@@ -433,6 +502,7 @@ def _recover_fitness_db_from_interrupted_save(container_dir: str) -> bool:
             return True
         except OSError:
             continue
+    _maybe_mark_failed_plaintext_fitness_backup_restore(container_dir, live_path)
     return False
 
 

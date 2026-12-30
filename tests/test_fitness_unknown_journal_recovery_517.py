@@ -21,7 +21,9 @@ from progression.fitness_store_io import (
     _quarantine_skipped_plaintext_fitness_bak,
     _try_recover_fitness_db_from_install_hold,
     clear_all_memory_connections,
+    clear_workout_backup_restore_failed_flags,
     configure_fitness_vault,
+    consume_workout_backup_restore_failed_message,
     ensure_vault_fitness_on_disk_encrypted,
     get_vault_memory_connection,
     is_encrypted_fitness_envelope,
@@ -33,7 +35,15 @@ from progression.fitness_store_io import (
     prepare_plain_sqlite_for_encrypt_migration,
     sweep_fitness_migrate_backups,
 )
+from progression.sessions import sync_fitness_sessions_to_entries
 from vault import save_data_file
+
+
+@pytest.fixture(autouse=True)
+def _reset_workout_restore_flags():
+    clear_workout_backup_restore_failed_flags()
+    yield
+    clear_workout_backup_restore_failed_flags()
 
 
 @pytest.fixture
@@ -329,10 +339,29 @@ def test_corrupt_plain_fitness_bak_shows_restore_failed_message(profile_layout):
     assert not live_path.exists()
 
     sweep_fitness_migrate_backups(container)
-    msg = message_for_failed_plaintext_fitness_backup_restore(container)
+    assert not live_path.exists()
+    sync_fitness_sessions_to_entries({})
+    assert live_path.is_file()
+    msg = consume_workout_backup_restore_failed_message(container)
     assert msg is not None
     assert "could not be restored" in msg.lower()
     assert bak_path.is_file()
+
+
+def test_damaged_sqlite_body_bak_not_promoted(profile_layout):
+    container = _plaintext_journal_at_root(profile_layout)
+    live_path = _live_db(profile_layout)
+    bak_path = _bak_db(profile_layout)
+    bak_path.write_bytes(b"SQLite format 3\x00" + b"\x00" * 96 + b"truncated")
+    assert not live_path.exists()
+
+    assert _recover_fitness_db_from_interrupted_save(container) is False
+    assert bak_path.is_file()
+    sync_fitness_sessions_to_entries({})
+    assert live_path.is_file()
+    msg = consume_workout_backup_restore_failed_message(container)
+    assert msg is not None
+    assert "could not be restored" in msg.lower()
 
 
 def test_ordered_candidates_empty_when_only_plaintext_and_journal_unknown(profile_layout):

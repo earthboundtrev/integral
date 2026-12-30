@@ -259,6 +259,9 @@ def test_sweep_preserves_install_artifacts_when_live_fitness_db_missing(tmp_path
 
 def test_sweep_restores_plain_fitness_db_from_install_hold_when_journal_plaintext(tmp_path):
     """Install-hold promotion matches #517: only when live journal is confirmed plaintext."""
+    import gc
+    import sqlite3
+
     from progression.fitness_store_io import sweep_fitness_migrate_backups
     from vault import save_data_file
 
@@ -271,11 +274,21 @@ def test_sweep_restores_plain_fitness_db_from_install_hold_when_journal_plaintex
     )
 
     hold = tmp_path / "fitness.db.plain-install-hold-1"
-    hold.write_bytes(b"SQLite format 3\x00" + b"\x00" * 80 + b"recovery")
+    mem = sqlite3.connect(":memory:")
+    try:
+        mem.execute("CREATE TABLE t(x INT)")
+        disk = sqlite3.connect(str(hold))
+        try:
+            mem.backup(disk)
+        finally:
+            disk.close()
+    finally:
+        mem.close()
+    gc.collect()
     live = tmp_path / "fitness.db"
     sweep_fitness_migrate_backups(str(tmp_path))
     assert live.is_file()
-    assert b"recovery" in live.read_bytes()
+    assert sqlite3.connect(str(live)).execute("SELECT 1").fetchone()
     assert not hold.is_file()
 
 
@@ -284,7 +297,14 @@ def test_sweep_keeps_install_hold_when_journal_missing(tmp_path):
     from progression.fitness_store_io import sweep_fitness_migrate_backups
 
     hold = tmp_path / "fitness.db.plain-install-hold-1"
-    hold.write_bytes(b"SQLite format 3\x00" + b"\x00" * 80 + b"recovery")
+    import sqlite3
+
+    mem = sqlite3.connect(":memory:")
+    mem.execute("CREATE TABLE t(x INT)")
+    disk = sqlite3.connect(str(hold))
+    mem.backup(disk)
+    disk.close()
+    mem.close()
     live = tmp_path / "fitness.db"
     assert not (tmp_path / "data.json").exists()
 
