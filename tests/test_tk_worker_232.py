@@ -210,6 +210,7 @@ class RunAsyncModuleTests(unittest.TestCase):
         from theme import get_theme
 
         root = create_tk_root(withdraw=True)
+        get_bridge(root)
         self.addCleanup(lambda: (close_bridge(root), root.destroy()))
         frame = ttk.Frame(root)
         frame.pack()
@@ -354,9 +355,9 @@ class RunAsyncModuleTests(unittest.TestCase):
                     f"'Could not complete insight.' "
                     f"(status_label={_status_label_diagnostics()!r})"
                 )
-            if visible_status.startswith("Analyzing"):
+            if visible_status.startswith("Writing insight"):
                 failures.append(
-                    f"status label still analyzing ({visible_status!r})"
+                    f"status label still writing ({visible_status!r})"
                 )
             return (not failures, failures)
 
