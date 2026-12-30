@@ -20,8 +20,10 @@ from ai_insights import (
     reset_assistant_warmup_for_tests,
     show_insight_dialog,
 )
+import ollama_client as ollama_client_mod
 from ollama_client import (
     DEFAULT_MODEL,
+    abort_ollama_in_flight_http,
     ollama_request_in_flight,
     ollama_request_slot,
     reset_ollama_client_cache,
@@ -222,6 +224,73 @@ def test_stop_halts_chunks_within_100ms_and_closes_http(ollama_test_reset):
         assert client._client.close.called
         partial_len = len(result.get("1.0", tk.END).strip())
         assert partial_len > 0
+    finally:
+        close_bridge(root)
+        root.destroy()
+
+
+def test_abort_in_flight_http_clears_shared_client_cache(ollama_test_reset):
+    client = MagicMock()
+    client._client = MagicMock()
+    ollama_client_mod._client = client
+    ollama_client_mod._client_host = "http://127.0.0.1:11434"
+    assert abort_ollama_in_flight_http(client)
+    assert ollama_client_mod._client is None
+    assert ollama_client_mod._client_host is None
+
+
+def test_follow_up_insight_immediately_after_stop(ollama_test_reset):
+    """Second Get AI Insight right after Stop must not reuse a closed httpx client."""
+    root = create_tk_root()
+    get_bridge(root)
+    calls = {"n": 0}
+    factory = {"seq": 0}
+
+    def _make_client(_host: str):
+        factory["seq"] += 1
+        client = MagicMock(name=f"ollama-{factory['seq']}")
+        client._client = MagicMock()
+
+        def _stream(**_kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+
+                def gen():
+                    yield {"message": {"content": "part "}}
+                    time.sleep(0.35)
+
+                return gen()
+
+            def gen2():
+                yield {"message": {"content": "immediate-follow-up"}}
+
+            return gen2()
+
+        client.chat.side_effect = _stream
+        return client
+
+    try:
+        frame, run_btn, result = _panel_context(root)
+        with patch("ai_insights.ollama_installed", return_value=True):
+            with patch("ai_insights.get_ollama_client", side_effect=_make_client):
+                with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
+                    run_btn.invoke()
+                    assert pump_tk_until(
+                        root,
+                        lambda: "part " in result.get("1.0", tk.END),
+                        timeout_s=4.0,
+                    )
+                    getattr(frame, "_integral_insight_stop_stream")()
+                    assert str(run_btn.cget("text")) == "Get AI Insight"
+                    run_btn.invoke()
+                    assert pump_tk_until(
+                        root,
+                        lambda: _status_var_for_panel(frame).get() == "Done.",
+                        timeout_s=8.0,
+                    )
+        assert calls["n"] == 2
+        assert factory["seq"] == 2
+        assert "immediate-follow-up" in result.get("1.0", tk.END)
     finally:
         close_bridge(root)
         root.destroy()

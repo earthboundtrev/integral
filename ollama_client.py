@@ -248,7 +248,11 @@ def _abort_in_flight_http(client: Any) -> bool:
 
 def abort_ollama_in_flight_http(client: Any) -> bool:
     """Close the httpx client backing an in-flight stream (user stop, #237)."""
-    return _abort_in_flight_http(client)
+    global _client
+    closed = _abort_in_flight_http(client)
+    if closed and _client is client:
+        reset_ollama_client_cache()
+    return closed
 
 
 def _finalize_ollama_stream(client: Any, stream: Any, session: _StreamReadSession) -> None:

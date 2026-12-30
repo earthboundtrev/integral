@@ -242,7 +242,8 @@ class InsightStreamControl:
     http_client: Any | None = None
 
     def reset(self) -> None:
-        self.cancel_event.clear()
+        # New event so an in-flight worker keeps its stopped flag; follow-up gets a fresh gate.
+        self.cancel_event = threading.Event()
         self.gate = DeliveryGate()
         self.http_client = None
 
@@ -1058,6 +1059,8 @@ def mount_insight_panel(
             if streamed.strip() and streamed.strip() == (final_text or "").strip():
                 if follow:
                     result.see(tk.END)
+                elif saved_top is not None:
+                    result.yview_moveto(saved_top)
             else:
                 result.delete("1.0", tk.END)
                 result.insert(tk.END, final_text)
