@@ -151,6 +151,18 @@ def get_profiles_root() -> str:
     return os.path.join(get_app_dir(), PROFILES_DIR_NAME)
 
 
+def journal_path_for_profile_container(container_dir: str) -> str:
+    """Primary ``data.json`` path for workout files under ``profiles/<id>/``."""
+    norm_container = os.path.normcase(os.path.normpath(container_dir))
+    profiles_root = os.path.normcase(os.path.normpath(get_profiles_root()))
+    if norm_container == profiles_root or norm_container.startswith(profiles_root + os.sep):
+        return os.path.join(get_app_dir(), "data.json")
+    co_located = os.path.join(container_dir, "data.json")
+    if os.path.isfile(co_located) or os.path.isfile(f"{co_located}.bak"):
+        return co_located
+    return os.path.join(get_app_dir(), "data.json")
+
+
 def get_config_path() -> str:
     return os.path.join(get_app_dir(), CONFIG_FILE_NAME)
 

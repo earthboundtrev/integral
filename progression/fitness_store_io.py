@@ -29,6 +29,12 @@ from vault import (
     plaintext_journal_downgrade_allowed,
 )
 
+
+def _journal_path_for_fitness_container(container_dir: str) -> str:
+    import profiles
+
+    return profiles.journal_path_for_profile_container(container_dir)
+
 if TYPE_CHECKING:
     pass
 
@@ -201,7 +207,7 @@ def _fitness_migrate_artifact_safe_to_remove(
 def _try_recover_fitness_db_from_install_hold(container_dir: str) -> None:
     from vault import plaintext_fitness_recovery_permitted
 
-    journal_path = os.path.join(container_dir, "data.json")
+    journal_path = _journal_path_for_fitness_container(container_dir)
     if not plaintext_fitness_recovery_permitted(journal_path):
         return
     live_path = os.path.join(container_dir, "fitness.db")
@@ -238,7 +244,7 @@ def _ordered_fitness_recovery_candidates(
 ) -> list[str]:
     from vault import plaintext_fitness_recovery_permitted
 
-    journal_path = os.path.join(container_dir, "data.json")
+    journal_path = _journal_path_for_fitness_container(container_dir)
     allow_plain_recovery = plaintext_fitness_recovery_permitted(journal_path)
     staging_path = f"{live_path}{_ENCRYPTED_STAGING_SUFFIX}"
     bak_path = f"{live_path}.bak"
@@ -267,10 +273,11 @@ _PLAINTEXT_FITNESS_BAK_HELD_TAG = ".plaintext-held"
 
 def _plaintext_fitness_bak_preserve_on_disk(live_path: str) -> bool:
     """True when a plaintext ``.bak`` must not be promoted or deleted (#517)."""
-    from vault import confirmed_live_journal_encrypted
+    container_dir = os.path.dirname(live_path) or "."
+    journal_path = _journal_path_for_fitness_container(container_dir)
+    from vault import effective_journal_encryption_state
 
-    journal_path = os.path.join(os.path.dirname(live_path), "data.json")
-    journal_state = confirmed_live_journal_encrypted(journal_path)
+    journal_state = effective_journal_encryption_state(journal_path)
     bak_path = f"{live_path}.bak"
     if not (os.path.isfile(bak_path) and is_plain_sqlite_file(bak_path)):
         return False
@@ -285,7 +292,7 @@ def _quarantine_skipped_plaintext_fitness_bak(container_dir: str, live_path: str
     """Move a skipped plaintext ``.bak`` to a held name before encrypted live is created (#517)."""
     from vault import plaintext_fitness_recovery_permitted
 
-    journal_path = os.path.join(container_dir, "data.json")
+    journal_path = _journal_path_for_fitness_container(container_dir)
     if plaintext_fitness_recovery_permitted(journal_path):
         return
     if os.path.isfile(live_path):
@@ -313,7 +320,7 @@ def _plain_fitness_bak_must_survive_encrypted_rotate(live_path: str) -> bool:
     from vault import plaintext_fitness_recovery_permitted
 
     container_dir = os.path.dirname(live_path) or "."
-    journal_path = os.path.join(container_dir, "data.json")
+    journal_path = _journal_path_for_fitness_container(container_dir)
     bak_path = f"{live_path}.bak"
     if not (os.path.isfile(bak_path) and is_plain_sqlite_file(bak_path)):
         return False
@@ -347,7 +354,7 @@ def message_for_skipped_plaintext_fitness_backup(container_dir: str) -> str | No
     """User-facing note when a plaintext ``.bak`` remains after startup recovery (#517)."""
     from vault import plaintext_fitness_recovery_permitted
 
-    journal_path = os.path.join(container_dir, "data.json")
+    journal_path = _journal_path_for_fitness_container(container_dir)
     live_path = os.path.join(container_dir, "fitness.db")
     if plaintext_fitness_recovery_permitted(journal_path):
         return None
@@ -358,6 +365,31 @@ def message_for_skipped_plaintext_fitness_backup(container_dir: str) -> str | No
     ):
         return None
     return _SKIPPED_PLAINTEXT_FITNESS_BAK_USER_MSG
+
+
+_WORKOUTS_COULD_NOT_BE_RESTORED_MSG = (
+    "Your workouts could not be restored from the backup. The backup file was left on disk."
+)
+
+
+def message_for_failed_plaintext_fitness_backup_restore(container_dir: str) -> str | None:
+    """User-facing note when a plain ``.bak`` exists but could not be promoted (#517)."""
+    from vault import plaintext_fitness_recovery_permitted
+
+    journal_path = _journal_path_for_fitness_container(container_dir)
+    if not plaintext_fitness_recovery_permitted(journal_path):
+        return None
+    live_path = os.path.join(container_dir, "fitness.db")
+    if os.path.isfile(live_path):
+        return None
+    if _fitness_bak_recovery_deferred(container_dir, live_path):
+        return None
+    bak_path = f"{live_path}.bak"
+    if not os.path.isfile(bak_path):
+        return None
+    if is_plain_sqlite_file(bak_path):
+        return None
+    return _WORKOUTS_COULD_NOT_BE_RESTORED_MSG
 
 
 _FITNESS_RESTORE_SNAP_SUFFIX = ".pre-restore-snap"
@@ -455,7 +487,7 @@ def sweep_fitness_migrate_backups(container_dir: str) -> None:
     live_encrypted = os.path.isfile(live_path) and is_encrypted_fitness_envelope(live_path)
     from vault import plaintext_fitness_recovery_permitted
 
-    journal_path = os.path.join(container_dir, "data.json")
+    journal_path = _journal_path_for_fitness_container(container_dir)
     allow_plain_recovery = plaintext_fitness_recovery_permitted(journal_path)
     try:
         names = os.listdir(container_dir)

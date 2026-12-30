@@ -5,11 +5,14 @@ from __future__ import annotations
 import gc
 import os
 import sqlite3
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("cryptography")
 
+import paths
+import profiles
 from progression.fitness_store_io import (
     _ordered_fitness_recovery_candidates,
     _preserved_plaintext_fitness_backup_present,
@@ -23,12 +26,39 @@ from progression.fitness_store_io import (
     get_vault_memory_connection,
     is_encrypted_fitness_envelope,
     is_plain_sqlite_file,
+    message_for_failed_plaintext_fitness_backup_restore,
     message_for_skipped_plaintext_fitness_backup,
     migrate_plain_to_encrypted_if_needed,
     persist_vault_memory_connection,
     prepare_plain_sqlite_for_encrypt_migration,
+    sweep_fitness_migrate_backups,
 )
 from vault import save_data_file
+
+
+@pytest.fixture
+def profile_layout(tmp_path, monkeypatch):
+    """App data root with ``data.json`` at root and workouts under ``profiles/default/``."""
+    app_dir = tmp_path / "integral-app-517"
+    app_dir.mkdir()
+    monkeypatch.setenv(paths.INTEGRAL_DATA_DIR_ENV, str(app_dir))
+    paths.register_pytest_journal_write_root(str(app_dir), session=False)
+    profiles.ensure_app_structure()
+    container = profiles.get_profile_dir()
+    return {
+        "app_dir": app_dir,
+        "journal": app_dir / "data.json",
+        "journal_bak": app_dir / "data.json.bak",
+        "container": Path(container),
+    }
+
+
+def _live_db(layout: dict) -> Path:
+    return layout["container"] / "fitness.db"
+
+
+def _bak_db(layout: dict) -> Path:
+    return layout["container"] / "fitness.db.bak"
 
 
 def _seed_plain(path: str) -> None:
@@ -45,33 +75,31 @@ def _seed_plain(path: str) -> None:
     gc.collect()
 
 
-def _encrypted_journal_bak_only(tmp_path, *, passphrase: str = "journal-bak-517") -> str:
-    journal = tmp_path / "data.json"
-    assert not journal.exists()
+def _encrypted_journal_bak_only(layout: dict, *, passphrase: str = "journal-bak-517") -> str:
+    assert not layout["journal"].exists()
     save_data_file(
-        str(tmp_path / "data.json.bak"),
+        str(layout["journal_bak"]),
         {"version": 2, "entries": {}, "settings": {}},
         encrypted=True,
         passphrase=passphrase,
     )
-    return str(tmp_path)
+    return str(layout["container"])
 
 
-def _plaintext_journal(tmp_path) -> str:
-    journal = tmp_path / "data.json"
+def _plaintext_journal_at_root(layout: dict) -> str:
     save_data_file(
-        str(journal),
+        str(layout["journal"]),
         {"version": 2, "entries": {}, "settings": {}},
         encrypted=False,
         passphrase=None,
     )
-    return str(tmp_path)
+    return str(layout["container"])
 
 
-def test_missing_journal_with_encrypted_bak_skips_plaintext_fitness_bak(tmp_path):
-    container = _encrypted_journal_bak_only(tmp_path)
-    db_path = tmp_path / "fitness.db"
-    bak_path = tmp_path / "fitness.db.bak"
+def test_missing_journal_with_encrypted_bak_skips_plaintext_fitness_bak(profile_layout):
+    container = _encrypted_journal_bak_only(profile_layout)
+    bak_path = _bak_db(profile_layout)
+    db_path = _live_db(profile_layout)
     _seed_plain(str(bak_path))
     assert not db_path.exists()
 
@@ -81,12 +109,11 @@ def test_missing_journal_with_encrypted_bak_skips_plaintext_fitness_bak(tmp_path
     assert is_plain_sqlite_file(str(bak_path))
 
 
-def test_corrupt_live_journal_skips_plaintext_fitness_bak(tmp_path):
-    container = _encrypted_journal_bak_only(tmp_path)
-    journal = tmp_path / "data.json"
-    journal.write_bytes(b"not-json-or-sqlite")
-    db_path = tmp_path / "fitness.db"
-    bak_path = tmp_path / "fitness.db.bak"
+def test_corrupt_live_journal_skips_plaintext_fitness_bak(profile_layout):
+    container = _encrypted_journal_bak_only(profile_layout)
+    profile_layout["journal"].write_bytes(b"not-json-or-sqlite")
+    bak_path = _bak_db(profile_layout)
+    db_path = _live_db(profile_layout)
     _seed_plain(str(bak_path))
     assert not db_path.exists()
 
@@ -95,10 +122,10 @@ def test_corrupt_live_journal_skips_plaintext_fitness_bak(tmp_path):
     assert bak_path.is_file()
 
 
-def test_unknown_journal_restores_encrypted_fitness_bak(tmp_path):
-    container = _encrypted_journal_bak_only(tmp_path)
-    db_path = tmp_path / "fitness.db"
-    bak_path = tmp_path / "fitness.db.bak"
+def test_unknown_journal_restores_encrypted_fitness_bak(profile_layout):
+    container = _encrypted_journal_bak_only(profile_layout)
+    db_path = _live_db(profile_layout)
+    bak_path = _bak_db(profile_layout)
     passphrase = "vault-pass-517-enc-bak"
     _seed_plain(str(db_path))
     prepare_plain_sqlite_for_encrypt_migration(str(db_path))
@@ -115,10 +142,10 @@ def test_unknown_journal_restores_encrypted_fitness_bak(tmp_path):
     assert not bak_path.exists()
 
 
-def test_confirmed_plaintext_journal_still_restores_plaintext_bak(tmp_path):
-    container = _plaintext_journal(tmp_path)
-    db_path = tmp_path / "fitness.db"
-    bak_path = tmp_path / "fitness.db.bak"
+def test_vault_off_plaintext_journal_restores_plaintext_bak_in_profile_layout(profile_layout):
+    container = _plaintext_journal_at_root(profile_layout)
+    db_path = _live_db(profile_layout)
+    bak_path = _bak_db(profile_layout)
     _seed_plain(str(bak_path))
     assert not db_path.exists()
 
@@ -127,20 +154,29 @@ def test_confirmed_plaintext_journal_still_restores_plaintext_bak(tmp_path):
     assert is_plain_sqlite_file(str(db_path))
 
 
-def test_user_message_when_plaintext_bak_skipped_for_unknown_journal(tmp_path):
-    container = _encrypted_journal_bak_only(tmp_path)
-    bak_path = tmp_path / "fitness.db.bak"
-    _seed_plain(str(bak_path))
+def test_user_message_when_plaintext_bak_skipped_for_unknown_journal(profile_layout):
+    container = _encrypted_journal_bak_only(profile_layout)
+    _seed_plain(str(_bak_db(profile_layout)))
     msg = message_for_skipped_plaintext_fitness_backup(container)
     assert msg is not None
     assert "saved encrypted" in msg.lower()
     assert "not deleted" in msg.lower()
 
 
-def test_blocked_plaintext_bak_survives_empty_live_and_466_cleanup(tmp_path):
-    container = _encrypted_journal_bak_only(tmp_path)
-    live_path = tmp_path / "fitness.db"
-    bak_path = tmp_path / "fitness.db.bak"
+def test_missing_live_journal_shows_skipped_workout_message_with_encrypted_journal_bak(
+    profile_layout,
+):
+    container = _encrypted_journal_bak_only(profile_layout)
+    sweep_fitness_migrate_backups(container)
+    _seed_plain(str(_bak_db(profile_layout)))
+    msg = message_for_skipped_plaintext_fitness_backup(container)
+    assert msg is not None
+
+
+def test_blocked_plaintext_bak_survives_empty_live_and_466_cleanup(profile_layout):
+    container = _encrypted_journal_bak_only(profile_layout)
+    live_path = _live_db(profile_layout)
+    bak_path = _bak_db(profile_layout)
     passphrase = "vault-pass-517-persist-guard"
     _seed_plain(str(bak_path))
     assert _recover_fitness_db_from_interrupted_save(container) is False
@@ -161,18 +197,18 @@ def test_blocked_plaintext_bak_survives_empty_live_and_466_cleanup(tmp_path):
     assert _preserved_plaintext_fitness_backup_present(str(live_path))
 
 
-def test_workout_survives_restart_with_blocked_plain_bak_and_encrypted_journal(tmp_path):
+def test_workout_survives_restart_with_blocked_plain_bak_and_encrypted_journal(profile_layout):
     journal_pass = "journal-live-517"
     fitness_pass = "fitness-vault-517-restart"
     save_data_file(
-        str(tmp_path / "data.json"),
+        str(profile_layout["journal"]),
         {"version": 2, "entries": {}, "settings": {}},
         encrypted=True,
         passphrase=journal_pass,
     )
-    container = str(tmp_path)
-    bak_path = tmp_path / "fitness.db.bak"
-    live_path = tmp_path / "fitness.db"
+    container = str(profile_layout["container"])
+    bak_path = _bak_db(profile_layout)
+    live_path = _live_db(profile_layout)
     _seed_plain(str(bak_path))
     assert not live_path.exists()
     _quarantine_skipped_plaintext_fitness_bak(container, str(live_path))
@@ -197,10 +233,10 @@ def test_workout_survives_restart_with_blocked_plain_bak_and_encrypted_journal(t
     clear_all_memory_connections()
 
 
-def test_install_hold_skipped_when_journal_not_confirmed_plaintext(tmp_path):
-    container = _encrypted_journal_bak_only(tmp_path)
-    hold_path = tmp_path / "fitness.db.plain-install-hold-517"
-    live_path = tmp_path / "fitness.db"
+def test_install_hold_skipped_when_journal_not_confirmed_plaintext(profile_layout):
+    container = _encrypted_journal_bak_only(profile_layout)
+    hold_path = profile_layout["container"] / "fitness.db.plain-install-hold-517"
+    live_path = _live_db(profile_layout)
     _seed_plain(str(hold_path))
     assert not live_path.exists()
 
@@ -210,12 +246,10 @@ def test_install_hold_skipped_when_journal_not_confirmed_plaintext(tmp_path):
     assert is_plain_sqlite_file(str(hold_path))
 
 
-def test_install_hold_kept_after_sweep_when_journal_not_plaintext(tmp_path):
-    from progression.fitness_store_io import sweep_fitness_migrate_backups
-
-    container = _encrypted_journal_bak_only(tmp_path)
-    hold_path = tmp_path / "fitness.db.plain-install-hold-517b"
-    live_path = tmp_path / "fitness.db"
+def test_install_hold_kept_after_sweep_when_journal_not_plaintext(profile_layout):
+    container = _encrypted_journal_bak_only(profile_layout)
+    hold_path = profile_layout["container"] / "fitness.db.plain-install-hold-517b"
+    live_path = _live_db(profile_layout)
     _seed_plain(str(hold_path))
     fitness_pass = "fitness-vault-pass-517"
     configure_fitness_vault(encryption_enabled=True, passphrase=fitness_pass)
@@ -229,10 +263,40 @@ def test_install_hold_kept_after_sweep_when_journal_not_plaintext(tmp_path):
     assert is_encrypted_fitness_envelope(str(live_path))
 
 
-def test_ordered_candidates_empty_when_only_plaintext_and_journal_unknown(tmp_path):
-    container = _encrypted_journal_bak_only(tmp_path)
-    live_path = str(tmp_path / "fitness.db")
-    bak_path = tmp_path / "fitness.db.bak"
+def test_unknown_journal_keeps_both_install_hold_and_plain_bak(profile_layout):
+    container = _encrypted_journal_bak_only(profile_layout)
+    hold_path = profile_layout["container"] / "fitness.db.plain-install-hold-both"
+    bak_path = _bak_db(profile_layout)
+    live_path = _live_db(profile_layout)
+    _seed_plain(str(hold_path))
+    _seed_plain(str(bak_path))
+
+    sweep_fitness_migrate_backups(container)
+
+    assert not live_path.exists()
+    assert hold_path.is_file()
+    assert _preserved_plaintext_fitness_backup_present(str(live_path))
+    assert _ordered_fitness_recovery_candidates(container, str(live_path)) == []
+
+
+def test_corrupt_plain_fitness_bak_shows_restore_failed_message(profile_layout):
+    container = _plaintext_journal_at_root(profile_layout)
+    live_path = _live_db(profile_layout)
+    bak_path = _bak_db(profile_layout)
+    bak_path.write_bytes(b"not-a-sqlite-file")
+    assert not live_path.exists()
+
+    sweep_fitness_migrate_backups(container)
+    msg = message_for_failed_plaintext_fitness_backup_restore(container)
+    assert msg is not None
+    assert "could not be restored" in msg.lower()
+    assert bak_path.is_file()
+
+
+def test_ordered_candidates_empty_when_only_plaintext_and_journal_unknown(profile_layout):
+    container = _encrypted_journal_bak_only(profile_layout)
+    live_path = str(_live_db(profile_layout))
+    bak_path = _bak_db(profile_layout)
     _seed_plain(str(bak_path))
 
     assert _ordered_fitness_recovery_candidates(container, live_path) == []

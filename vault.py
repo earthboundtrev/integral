@@ -387,6 +387,21 @@ def confirmed_live_journal_encrypted(data_path: str) -> bool | None:
     return None
 
 
+def effective_journal_encryption_state(data_path: str) -> bool | None:
+    """Journal encryption mode for startup gating when live ``data.json`` may be absent (#517)."""
+    state = confirmed_live_journal_encrypted(data_path)
+    if state is not None:
+        return state
+    bak_path = f"{data_path}.bak"
+    if not os.path.isfile(bak_path) or os.path.islink(bak_path):
+        return None
+    if is_encrypted_file(bak_path):
+        return True
+    if _is_readable_plaintext_journal(bak_path):
+        return False
+    return None
+
+
 def journal_confirms_plaintext_on_disk(data_path: str) -> bool:
     """True only when live ``data.json`` is readable and not vault-encrypted."""
     return confirmed_live_journal_encrypted(data_path) is False
@@ -398,9 +413,7 @@ def plaintext_fitness_recovery_permitted(data_path: str) -> bool:
     Encrypted-journal and unknown-journal states block plaintext workout recovery;
     callers keep skipped plaintext backups on disk.
     """
-    if journal_confirms_plaintext_on_disk(data_path):
-        return True
-    return False
+    return effective_journal_encryption_state(data_path) is False
 
 
 def try_remove_leftover_save_temp(data_path: str, *, container_dir: str | None = None) -> bool:

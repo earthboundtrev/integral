@@ -1017,6 +1017,27 @@ class PersonalDevelopmentTracker:
             or self._last_known_vault_passphrase
         )
 
+    def _sweep_profile_fitness_at_startup(self) -> str:
+        from progression.db import get_fitness_db_path
+        from progression.fitness_store_io import sweep_fitness_migrate_backups
+
+        profile_dir = os.path.dirname(get_fitness_db_path())
+        sweep_fitness_migrate_backups(profile_dir)
+        return profile_dir
+
+    def _show_workout_store_startup_messages(self, profile_dir: str) -> None:
+        from progression.fitness_store_io import (
+            message_for_failed_plaintext_fitness_backup_restore,
+            message_for_skipped_plaintext_fitness_backup,
+        )
+
+        for workout_msg in (
+            message_for_skipped_plaintext_fitness_backup(profile_dir),
+            message_for_failed_plaintext_fitness_backup_restore(profile_dir),
+        ):
+            if workout_msg:
+                messagebox.showwarning("Workout store", workout_msg)
+
     def _prepare_fitness_store_after_journal_load(self) -> None:
         """Open or migrate the profile workout store when the vault covers it (#392)."""
         from progression.db import FitnessRepository, get_fitness_db_path
@@ -1192,16 +1213,8 @@ class PersonalDevelopmentTracker:
                 )
                 dirty = True
             drop_mismatched_journal_backups_after_journal_open()
-            from progression.db import get_fitness_db_path
-            from progression.fitness_store_io import sweep_fitness_migrate_backups
-
-            profile_dir = os.path.dirname(get_fitness_db_path())
-            sweep_fitness_migrate_backups(profile_dir)
-            from progression.fitness_store_io import message_for_skipped_plaintext_fitness_backup
-
-            skipped_workout_msg = message_for_skipped_plaintext_fitness_backup(profile_dir)
-            if skipped_workout_msg:
-                messagebox.showwarning("Workout store", skipped_workout_msg)
+            profile_dir = self._sweep_profile_fitness_at_startup()
+            self._show_workout_store_startup_messages(profile_dir)
             self._prepare_fitness_store_after_journal_load()
             self._journal_load_complete = True
             if both_corrupt_start_empty:
@@ -1250,6 +1263,8 @@ class PersonalDevelopmentTracker:
             self.sync_state = sync_state_mod.empty_sync_state()
             self.sync_conflicts = sync_state_mod.empty_sync_conflicts()
             self._extra_top_level = {}
+            profile_dir = self._sweep_profile_fitness_at_startup()
+            self._show_workout_store_startup_messages(profile_dir)
             self._journal_load_complete = True
             self.save_data(flush=True, sync_journal=True)
 
