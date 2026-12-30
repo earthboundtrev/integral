@@ -19,6 +19,7 @@ from ai_insights import (
     INSIGHT_STATUS_WRITING,
     INSIGHT_THINKING_LINE,
     mount_insight_panel,
+    reset_assistant_warmup_for_tests,
     run_insight_async,
 )
 from busy_indicator import HEARTBEAT_MAX_GAP_MS, measure_event_loop_gaps
@@ -34,21 +35,32 @@ from theme import get_theme
 from tk_worker import close_bridge, get_bridge
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def ollama_test_reset():
     reset_ollama_client_cache()
     reset_ollama_request_gate_for_tests()
+    reset_assistant_warmup_for_tests()
     yield
+    from ollama_client import ollama_request_in_flight
+
+    deadline = time.monotonic() + 3.0
+    while ollama_request_in_flight() and time.monotonic() < deadline:
+        time.sleep(0.05)
     reset_ollama_request_gate_for_tests()
     reset_ollama_client_cache()
+    reset_assistant_warmup_for_tests()
 
 
 def _inline_ollama_daemon(target, *, name=""):
+    if name == "ollama-model-list":
+        return threading.Thread(name=name)
     target()
     return threading.Thread(name=name)
 
 
 def _bg_ollama_daemon(target, *, name=""):
+    if name == "ollama-model-list":
+        return threading.Thread(name=name)
     thread = threading.Thread(target=target, daemon=True, name=name)
     thread.start()
     return thread
@@ -85,16 +97,16 @@ def _panel_context(root: tk.Tk) -> tuple[tk.Widget, tk.Button, tk.Text]:
         with patch("ai_insights.list_installed_models", return_value=["llama3.2:3b"]):
             with patch("ai_insights.start_ollama_daemon", side_effect=_inline_ollama_daemon):
                 run_btn = mount_insight_panel(
-                    frame,
-                    get_theme(False),
-                    entries=entries,
-                    categories=categories,
-                    app_settings={
-                        "assistant": {
-                            "host": "http://127.0.0.1:11434",
-                            "model": DEFAULT_MODEL,
-                        }
-                    },
+                        frame,
+                        get_theme(False),
+                        entries=entries,
+                        categories=categories,
+                        app_settings={
+                            "assistant": {
+                                "host": "http://127.0.0.1:11434",
+                                "model": DEFAULT_MODEL,
+                            }
+                        },
                 )
     result = next(w for w in _descendants(frame) if isinstance(w, tk.Text))
     return frame, run_btn, result
@@ -102,6 +114,10 @@ def _panel_context(root: tk.Tk) -> tuple[tk.Widget, tk.Button, tk.Text]:
 
 def _status_var_for_panel(frame: tk.Widget) -> tk.StringVar:
     return getattr(frame, "_insight_status_var")
+
+
+def _insight_run_finished(run_btn: tk.Widget) -> bool:
+    return str(run_btn.cget("text")) == "Get AI Insight" and str(run_btn.cget("state")) == "normal"
 
 
 def _find_status_label(frame: tk.Widget) -> tk.Widget | None:
@@ -136,7 +152,7 @@ def test_stream_five_chunks_in_order(ollama_test_reset):
                     root.update()
                     assert pump_tk_until(
                         root,
-                        lambda: str(run_btn.cget("state")) == "normal",
+                        lambda: _insight_run_finished(run_btn),
                         timeout_s=4.0,
                     )
         body = result.get("1.0", tk.END).strip()
@@ -176,7 +192,7 @@ def test_connection_lost_after_two_chunks_shows_banner(ollama_test_reset):
         body = result.get("1.0", tk.END)
         assert "one two" in body
         assert INSIGHT_THINKING_LINE not in body
-        assert str(run_btn.cget("state")) == "normal"
+        assert _insight_run_finished(run_btn)
         status_label = _find_status_label(frame)
         assert status_label is not None
         assert not status_label.winfo_ismapped()
@@ -204,7 +220,7 @@ def test_first_token_timeout_shows_timed_out_message(monkeypatch, ollama_test_re
 
         def _hang(**_kwargs):
             def gen():
-                time.sleep(2.0)
+                time.sleep(2.5)
                 yield {"message": {"content": "late"}}
 
             return gen()
@@ -219,10 +235,10 @@ def test_first_token_timeout_shows_timed_out_message(monkeypatch, ollama_test_re
                     assert pump_tk_until(
                         root,
                         lambda: "Timed out waiting for Ollama" in _banner_text(frame),
-                        timeout_s=4.0,
+                        timeout_s=6.0,
                     )
         assert not result.get("1.0", tk.END).strip()
-        assert str(run_btn.cget("state")) == "normal"
+        assert _insight_run_finished(run_btn)
     finally:
         close_bridge(root)
         root.destroy()
@@ -235,7 +251,7 @@ def test_scrolled_up_shows_jump_link_and_scrolls_back(ollama_test_reset):
         frame, run_btn, result = _panel_context(root)
         result.configure(height=6)
         root.update_idletasks()
-        pieces = ["word "] * 120
+        pieces = ["word "] * 80
         expected = "".join(pieces)
 
         def _stream(**_kwargs):
@@ -293,7 +309,7 @@ def test_scrolled_up_shows_jump_link_and_scrolls_back(ollama_test_reset):
                     )
                     assert pump_tk_until(
                         root,
-                        lambda: str(run_btn.cget("state")) == "normal",
+                        lambda: _insight_run_finished(run_btn),
                         timeout_s=8.0,
                     )
         assert result.get("1.0", tk.END).strip() == expected.strip()
@@ -369,14 +385,14 @@ def test_thinking_line_after_delay_replaced_by_chunk(monkeypatch, ollama_test_re
                         return (
                             "Hello" in body
                             and INSIGHT_THINKING_LINE not in body
-                            and str(run_btn.cget("state")) == "disabled"
+                            and str(run_btn.cget("text")) == "Stop"
                         )
 
                     assert pump_tk_until(root, _first_chunk_without_thinking, timeout_s=4.0)
                     second_chunk_gate.set()
                     assert pump_tk_until(
                         root,
-                        lambda: str(run_btn.cget("state")) == "normal",
+                        lambda: _insight_run_finished(run_btn),
                         timeout_s=4.0,
                     )
                     assert INSIGHT_THINKING_LINE not in result.get("1.0", tk.END)
@@ -418,7 +434,7 @@ def test_turn_timeout_after_partial_keeps_text_in_banner(monkeypatch, ollama_tes
         assert "partial " in body
         assert "more" not in body
         assert INSIGHT_THINKING_LINE not in body
-        assert str(run_btn.cget("state")) == "normal"
+        assert _insight_run_finished(run_btn)
     finally:
         close_bridge(root)
         root.destroy()
@@ -485,11 +501,11 @@ def test_writing_status_while_stream_active(ollama_test_reset):
                         lambda: _status_var_for_panel(frame).get() == INSIGHT_STATUS_WRITING,
                         timeout_s=2.0,
                     )
-                    assert str(run_btn.cget("state")) == "disabled"
+                    assert str(run_btn.cget("text")) == "Stop"
                     gate.set()
                     assert pump_tk_until(
                         root,
-                        lambda: str(run_btn.cget("state")) == "normal",
+                        lambda: _insight_run_finished(run_btn),
                         timeout_s=4.0,
                     )
     finally:

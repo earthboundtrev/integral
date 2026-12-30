@@ -183,7 +183,9 @@ class AsyncWork:
         self._gate.cancel()
 
 
-class _DeliveryGate:
+class DeliveryGate:
+    """Suppresses UI callbacks after :meth:`cancel` (#237 insight stop)."""
+
     __slots__ = ("_cancelled",)
 
     def __init__(self) -> None:
@@ -192,9 +194,17 @@ class _DeliveryGate:
     def cancel(self) -> None:
         self._cancelled = True
 
+    @property
+    def cancelled(self) -> bool:
+        return self._cancelled
+
     def deliver(self, callback: Callable[[], None]) -> None:
         if not self._cancelled:
             callback()
+
+
+class _DeliveryGate(DeliveryGate):
+    """Backward-compatible alias for :class:`DeliveryGate`."""
 
 
 def run_async(

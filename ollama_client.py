@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 
 from ollama_failures import (
     OllamaBusyError,
+    OllamaCancelled,
     OllamaConnectionLost,
     OllamaFirstTokenTimeout,
     OllamaTurnTimeout,
@@ -245,6 +246,11 @@ def _abort_in_flight_http(client: Any) -> bool:
     return False
 
 
+def abort_ollama_in_flight_http(client: Any) -> bool:
+    """Close the httpx client backing an in-flight stream (user stop, #237)."""
+    return _abort_in_flight_http(client)
+
+
 def _finalize_ollama_stream(client: Any, stream: Any, session: _StreamReadSession) -> None:
     """Best-effort teardown without delaying timeout return to the caller."""
     global _client
@@ -293,15 +299,22 @@ def _chunk_content(chunk: Any) -> str:
     return str(getattr(message, "content", None) or "")
 
 
+_CANCEL_POLL_SECONDS = 0.05
+
+
 def _timed_stream_next(
     iterator: Iterator[Any],
     timeout_seconds: float,
     *,
     got_token: bool,
     session: _StreamReadSession,
+    cancel_event: threading.Event | None = None,
 ) -> Any:
     if timeout_seconds <= 0:
         raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout()
+    if cancel_event is not None and cancel_event.is_set():
+        session.abandon_inflight = True
+        raise OllamaCancelled()
 
     result_queue: queue.Queue = queue.Queue(maxsize=1)
 
@@ -316,11 +329,29 @@ def _timed_stream_next(
     thread = threading.Thread(target=reader, daemon=True, name="ollama-stream-read")
     session.reader_thread = thread
     thread.start()
+    deadline = time.monotonic() + timeout_seconds
     try:
-        kind, payload = result_queue.get(timeout=timeout_seconds)
-    except queue.Empty:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                session.abandon_inflight = True
+                raise OllamaCancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                session.abandon_inflight = True
+                raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout()
+            wait_slice = (
+                min(remaining, _CANCEL_POLL_SECONDS)
+                if cancel_event is not None
+                else remaining
+            )
+            try:
+                kind, payload = result_queue.get(timeout=wait_slice)
+                break
+            except queue.Empty:
+                continue
+    except OllamaCancelled:
         session.abandon_inflight = True
-        raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout()
+        raise
 
     if kind == "stop":
         raise StopIteration
@@ -336,6 +367,8 @@ def _consume_chat_stream(
     turn_started: float,
     session: _StreamReadSession | None = None,
     on_chunk: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    http_client: Any | None = None,
 ) -> str:
     from ollama_failures import is_connect_failure, is_read_timeout
 
@@ -347,6 +380,12 @@ def _consume_chat_stream(
 
     iterator = iter(stream)
     while True:
+        if cancel_event is not None and cancel_event.is_set():
+            read_session.abandon_inflight = True
+            if http_client is not None:
+                _abort_in_flight_http(http_client)
+            raise OllamaCancelled(partial_text="".join(parts))
+
         now = time.monotonic()
         if now > turn_deadline:
             if read_session.reader_thread is not None and read_session.reader_thread.is_alive():
@@ -367,7 +406,13 @@ def _consume_chat_stream(
                 wait_seconds,
                 got_token=got_token,
                 session=read_session,
+                cancel_event=cancel_event,
             )
+        except OllamaCancelled:
+            read_session.abandon_inflight = True
+            if http_client is not None:
+                _abort_in_flight_http(http_client)
+            raise OllamaCancelled(partial_text="".join(parts)) from None
         except StopIteration:
             break
         except Exception as exc:  # noqa: BLE001
@@ -381,6 +426,12 @@ def _consume_chat_stream(
             if is_stream_disconnect(exc):
                 raise OllamaConnectionLost(partial_text=partial) from exc
             raise
+
+        if cancel_event is not None and cancel_event.is_set():
+            read_session.abandon_inflight = True
+            if http_client is not None:
+                _abort_in_flight_http(http_client)
+            raise OllamaCancelled(partial_text="".join(parts))
 
         content = _chunk_content(chunk)
         if content:
@@ -423,6 +474,7 @@ def ollama_chat(
     messages: list[dict[str, str]],
     keep_alive: str | float | None = None,
     on_chunk: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict:
     payload_keep = keep_alive if keep_alive is not None else DEFAULT_KEEP_ALIVE
     turn_started = time.monotonic()
@@ -440,7 +492,11 @@ def ollama_chat(
                 turn_started=turn_started,
                 session=read_session,
                 on_chunk=on_chunk,
+                cancel_event=cancel_event,
+                http_client=client,
             )
+        except OllamaCancelled:
+            raise
         except OllamaConnectionLost:
             raise
         except OllamaFirstTokenTimeout:
