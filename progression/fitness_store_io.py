@@ -182,6 +182,22 @@ def _is_fitness_migrate_artifact_name(name: str) -> bool:
     return any(marker in name for marker in markers)
 
 
+def _fitness_migrate_artifact_safe_to_remove(
+    name: str,
+    *,
+    live_encrypted: bool,
+    allow_plain_recovery: bool,
+) -> bool:
+    """Whether a migrate/install leftover file may be deleted (#466, #517)."""
+    if not _is_fitness_migrate_artifact_name(name):
+        return False
+    if not live_encrypted:
+        return False
+    if ".plain-install-hold-" in name and not allow_plain_recovery:
+        return False
+    return True
+
+
 def _try_recover_fitness_db_from_install_hold(container_dir: str) -> None:
     from vault import plaintext_fitness_recovery_permitted
 
@@ -446,11 +462,11 @@ def sweep_fitness_migrate_backups(container_dir: str) -> None:
     except OSError:
         return
     for name in names:
-        if not _is_fitness_migrate_artifact_name(name):
-            continue
-        if not live_encrypted:
-            continue
-        if ".plain-install-hold-" in name and not allow_plain_recovery:
+        if not _fitness_migrate_artifact_safe_to_remove(
+            name,
+            live_encrypted=live_encrypted,
+            allow_plain_recovery=allow_plain_recovery,
+        ):
             continue
         try:
             os.remove(os.path.join(container_dir, name))

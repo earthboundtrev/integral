@@ -257,7 +257,8 @@ def test_sweep_preserves_install_artifacts_when_live_fitness_db_missing(tmp_path
     assert migrate_backup.is_file()
 
 
-def test_sweep_restores_plain_fitness_db_from_install_hold(tmp_path):
+def test_sweep_restores_plain_fitness_db_from_install_hold_when_journal_plaintext(tmp_path):
+    """Install-hold promotion matches #517: only when live journal is confirmed plaintext."""
     from progression.fitness_store_io import sweep_fitness_migrate_backups
     from vault import save_data_file
 
@@ -275,3 +276,18 @@ def test_sweep_restores_plain_fitness_db_from_install_hold(tmp_path):
     sweep_fitness_migrate_backups(str(tmp_path))
     assert live.is_file()
     assert b"recovery" in live.read_bytes()
+    assert not hold.is_file()
+
+
+def test_sweep_keeps_install_hold_when_journal_missing(tmp_path):
+    """Main restored hold with no data.json; #517 keeps the hold file instead."""
+    from progression.fitness_store_io import sweep_fitness_migrate_backups
+
+    hold = tmp_path / "fitness.db.plain-install-hold-1"
+    hold.write_bytes(b"SQLite format 3\x00" + b"\x00" * 80 + b"recovery")
+    live = tmp_path / "fitness.db"
+    assert not (tmp_path / "data.json").exists()
+
+    sweep_fitness_migrate_backups(str(tmp_path))
+    assert hold.is_file()
+    assert not live.exists()
