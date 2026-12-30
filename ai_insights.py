@@ -41,6 +41,7 @@ INSIGHT_JUMP_LATEST_LABEL = "Jump to latest ↓"
 INSIGHT_CONNECTION_BANNER = (
     "Connection to Ollama lost. The partial answer is kept below."
 )
+INSIGHT_THINKING_TAG = "thinking"
 
 MAX_NOTE_CHARS = 140
 MAX_JOURNAL_EXCERPTS = 4
@@ -618,7 +619,10 @@ def run_insight_async(
             captured = exc
 
             def deliver_err() -> None:
-                on_error(str(captured))
+                if isinstance(captured, RuntimeError) and captured.args:
+                    on_error(str(captured.args[0]))
+                else:
+                    on_error(ollama_failure_message(captured, model=model))
 
             post_to_ui(root, deliver_err)
             return
@@ -784,7 +788,11 @@ def mount_insight_panel(
         except tk.TclError:
             pass
 
-    def _show_connection_banner(*, on_retry: Callable[[], None]) -> None:
+    def _show_inline_status_banner(
+        message: str,
+        *,
+        on_retry: Callable[[], None] | None = None,
+    ) -> None:
         nonlocal connection_banner
         _hide_connection_banner()
         try:
@@ -799,15 +807,19 @@ def mount_insight_panel(
         row.pack(fill=tk.X, padx=4, pady=4)
         tk.Label(
             row,
-            text=INSIGHT_CONNECTION_BANNER,
+            text=message,
             bg=warn_bg,
             fg=warn_fg,
             anchor="w",
             justify=tk.LEFT,
             wraplength=720,
         ).pack(side=tk.LEFT, fill=tk.X, expand=True)
-        retry_btn = ttk.Button(row, text="Try again", command=on_retry)
-        retry_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        if on_retry is not None:
+            retry_btn = ttk.Button(row, text="Try again", command=on_retry)
+            retry_btn.pack(side=tk.RIGHT, padx=(8, 0))
+
+    def _show_connection_banner(*, on_retry: Callable[[], None]) -> None:
+        _show_inline_status_banner(INSIGHT_CONNECTION_BANNER, on_retry=on_retry)
 
     _sync_status_label()
 
@@ -819,7 +831,7 @@ def mount_insight_panel(
     result.pack(fill=tk.BOTH, expand=True)
     style_text_widget(result, theme)
     muted_fg = theme.get("muted", "#5C6370")
-    result.tag_configure("thinking", foreground=muted_fg)
+    result.tag_configure(INSIGHT_THINKING_TAG, foreground=muted_fg)
     jump_overlay = tk.Frame(result_holder, bg=theme.get("input_bg", theme.get("bg", "#FFFFFF")))
     jump_link = tk.Button(
         jump_overlay,
@@ -838,7 +850,6 @@ def mount_insight_panel(
     setattr(parent, "_insight_jump_link", jump_link)
     stream_follow_end = {"value": True}
     stream_thinking_after: list[str | None] = [None]
-    stream_thinking_mark: dict[str, str | None] = {"index": None}
     stream_accumulated: list[str] = []
 
     def _result_at_bottom() -> bool:
@@ -879,10 +890,22 @@ def mount_insight_panel(
             _show_jump_link()
 
     def _bind_scroll_events() -> None:
+        scroll_sequences = (
+            "<MouseWheel>",
+            "<Button-4>",
+            "<Button-5>",
+            "<KeyRelease-Up>",
+            "<KeyRelease-Down>",
+            "<KeyRelease-Prior>",
+            "<KeyRelease-Next>",
+            "<KeyRelease-Home>",
+            "<KeyRelease-End>",
+            "<Control-KeyRelease-Home>",
+            "<Control-KeyRelease-End>",
+        )
         try:
-            result.bind("<MouseWheel>", lambda _e: (_update_follow_from_scroll(),), add="+")
-            result.bind("<Button-4>", lambda _e: (_update_follow_from_scroll(),), add="+")
-            result.bind("<Button-5>", lambda _e: (_update_follow_from_scroll(),), add="+")
+            for seq in scroll_sequences:
+                result.bind(seq, lambda _e: (_update_follow_from_scroll(),), add="+")
             if result.vbar is not None:
                 result.vbar.bind("<ButtonRelease-1>", lambda _e: _update_follow_from_scroll(), add="+")
                 result.vbar.bind("<B1-Motion>", lambda _e: _update_follow_from_scroll(), add="+")
@@ -893,15 +916,14 @@ def mount_insight_panel(
     _bind_scroll_events()
 
     def _clear_thinking_line() -> None:
-        mark = stream_thinking_mark["index"]
-        if not mark:
-            return
         try:
-            if result.compare(mark, "<", tk.END):
-                result.delete(mark, tk.END)
+            while True:
+                ranges = result.tag_ranges(INSIGHT_THINKING_TAG)
+                if not ranges:
+                    break
+                result.delete(ranges[0], ranges[1])
         except tk.TclError:
             pass
-        stream_thinking_mark["index"] = None
 
     def _cancel_thinking_schedule() -> None:
         aid = stream_thinking_after[0]
@@ -917,13 +939,12 @@ def mount_insight_panel(
 
         def show_thinking() -> None:
             stream_thinking_after[0] = None
-            if stream_thinking_mark["index"] is not None:
-                return
             if stream_accumulated:
                 return
             try:
-                stream_thinking_mark["index"] = result.index(tk.END)
-                result.insert(tk.END, INSIGHT_THINKING_LINE, ("thinking",))
+                if result.tag_ranges(INSIGHT_THINKING_TAG):
+                    return
+                result.insert(tk.END, INSIGHT_THINKING_LINE, (INSIGHT_THINKING_TAG,))
                 if stream_follow_end["value"]:
                     result.see(tk.END)
             except tk.TclError:
@@ -940,7 +961,6 @@ def mount_insight_panel(
     def _begin_insight_stream() -> None:
         stream_accumulated.clear()
         stream_follow_end["value"] = True
-        stream_thinking_mark["index"] = None
         _cancel_thinking_schedule()
         _hide_jump_link()
         try:
@@ -968,10 +988,18 @@ def mount_insight_panel(
         _cancel_thinking_schedule()
         _clear_thinking_line()
         _hide_jump_link()
+        follow = stream_follow_end["value"]
+        streamed = "".join(stream_accumulated)
         try:
             result.config(state=tk.NORMAL)
-            result.delete("1.0", tk.END)
-            result.insert(tk.END, final_text)
+            if streamed.strip() and streamed.strip() == (final_text or "").strip():
+                if follow:
+                    result.see(tk.END)
+            else:
+                result.delete("1.0", tk.END)
+                result.insert(tk.END, final_text)
+                if follow:
+                    result.see(tk.END)
             result.config(state=tk.DISABLED)
         except tk.TclError:
             pass
@@ -1175,6 +1203,35 @@ def mount_insight_panel(
 
         def on_error(message: str) -> None:
             insight_busy["active"] = False
+            partial = "".join(stream_accumulated).strip()
+            timed_out = "Timed out waiting for Ollama" in message
+
+            def retry() -> None:
+                _run_insight_for(days=days, kind=kind, model=model)
+
+            if timed_out and partial:
+                _freeze_insight_stream_partial()
+                set_busy(False)
+                banner = (
+                    f"{user_message_for_failure(OllamaFailureKind.TIMED_OUT, model=model)} "
+                    "The partial answer is kept below."
+                )
+                _show_inline_status_banner(banner, on_retry=retry)
+                return
+            if timed_out:
+                _clear_thinking_line()
+                set_busy(False)
+                _show_inline_status_banner(
+                    user_message_for_failure(OllamaFailureKind.TIMED_OUT, model=model),
+                    on_retry=retry,
+                )
+                try:
+                    result.config(state=tk.NORMAL)
+                    result.delete("1.0", tk.END)
+                    result.config(state=tk.DISABLED)
+                except tk.TclError:
+                    pass
+                return
             _set_panel_status("Could not complete insight.")
             set_busy(False)
             show_result(message)

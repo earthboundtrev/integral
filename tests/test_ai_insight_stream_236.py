@@ -173,7 +173,9 @@ def test_connection_lost_after_two_chunks_shows_banner(ollama_test_reset):
                         lambda: INSIGHT_CONNECTION_BANNER in _banner_text(frame),
                         timeout_s=4.0,
                     )
-        assert "one two" in result.get("1.0", tk.END)
+        body = result.get("1.0", tk.END)
+        assert "one two" in body
+        assert INSIGHT_THINKING_LINE not in body
         assert str(run_btn.cget("state")) == "normal"
         status_label = _find_status_label(frame)
         assert status_label is not None
@@ -216,9 +218,10 @@ def test_first_token_timeout_shows_timed_out_message(monkeypatch, ollama_test_re
                     _invoke_insight(root, run_btn)
                     assert pump_tk_until(
                         root,
-                        lambda: "Timed out waiting for Ollama" in result.get("1.0", tk.END),
+                        lambda: "Timed out waiting for Ollama" in _banner_text(frame),
                         timeout_s=4.0,
                     )
+        assert not result.get("1.0", tk.END).strip()
         assert str(run_btn.cget("state")) == "normal"
     finally:
         close_bridge(root)
@@ -335,11 +338,14 @@ def test_thinking_line_after_delay_replaced_by_chunk(monkeypatch, ollama_test_re
     get_bridge(root)
     try:
         frame, run_btn, result = _panel_context(root)
+        second_chunk_gate = threading.Event()
 
         def _stream(**_kwargs):
             def gen():
                 time.sleep(0.25)
                 yield {"message": {"content": "Hello"}}
+                second_chunk_gate.wait(timeout=3.0)
+                yield {"message": {"content": "!"}}
 
             return gen()
 
@@ -350,15 +356,69 @@ def test_thinking_line_after_delay_replaced_by_chunk(monkeypatch, ollama_test_re
                 with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
                     saw_thinking: list[bool] = []
 
-                    def _thinking_then_hello() -> bool:
-                        body = result.get("1.0", tk.END)
-                        if INSIGHT_THINKING_LINE in body:
+                    def _saw_thinking_once() -> bool:
+                        if INSIGHT_THINKING_LINE in result.get("1.0", tk.END):
                             saw_thinking.append(True)
-                        return body.strip() == "Hello"
+                        return bool(saw_thinking)
 
                     _invoke_insight(root, run_btn)
-                    assert pump_tk_until(root, _thinking_then_hello, timeout_s=8.0)
-                    assert saw_thinking, "expected Thinking… before first chunk"
+                    assert pump_tk_until(root, _saw_thinking_once, timeout_s=4.0)
+
+                    def _first_chunk_without_thinking() -> bool:
+                        body = result.get("1.0", tk.END)
+                        return (
+                            "Hello" in body
+                            and INSIGHT_THINKING_LINE not in body
+                            and str(run_btn.cget("state")) == "disabled"
+                        )
+
+                    assert pump_tk_until(root, _first_chunk_without_thinking, timeout_s=4.0)
+                    second_chunk_gate.set()
+                    assert pump_tk_until(
+                        root,
+                        lambda: str(run_btn.cget("state")) == "normal",
+                        timeout_s=4.0,
+                    )
+                    assert INSIGHT_THINKING_LINE not in result.get("1.0", tk.END)
+    finally:
+        close_bridge(root)
+        root.destroy()
+
+
+def test_turn_timeout_after_partial_keeps_text_in_banner(monkeypatch, ollama_test_reset):
+    import ollama_client as oc
+
+    monkeypatch.setattr(oc, "OLLAMA_TURN_TIMEOUT_SECONDS", 0.12)
+    root = create_tk_root()
+    get_bridge(root)
+    try:
+        frame, run_btn, result = _panel_context(root)
+
+        def _stream(**_kwargs):
+            def gen():
+                yield {"message": {"content": "partial "}}
+                time.sleep(0.6)
+                yield {"message": {"content": "more"}}
+
+            return gen()
+
+        client = MagicMock()
+        client.chat.side_effect = _stream
+        client._client = MagicMock()
+        with patch("ai_insights.ollama_installed", return_value=True):
+            with patch("ai_insights.get_ollama_client", return_value=client):
+                with patch("ai_insights.start_ollama_daemon", side_effect=_bg_ollama_daemon):
+                    _invoke_insight(root, run_btn)
+                    assert pump_tk_until(
+                        root,
+                        lambda: "Timed out waiting for Ollama" in _banner_text(frame),
+                        timeout_s=4.0,
+                    )
+        body = result.get("1.0", tk.END)
+        assert "partial " in body
+        assert "more" not in body
+        assert INSIGHT_THINKING_LINE not in body
+        assert str(run_btn.cget("state")) == "normal"
     finally:
         close_bridge(root)
         root.destroy()
