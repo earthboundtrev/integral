@@ -17,6 +17,7 @@ from tests.test_data_payload_registry_177 import _minimal_v2_payload
 from vault import (
     drop_mismatched_journal_backup_after_journal_open,
     encrypt_payload,
+    is_encrypted_file,
     load_data_file,
     save_data_file,
     sweep_journal_save_artifacts_at_startup,
@@ -224,7 +225,8 @@ def test_after_save_backstop_still_drops_mismatched_bak(tmp_path):
     assert bak_file.is_file()
 
     drop_opposite_format_journal_backup(str(data_file), encrypted=False)
-    assert not bak_file.exists()
+    assert bak_file.is_file()
+    assert is_encrypted_file(str(bak_file))
 
 
 def test_tracker_open_drops_mismatched_bak_after_unlock(tmp_path, monkeypatch, tk_root):

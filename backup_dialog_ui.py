@@ -190,8 +190,9 @@ def _move_live_aside_for_marker_apply(live_path: str) -> str | None:
         return None
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
     aside = _unique_rolled_back_aside_path(live_path, stamp)
+    write_path = _journal_live_write_path(live_path)
     try:
-        _replace_under_save_lock(live_path, aside)
+        _replace_under_save_lock(write_path, aside, journal_link_path=live_path)
         return aside
     except OSError:
         return None
@@ -199,7 +200,7 @@ def _move_live_aside_for_marker_apply(live_path: str) -> str | None:
 
 def _restore_live_from_rolled_back_aside(aside_path: str, live_path: str) -> None:
     try:
-        _replace_under_save_lock(aside_path, live_path)
+        _replace_under_save_lock(aside_path, live_path, journal_link_path=live_path)
     except OSError:
         pass
 
@@ -292,19 +293,43 @@ def _unique_unreadable_aside_path(data_path: str, stamp: str) -> str:
     return aside
 
 
+def _journal_live_write_path(live_path: str) -> str:
+    if os.path.basename(live_path) == "data.json":
+        from vault import journal_storage_path
+
+        return journal_storage_path(live_path)
+    return live_path
+
+
 def _move_unreadable_journal_aside(data_path: str) -> str | None:
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
     aside = _unique_unreadable_aside_path(data_path, stamp)
+    write_path = _journal_live_write_path(data_path)
+    if write_path != data_path:
+        try:
+            with _save_lock:
+                shutil.copy2(write_path, aside)
+            return aside
+        except OSError:
+            return None
     try:
-        os.replace(data_path, aside)
+        _replace_under_save_lock(write_path, aside, journal_link_path=data_path)
         return aside
     except OSError:
         return None
 
 
 def _restore_journal_from_aside(aside_path: str, data_path: str) -> None:
+    write_path = _journal_live_write_path(data_path)
+    if write_path != data_path:
+        try:
+            with _save_lock:
+                shutil.copy2(aside_path, write_path)
+        except OSError:
+            pass
+        return
     try:
-        os.replace(aside_path, data_path)
+        _replace_under_save_lock(aside_path, data_path, journal_link_path=data_path)
     except OSError:
         pass
 
@@ -455,11 +480,28 @@ def _release_fitness_disk_handles(live_path: str) -> None:
     release_fitness_store_path_for_disk_replace(live_path)
 
 
-def _replace_under_save_lock(src: str, dst: str) -> None:
+def _replace_under_save_lock(src: str, dst: str, *, journal_link_path: str | None = None) -> None:
+    from vault import assert_journal_link_snapshot_unchanged, capture_journal_link_snapshot
+
+    link_path = journal_link_path
+    if link_path is None and os.path.basename(dst) == "data.json":
+        link_path = dst
+    write_dst = dst
+    expected_storage: str | None = None
+    if link_path and os.path.basename(link_path) == "data.json":
+        storage = _journal_live_write_path(link_path)
+        expected_storage = storage
+        if os.path.normcase(os.path.abspath(dst)) == os.path.normcase(os.path.abspath(link_path)):
+            write_dst = storage
     with _save_lock:
+        snapshot = capture_journal_link_snapshot(link_path) if link_path else None
         _release_fitness_disk_handles(src)
-        _release_fitness_disk_handles(dst)
-        os.replace(src, dst)
+        _release_fitness_disk_handles(write_dst)
+        if link_path:
+            assert_journal_link_snapshot_unchanged(
+                link_path, snapshot, expected_storage_path=expected_storage
+            )
+        os.replace(src, write_dst)
 
 
 def _move_unreadable_artifact_aside(live_path: str) -> str | None:
@@ -477,7 +519,7 @@ def _replace_snap_onto_live(snap_path: str, live_path: str) -> bool:
 
     paths.guard_journal_write_path(live_path)
     try:
-        _replace_under_save_lock(snap_path, live_path)
+        _replace_under_save_lock(snap_path, live_path, journal_link_path=live_path)
         return True
     except OSError:
         return False
@@ -654,8 +696,11 @@ def _snapshot_file_if_present(artifact_path: str | None) -> str | None:
     if not os.path.isfile(artifact_path):
         return None
     try:
+        copy_src = _journal_live_write_path(artifact_path)
+        if not os.path.isfile(copy_src):
+            copy_src = artifact_path
         with _save_lock:
-            shutil.copy2(artifact_path, snap)
+            shutil.copy2(copy_src, snap)
         return snap
     except OSError:
         return None
@@ -673,9 +718,12 @@ def _rollback_file_from_snapshot(
         expected = _pre_restore_snap_path(artifact_path)
         if os.path.normcase(os.path.normpath(snap)) != os.path.normcase(os.path.normpath(expected)):
             return False
+        journal_link = artifact_path if os.path.basename(artifact_path) == "data.json" else None
         for attempt in range(2):
             try:
-                _replace_under_save_lock(snap, artifact_path)
+                _replace_under_save_lock(
+                    snap, artifact_path, journal_link_path=journal_link
+                )
                 return True
             except OSError:
                 if attempt == 0:
@@ -750,6 +798,25 @@ class RestoreSnapshotBundle(NamedTuple):
         return False
 
 
+def _rollback_journal_baks_after_encrypted_restore(data_path: str) -> bool:
+    """After rolling back an encrypted live journal, drop any plaintext .bak copies."""
+    from vault import (
+        _journal_backup_paths,
+        _remove_mismatched_journal_backup,
+        confirmed_live_journal_encrypted,
+        is_encrypted_file,
+    )
+
+    if confirmed_live_journal_encrypted(data_path) is not True:
+        return True
+    if not _remove_mismatched_journal_backup(data_path, encrypted=True):
+        return False
+    for bak_path in _journal_backup_paths(data_path):
+        if os.path.isfile(bak_path) and not is_encrypted_file(bak_path):
+            return False
+    return True
+
+
 def _rollback_journal_copies(
     tracker_path: str,
     journal_snap: str | None,
@@ -763,13 +830,15 @@ def _rollback_journal_copies(
     ok = _rollback_file_from_snapshot(
         tracker_path, journal_snap, existed_before=journal_existed
     )
+    if ok:
+        ok = _rollback_journal_baks_after_encrypted_restore(tracker_path) and ok
     if profile_path:
-        ok = (
-            _rollback_file_from_snapshot(
-                profile_path, profile_snap, existed_before=profile_existed
-            )
-            and ok
+        profile_ok = _rollback_file_from_snapshot(
+            profile_path, profile_snap, existed_before=profile_existed
         )
+        if profile_ok:
+            profile_ok = _rollback_journal_baks_after_encrypted_restore(profile_path)
+        ok = profile_ok and ok
     for fitness_path, fitness_snap, existed in fitness_rollbacks or []:
         ok = (
             _rollback_file_from_snapshot(
@@ -882,8 +951,11 @@ def _same_journal_path(path_a: str, path_b: str) -> bool:
 
 def vault_restore_needs_passphrase_confirmation(tracker: PersonalDevelopmentTracker) -> bool:
     """True when no on-disk journal copy can verify the vault passphrase via decryption."""
+    from vault import _journal_bak_candidates
+
     for path in _journal_paths_after_restore(tracker):
-        for candidate in (path, f"{path}.bak"):
+        candidates = [path, *_journal_bak_candidates(path)]
+        for candidate in candidates:
             if os.path.isfile(candidate) and is_encrypted_file(candidate):
                 return False
     return True
@@ -920,31 +992,42 @@ def reencrypt_restored_journal_from_disk(tracker: PersonalDevelopmentTracker) ->
     """Re-encrypt on-disk plaintext journal copies (tracker + active profile). Returns (ok, user_message)."""
     if not _vault_active(tracker):
         return True, None
+    paths = _journal_paths_after_restore(tracker)
     if not tracker.vault_passphrase:
-        for path in _journal_paths_after_restore(tracker):
+        for path in paths:
             if os.path.isfile(path) and not is_encrypted_file(path):
                 return False, GENERIC_REENCRYPT_ERROR
         return True, None
     passphrase = tracker.vault_passphrase
     targets: list[str] = []
-    for path in _journal_paths_after_restore(tracker):
+    for path in paths:
         if not os.path.isfile(path):
             continue
         if is_encrypted_file(path):
             continue
         targets.append(path)
-    if not targets:
-        return True, None
     try:
+        from vault import (
+            _remove_mismatched_journal_backup,
+            journal_has_plaintext_artifacts,
+        )
+
+        for path in paths:
+            if not _remove_mismatched_journal_backup(path, encrypted=True):
+                return False, GENERIC_REENCRYPT_ERROR
         for path in targets:
             payload = load_data_file(path, None)
             save_data_file(path, payload, encrypted=True, passphrase=passphrase)
+            if not _remove_mismatched_journal_backup(path, encrypted=True):
+                return False, GENERIC_REENCRYPT_ERROR
             if not is_encrypted_file(path):
                 return False, GENERIC_REENCRYPT_ERROR
     except Exception:
         return False, GENERIC_REENCRYPT_ERROR
-    for path in _journal_paths_after_restore(tracker):
-        if os.path.isfile(path) and not is_encrypted_file(path):
+    for path in paths:
+        if not _remove_mismatched_journal_backup(path, encrypted=True):
+            return False, GENERIC_REENCRYPT_ERROR
+        if journal_has_plaintext_artifacts(path):
             return False, GENERIC_REENCRYPT_ERROR
     return True, None
 

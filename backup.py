@@ -635,22 +635,69 @@ def _assert_fitness_db_exportable(fitness_path: str) -> None:
 
 def _atomic_merge_install_file(staged_src: str, dest: str) -> None:
     """Merge-mode install: temp file + os.replace; refuse symlinks at destination."""
-    from profile_journal_sync import _refuse_link
+    from profile_journal_sync import (
+        ProfileJournalSyncError,
+        _refuse_link,
+        _refuse_unsafe_journal_link,
+    )
 
     if not os.path.isfile(staged_src):
         return
-    _refuse_link(dest)
+    journal_link_path = dest if os.path.basename(dest) == storage.DATA_FILE_NAME else None
+    write_dest = dest
+    if journal_link_path is not None:
+        import paths
+        from vault import journal_storage_path
+
+        paths.guard_journal_write_path(journal_link_path)
+        resolved = journal_storage_path(journal_link_path)
+        if resolved != journal_link_path and os.path.isfile(journal_link_path):
+            write_dest = resolved
+    else:
+        _refuse_link(dest)
+    dest = write_dest
     _ensure_parent_dir(dest)
     temp_path = f"{dest}.import-{os.getpid()}-{os.urandom(4).hex()}"
-    try:
-        shutil.copy2(staged_src, temp_path)
-        os.replace(temp_path, dest)
-    except OSError as exc:
+
+    def _discard_import_temp() -> None:
         if os.path.lexists(temp_path):
             try:
                 os.remove(temp_path)
             except OSError:
                 pass
+
+    try:
+        shutil.copy2(staged_src, temp_path)
+        if journal_link_path is not None:
+            from vault import (
+                _save_lock,
+                assert_journal_link_snapshot_unchanged,
+                capture_journal_link_snapshot,
+                journal_storage_path,
+            )
+
+            resolved = journal_storage_path(journal_link_path)
+            if not (resolved != journal_link_path and os.path.isfile(journal_link_path)):
+                try:
+                    _refuse_unsafe_journal_link(journal_link_path)
+                except ProfileJournalSyncError:
+                    _discard_import_temp()
+                    raise
+            link_snapshot = capture_journal_link_snapshot(journal_link_path)
+            with _save_lock:
+                assert_journal_link_snapshot_unchanged(
+                    journal_link_path,
+                    link_snapshot,
+                    expected_storage_path=dest,
+                )
+                os.replace(temp_path, dest)
+        else:
+            os.replace(temp_path, dest)
+    except ProfileJournalSyncError:
+        _discard_import_temp()
+        raise
+    except OSError as exc:
+        _discard_import_temp()
         from progression.sessions import is_fitness_db_lock_error
 
         if is_fitness_db_lock_error(exc):
