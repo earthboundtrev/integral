@@ -823,7 +823,7 @@ def test_abort_closes_dedicated_when_generator_executing():
     dedicated = MagicMock()
     dedicated._client = MagicMock()
 
-    assert oc.abort_ollama_chat_stream(ExecutingStream(), dedicated) is True
+    assert oc.abort_ollama_chat_stream(ExecutingStream(), dedicated) is False
     dedicated._client.close.assert_called_once()
 
 

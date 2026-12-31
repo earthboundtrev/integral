@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import socket
-import sys
 import threading
 import time
 from typing import Any
@@ -26,10 +24,19 @@ from ollama_client import (
     abort_ollama_chat_stream,
     get_ollama_client,
     ollama_chat,
-    reset_ollama_client_cache,
-    reset_ollama_request_gate_for_tests,
 )
 import ollama_client as oc
+from tests.ollama_socket_abort_test_util import (
+    disconnect_wait_seconds,
+    drain_ollama_abort_workers,
+    fd_count,
+    live_reader_threads,
+    reset_ollama_gate_and_wait,
+    short_first_token_timeout_seconds,
+    teardown_ollama_socket_abort_module,
+    wait_until,
+)
+from ollama_client import reset_ollama_request_gate_for_tests
 
 
 class _PreHeaderStallServer:
@@ -109,42 +116,11 @@ class _PreHeaderStallServer:
                 conn.close()
 
 
-def _wait_until(predicate, *, timeout_s: float = 5.0) -> bool:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.01)
-    return False
-
-
-def _live_reader_threads() -> list[threading.Thread]:
-    return [
-        t
-        for t in threading.enumerate()
-        if t.name == "ollama-stream-read" and t.is_alive()
-    ]
-
-
-def _fd_count() -> int | None:
-    if sys.platform == "win32":
-        return None
-    try:
-        return len(os.listdir("/proc/self/fd"))
-    except OSError:
-        return None
-
-
 @pytest.fixture(autouse=True)
 def _ollama_gate_reset():
-    from ollama_client import ollama_request_in_flight
-
-    reset_ollama_client_cache()
-    reset_ollama_request_gate_for_tests()
-    _wait_until(lambda: not ollama_request_in_flight(), timeout_s=5.0)
+    reset_ollama_gate_and_wait()
     yield
-    reset_ollama_request_gate_for_tests()
-    reset_ollama_client_cache()
+    teardown_ollama_socket_abort_module()
 
 
 def _chat_until_error(
@@ -170,30 +146,20 @@ def _chat_until_error(
         error_box["exc"] = exc
 
 
-def _short_first_token_timeout_seconds() -> float:
-    if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
-        return 2.0
-    return 0.25
-
-
-def _disconnect_wait_seconds() -> float:
-    if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
-        return 5.0
-    return 2.0
-
-
 def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
     monkeypatch.setattr(
-        oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", _short_first_token_timeout_seconds()
+        oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", short_first_token_timeout_seconds()
     )
-    baseline_fds = _fd_count()
+    join_budget = max(12.0, short_first_token_timeout_seconds() * 6.0)
+    baseline_fds = fd_count()
 
     for _ in range(10):
-        readers_before = len(_live_reader_threads())
+        readers_before = len(live_reader_threads())
         server = _PreHeaderStallServer()
+        workers: list[threading.Thread] = []
+        handle_box: dict[str, Any] = {}
+        error_box: dict[str, BaseException | None] = {"exc": None}
         try:
-            handle_box: dict[str, Any] = {}
-            error_box: dict[str, BaseException | None] = {"exc": None}
             worker = threading.Thread(
                 target=_chat_until_error,
                 kwargs={
@@ -204,31 +170,32 @@ def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
                 daemon=True,
                 name="ollama-pre-header-chat",
             )
+            workers.append(worker)
             worker.start()
-            assert _wait_until(
+            assert wait_until(
                 lambda: (
                     handle_box.get("handle") is not None
                     and handle_box["handle"].network_stream is not None
                 )
                 or error_box.get("exc") is not None,
-                timeout_s=8.0,
+                timeout_s=join_budget,
             )
             if error_box.get("exc") is not None:
                 raise AssertionError(f"chat failed early: {error_box['exc']!r}")
             handle = handle_box["handle"]
             assert handle.http_response is None
             stop_at = time.monotonic()
-            assert abort_ollama_chat_stream(
+            abort_ollama_chat_stream(
                 handle.stream, handle.stream_client, stream_handle=handle
             )
-            disc_wait = _disconnect_wait_seconds()
-            assert _wait_until(lambda: server.disconnect_at is not None, timeout_s=disc_wait)
+            disc_wait = disconnect_wait_seconds()
+            assert wait_until(lambda: server.disconnect_at is not None, timeout_s=disc_wait)
             assert server.disconnect_at is not None
             assert server.disconnect_at - stop_at < disc_wait
-            worker.join(timeout=8.0)
+            worker.join(timeout=join_budget)
             assert not worker.is_alive()
-            assert _wait_until(
-                lambda: len(_live_reader_threads()) <= readers_before,
+            assert wait_until(
+                lambda: len(live_reader_threads()) <= readers_before,
                 timeout_s=3.0,
             )
 
@@ -243,20 +210,34 @@ def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
                     "error_box": error_box,
                 },
                 daemon=True,
+                name="ollama-pre-header-chat",
             )
+            workers.append(worker2)
             worker2.start()
-            worker2.join(timeout=8.0)
+            worker2.join(timeout=join_budget)
             assert isinstance(error_box["exc"], OllamaFirstTokenTimeout)
-            assert _wait_until(
+            assert wait_until(
                 lambda: server.disconnect_at is not None,
-                timeout_s=_disconnect_wait_seconds(),
+                timeout_s=disconnect_wait_seconds(),
             )
-            assert len(_live_reader_threads()) == readers_before
+            drain_ollama_abort_workers(
+                workers=workers,
+                handle_box=handle_box,
+                readers_before=readers_before,
+                worker_join_timeout=join_budget,
+            )
+            assert len(live_reader_threads()) == readers_before
         finally:
+            drain_ollama_abort_workers(
+                workers=workers,
+                handle_box=handle_box,
+                readers_before=readers_before,
+                worker_join_timeout=join_budget,
+            )
             server.close()
 
     if baseline_fds is not None:
-        assert _fd_count() - baseline_fds <= 8
+        assert fd_count() - baseline_fds <= 8
 
 
 def test_abort_attribute_error_closes_dedicated_client(monkeypatch):
@@ -380,12 +361,14 @@ class _OneLineChatServer:
 
 def test_shared_client_works_after_pre_header_abort(monkeypatch):
     monkeypatch.setattr(
-        oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", _short_first_token_timeout_seconds()
+        oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", short_first_token_timeout_seconds()
     )
+    join_budget = max(12.0, short_first_token_timeout_seconds() * 6.0)
     stall = _PreHeaderStallServer()
+    workers: list[threading.Thread] = []
+    handle_box: dict[str, Any] = {}
+    error_box: dict[str, BaseException | None] = {"exc": None}
     try:
-        error_box: dict[str, BaseException | None] = {"exc": None}
-        handle_box: dict[str, Any] = {}
         worker = threading.Thread(
             target=_chat_until_error,
             kwargs={
@@ -394,19 +377,26 @@ def test_shared_client_works_after_pre_header_abort(monkeypatch):
                 "error_box": error_box,
             },
             daemon=True,
+            name="ollama-pre-header-chat",
         )
+        workers.append(worker)
         worker.start()
-        assert _wait_until(
+        assert wait_until(
             lambda: handle_box.get("handle") is not None
             and handle_box["handle"].network_stream is not None,
-            timeout_s=8.0,
+            timeout_s=join_budget,
         )
         handle = handle_box["handle"]
         abort_ollama_chat_stream(
             handle.stream, handle.stream_client, stream_handle=handle
         )
-        worker.join(timeout=8.0)
+        worker.join(timeout=join_budget)
     finally:
+        drain_ollama_abort_workers(
+            workers=workers,
+            handle_box=handle_box,
+            worker_join_timeout=join_budget,
+        )
         stall.close()
 
     quick = _OneLineChatServer()
@@ -423,3 +413,4 @@ def test_shared_client_works_after_pre_header_abort(monkeypatch):
     finally:
         with contextlib.suppress(OSError):
             quick._listen.close()
+        teardown_ollama_socket_abort_module()

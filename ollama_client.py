@@ -383,18 +383,20 @@ def abort_ollama_chat_stream(
             close_dedicated_ollama_client(stream_client)
         return False
 
+    stream_close_failed = False
     close = getattr(stream, "close", None)
     if callable(close):
         try:
             close()
-        except ValueError as exc:
-            if "already executing" not in str(exc).lower():
-                raise
         except Exception:
-            pass
+            stream_close_failed = True
 
-    if stream_client is not None and close_dedicated_ollama_client(stream_client):
-        succeeded = True
+    if stream_client is not None:
+        if close_dedicated_ollama_client(stream_client):
+            succeeded = True
+
+    if stream_close_failed:
+        return False
     if handle is not None and handle.abort_transport is not None:
         if _close_abort_transport(handle.abort_transport):
             succeeded = True
