@@ -798,6 +798,25 @@ class RestoreSnapshotBundle(NamedTuple):
         return False
 
 
+def _rollback_journal_baks_after_encrypted_restore(data_path: str) -> bool:
+    """After rolling back an encrypted live journal, drop any plaintext .bak copies."""
+    from vault import (
+        _journal_backup_paths,
+        _remove_mismatched_journal_backup,
+        confirmed_live_journal_encrypted,
+        is_encrypted_file,
+    )
+
+    if confirmed_live_journal_encrypted(data_path) is not True:
+        return True
+    if not _remove_mismatched_journal_backup(data_path, encrypted=True):
+        return False
+    for bak_path in _journal_backup_paths(data_path):
+        if os.path.isfile(bak_path) and not is_encrypted_file(bak_path):
+            return False
+    return True
+
+
 def _rollback_journal_copies(
     tracker_path: str,
     journal_snap: str | None,
@@ -811,13 +830,15 @@ def _rollback_journal_copies(
     ok = _rollback_file_from_snapshot(
         tracker_path, journal_snap, existed_before=journal_existed
     )
+    if ok:
+        ok = _rollback_journal_baks_after_encrypted_restore(tracker_path) and ok
     if profile_path:
-        ok = (
-            _rollback_file_from_snapshot(
-                profile_path, profile_snap, existed_before=profile_existed
-            )
-            and ok
+        profile_ok = _rollback_file_from_snapshot(
+            profile_path, profile_snap, existed_before=profile_existed
         )
+        if profile_ok:
+            profile_ok = _rollback_journal_baks_after_encrypted_restore(profile_path)
+        ok = profile_ok and ok
     for fitness_path, fitness_snap, existed in fitness_rollbacks or []:
         ok = (
             _rollback_file_from_snapshot(
@@ -971,36 +992,41 @@ def reencrypt_restored_journal_from_disk(tracker: PersonalDevelopmentTracker) ->
     """Re-encrypt on-disk plaintext journal copies (tracker + active profile). Returns (ok, user_message)."""
     if not _vault_active(tracker):
         return True, None
+    paths = _journal_paths_after_restore(tracker)
     if not tracker.vault_passphrase:
-        for path in _journal_paths_after_restore(tracker):
+        for path in paths:
             if os.path.isfile(path) and not is_encrypted_file(path):
                 return False, GENERIC_REENCRYPT_ERROR
         return True, None
     passphrase = tracker.vault_passphrase
     targets: list[str] = []
-    for path in _journal_paths_after_restore(tracker):
+    for path in paths:
         if not os.path.isfile(path):
             continue
         if is_encrypted_file(path):
             continue
         targets.append(path)
-    if not targets:
-        return True, None
     try:
         from vault import (
             _remove_mismatched_journal_backup,
             journal_has_plaintext_artifacts,
         )
 
+        for path in paths:
+            if not _remove_mismatched_journal_backup(path, encrypted=True):
+                return False, GENERIC_REENCRYPT_ERROR
         for path in targets:
             payload = load_data_file(path, None)
             save_data_file(path, payload, encrypted=True, passphrase=passphrase)
-            _remove_mismatched_journal_backup(path, encrypted=True)
-            if not is_encrypted_file(path) or journal_has_plaintext_artifacts(path):
+            if not _remove_mismatched_journal_backup(path, encrypted=True):
+                return False, GENERIC_REENCRYPT_ERROR
+            if not is_encrypted_file(path):
                 return False, GENERIC_REENCRYPT_ERROR
     except Exception:
         return False, GENERIC_REENCRYPT_ERROR
-    for path in _journal_paths_after_restore(tracker):
+    for path in paths:
+        if not _remove_mismatched_journal_backup(path, encrypted=True):
+            return False, GENERIC_REENCRYPT_ERROR
         if journal_has_plaintext_artifacts(path):
             return False, GENERIC_REENCRYPT_ERROR
     return True, None

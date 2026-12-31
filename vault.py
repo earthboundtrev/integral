@@ -617,22 +617,14 @@ def _journal_backup_paths(data_path: str) -> tuple[str, ...]:
 
 
 def _remove_mismatched_journal_backup(data_path: str, *, encrypted: bool) -> bool:
-    """Delete ``data.json.bak`` copies whose envelope format differs from the live journal."""
+    """Delete journal ``.bak`` copies whose envelope format differs from the live journal."""
     ok = True
-    link_bak = f"{data_path}.bak"
     for bak_path in _journal_backup_paths(data_path):
-        if os.path.basename(bak_path) != f"{_JOURNAL_BASENAME}.bak":
-            continue
-        if not os.path.exists(bak_path):
-            continue
-        if (
-            _preserve_encrypted_bak_for_vault_marker(data_path)
-            and not plaintext_journal_downgrade_allowed()
-            and os.path.normcase(os.path.abspath(bak_path))
-            == os.path.normcase(os.path.abspath(link_bak))
-        ):
+        if not os.path.exists(bak_path) or os.path.islink(bak_path):
             continue
         bak_encrypted = is_encrypted_file(bak_path)
+        if bak_encrypted:
+            continue
         mismatch = (encrypted and not bak_encrypted) or (not encrypted and bak_encrypted)
         if not mismatch:
             continue
@@ -1089,6 +1081,7 @@ def _save_data_file_locked(
             if file_symlink:
                 _abort_if_dangling_became_working()
                 _refresh_symlink_storage()
+                _abort_if_dangling_became_working()
             os.replace(temp_path, storage_path)
             try_remove_leftover_save_temp(path)
         except _DanglingLinkBecameWorkingRetry:

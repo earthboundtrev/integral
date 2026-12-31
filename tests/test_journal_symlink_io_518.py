@@ -428,6 +428,7 @@ def test_dangling_manual_merge_restore_refused(tmp_path, encrypted):
         backup._atomic_merge_install_file(str(staged), str(link))
     assert not missing.exists()
     assert not missing.parent.exists()
+    assert not list(link.parent.glob("data.json.import-*"))
 
 
 @pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
@@ -780,3 +781,197 @@ def test_dangling_becomes_working_at_rotate_then_final_write(tmp_path, monkeypat
     assert link.is_symlink()
     assert "pre-rotate" in phase and "pre-final" in phase
     assert json.loads(missing.read_text(encoding="utf-8"))["settings"]["hooked"] is True
+
+
+def _layout_with_custom_target_link(tmp_path) -> tuple[Path, Path]:
+    profile = tmp_path / "profile"
+    profile.mkdir(parents=True)
+    target = tmp_path / "offsite" / "secrets.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(_minimal_v2_payload()), encoding="utf-8")
+    link = profile / "data.json"
+    os.symlink(str(target), str(link))
+    return link, target
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_encrypted_bak_beside_custom_target_never_deleted(link_layout, monkeypatch):
+    pytest.importorskip("cryptography")
+    link, target = _layout_with_custom_target_link(link_layout["profile_dir"].parent)
+    target_bak = Path(str(target) + ".bak")
+    target_bak.write_text(
+        json.dumps(encrypt_payload(_minimal_v2_payload(), "cust-bak-518")),
+        encoding="utf-8",
+    )
+    from vault import _remove_mismatched_journal_backup
+
+    target.write_text(json.dumps(_minimal_v2_payload()), encoding="utf-8")
+    assert _remove_mismatched_journal_backup(str(link), encrypted=False)
+    assert is_encrypted_file(str(target_bak))
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_encrypted_save_removes_plaintext_bak_beside_custom_target(tmp_path):
+    pytest.importorskip("cryptography")
+    link, target = _layout_with_custom_target_link(tmp_path)
+    plain = _minimal_v2_payload()
+    target.write_text(json.dumps(plain), encoding="utf-8")
+    custom_bak = Path(str(target) + ".bak")
+    custom_bak.write_text(json.dumps(plain), encoding="utf-8")
+    save_data_file(
+        str(link),
+        {**plain, "settings": {"rotated": True}},
+        encrypted=True,
+        passphrase="custom-target-518",
+    )
+    assert is_encrypted_file(str(target))
+    assert not custom_bak.exists() or is_encrypted_file(str(custom_bak))
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_reencrypt_scrubs_plaintext_bak_when_live_already_encrypted(link_layout):
+    pytest.importorskip("cryptography")
+    from unittest.mock import MagicMock
+
+    from backup_dialog_ui import reencrypt_restored_journal_from_disk
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    save_data_file(
+        str(link),
+        _minimal_v2_payload(),
+        encrypted=True,
+        passphrase="live-enc-518",
+    )
+    Path(str(target) + ".bak").write_text(json.dumps(_minimal_v2_payload()), encoding="utf-8")
+    tracker = MagicMock()
+    tracker.settings = {"encryption_enabled": True}
+    tracker.vault_passphrase = "live-enc-518"
+    tracker.data_path = str(link)
+    ok, msg = reencrypt_restored_journal_from_disk(tracker)
+    assert ok is True, msg
+    target_bak = Path(str(target) + ".bak")
+    assert not target_bak.is_file()
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_reencrypt_fails_when_plaintext_bak_cannot_be_removed(link_layout, monkeypatch):
+    pytest.importorskip("cryptography")
+    from unittest.mock import MagicMock
+
+    from backup_dialog_ui import GENERIC_REENCRYPT_ERROR, reencrypt_restored_journal_from_disk
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    save_data_file(
+        str(link),
+        _minimal_v2_payload(),
+        encrypted=True,
+        passphrase="bak-block-518",
+    )
+    bak = Path(str(target) + ".bak")
+    bak.write_text(json.dumps(_minimal_v2_payload()), encoding="utf-8")
+    real_remove = os.remove
+
+    def guarded_remove(path: str, *args, **kwargs) -> None:
+        if os.path.normcase(path) == os.path.normcase(str(bak)):
+            raise OSError("Permission denied")
+        real_remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", guarded_remove)
+    tracker = MagicMock()
+    tracker.settings = {"encryption_enabled": True}
+    tracker.vault_passphrase = "bak-block-518"
+    tracker.data_path = str(link)
+    ok, msg = reencrypt_restored_journal_from_disk(tracker)
+    assert ok is False
+    assert msg == GENERIC_REENCRYPT_ERROR
+    assert bak.is_file()
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_rollback_clears_plaintext_journal_bak(link_layout):
+    pytest.importorskip("cryptography")
+    from backup_dialog_ui import _rollback_journal_copies, _snapshot_journal_if_present
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    plain = _minimal_v2_payload()
+    save_data_file(str(link), plain, encrypted=True, passphrase="rollback-518")
+    snap = _snapshot_journal_if_present(str(link))
+    assert snap
+    target_bak = Path(str(target) + ".bak")
+    target_bak.write_text(json.dumps(plain), encoding="utf-8")
+    target.write_text(json.dumps({"tampered": True}), encoding="utf-8")
+    assert _rollback_journal_copies(
+        str(link),
+        snap,
+        None,
+        None,
+        journal_existed=True,
+    )
+    assert is_encrypted_file(str(target))
+    assert not target_bak.is_file()
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_encrypted_target_bak_kept_when_marker_and_live_plaintext(link_layout, monkeypatch):
+    pytest.importorskip("cryptography")
+    import profiles
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    plain = _minimal_v2_payload()
+    target.write_text(json.dumps(plain), encoding="utf-8")
+    target_bak = Path(str(target) + ".bak")
+    target_bak.write_text(
+        json.dumps(encrypt_payload(plain, "marker-target-bak")),
+        encoding="utf-8",
+    )
+    link_bak = link_layout["profile_dir"] / "data.json.bak"
+    link_bak.write_text(
+        json.dumps(encrypt_payload(plain, "marker-link-bak")),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        profiles,
+        "journal_vault_marker_expects_warning",
+        lambda _pid: True,
+    )
+    from vault import _remove_mismatched_journal_backup
+
+    assert _remove_mismatched_journal_backup(str(link), encrypted=False)
+    assert is_encrypted_file(str(target_bak))
+    assert is_encrypted_file(str(link_bak))
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_dangling_target_appears_after_final_refresh_retries(tmp_path, monkeypatch):
+    import vault as vault_mod
+
+    link, missing = _dangling_journal_layout(tmp_path)
+    locked_calls = {"n": 0}
+    real_locked = vault_mod._save_data_file_locked
+
+    def locked_wrap(*args, **kwargs):
+        locked_calls["n"] += 1
+        return real_locked(*args, **kwargs)
+
+    jsp_calls = {"n": 0}
+    real_jsp = vault_mod.journal_storage_path
+
+    def jsp_hook(path: str) -> str:
+        jsp_calls["n"] += 1
+        if locked_calls["n"] == 1 and jsp_calls["n"] == 9 and not missing.exists():
+            missing.parent.mkdir(parents=True, exist_ok=True)
+            missing.write_text('{"after_final_refresh": true}', encoding="utf-8")
+        return real_jsp(path)
+
+    monkeypatch.setattr(vault_mod, "journal_storage_path", jsp_hook)
+    monkeypatch.setattr(vault_mod, "_save_data_file_locked", locked_wrap)
+    payload = _minimal_v2_payload()
+    payload["settings"]["late_target"] = True
+    save_data_file(str(link), payload, encrypted=False, passphrase=None)
+    assert locked_calls["n"] >= 2, "expected dangling→working retry after final refresh"
+    assert link.is_symlink()
+    assert json.loads(missing.read_text(encoding="utf-8"))["settings"]["late_target"] is True
