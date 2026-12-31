@@ -17,8 +17,15 @@ import backup
 import paths
 import personal_dev_tracker
 from tests.conftest import await_flush_save, create_tk_root, join_named_daemon_threads, pump_tk
+from tests.ollama_socket_abort_test_util import teardown_ollama_socket_abort_module
 
 pytestmark = pytest.mark.usefixtures("block_non_loopback_sockets")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _assistant_chat_module_ollama_teardown():
+    yield
+    teardown_ollama_socket_abort_module()
 
 _MARKER = "unique-assistant-marker-239-xyzzy"
 
@@ -36,7 +43,8 @@ def tk_root():
 
 def _teardown_panel(panel, tk_root, *, pump_steps: int = 40) -> None:
     pump_tk(tk_root, steps=pump_steps)
-    join_named_daemon_threads(timeout=5.0)
+    join_named_daemon_threads(timeout=8.0)
+    teardown_ollama_socket_abort_module()
     panel.destroy()
 
 
