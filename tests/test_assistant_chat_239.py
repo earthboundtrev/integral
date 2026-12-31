@@ -46,6 +46,17 @@ def _save_chats(tracker, store: dict, *, encrypted: bool = False, passphrase: st
     )
 
 
+def test_second_turn_includes_first_exchange():
+    store = chat_store.empty_store()
+    conv_id = chat_store.get_active_conversation(store)["id"]
+    chat_store.append_message(store, role="user", content="first", conversation_id=conv_id)
+    chat_store.append_message(store, role="assistant", content="reply-one", conversation_id=conv_id)
+    chat_store.append_message(store, role="user", content="second", conversation_id=conv_id)
+    msgs = chat_store.model_messages_for_conversation(store, conv_id)
+    assert msgs[0]["content"] == "first"
+    assert msgs[-1]["content"] == "second"
+
+
 def test_model_messages_capped_at_twenty():
     store = chat_store.empty_store()
     conv_id = chat_store.get_active_conversation(store)["id"]
