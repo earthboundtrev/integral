@@ -31,47 +31,63 @@ def _atomic_json_write(data: dict, target_path: str) -> None:
     Shares the same lock as vault.save_data_file to prevent race with background saves.
     """
     import paths
+    from vault import assert_journal_link_snapshot_unchanged, capture_journal_link_snapshot
 
     paths.guard_journal_write_path(target_path)
-    write_path = _journal_restore_dest(target_path)
     with _save_lock:
+        link_snapshot = capture_journal_link_snapshot(target_path)
+        write_path = _journal_restore_dest(target_path)
         os.makedirs(os.path.dirname(write_path) or ".", exist_ok=True)
         temp_path = f"{write_path}.tmp"
         with open(temp_path, "w", encoding="utf-8") as handle:
             json.dump(data, handle, indent=2, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
+        assert_journal_link_snapshot_unchanged(
+            target_path, link_snapshot, expected_storage_path=write_path
+        )
         os.replace(temp_path, write_path)
 
 
-def atomic_copy_file(src: str, dest: str) -> None:
+def atomic_copy_file(
+    src: str,
+    dest: str,
+    *,
+    journal_link_snapshot: tuple[str, str] | None = None,
+) -> None:
     """Atomically copy file from src to dest using temp + fsync + os.replace.
     
     For one-time migrations and bootstraps. Uses save lock for JSON files.
     """
-    write_dest = _journal_restore_dest(dest) if dest.endswith(".json") else dest
-    os.makedirs(os.path.dirname(write_dest) or ".", exist_ok=True)
-    temp_path = f"{write_dest}.tmp"
-
     # Use lock for .json files to serialize with saves
     if dest.endswith(".json"):
         import paths
+        from vault import assert_journal_link_snapshot_unchanged, capture_journal_link_snapshot
 
         paths.guard_journal_write_path(dest)
         with _save_lock:
+            link_snapshot = journal_link_snapshot or capture_journal_link_snapshot(dest)
+            write_dest = _journal_restore_dest(dest)
+            os.makedirs(os.path.dirname(write_dest) or ".", exist_ok=True)
+            temp_path = f"{write_dest}.tmp"
             shutil.copy2(src, temp_path)
             # Flush and fsync for durability
             with open(temp_path, "r+b") as f:
                 f.flush()
                 os.fsync(f.fileno())
+            assert_journal_link_snapshot_unchanged(
+                dest, link_snapshot, expected_storage_path=write_dest
+            )
             os.replace(temp_path, write_dest)
-    else:
-        shutil.copy2(src, temp_path)
-        # Flush and fsync for durability
-        with open(temp_path, "r+b") as f:
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp_path, dest)
+        return
+
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    temp_path = f"{dest}.tmp"
+    shutil.copy2(src, temp_path)
+    with open(temp_path, "r+b") as f:
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temp_path, dest)
 
 
 def export_life_entries_csv(entries: dict, categories: dict, path: str) -> int:

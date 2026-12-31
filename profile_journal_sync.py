@@ -30,6 +30,32 @@ def _refuse_link(path: str) -> None:
             raise ProfileJournalSyncError(GENERIC_PROFILE_SYNC_ERROR)
 
 
+def _journal_path_follows_link(path: str) -> bool:
+    if not os.path.lexists(path):
+        return False
+    if os.path.islink(path):
+        return True
+    if sys.platform == "win32":
+        is_junction = getattr(os.path, "isjunction", None)
+        if is_junction is not None and is_junction(path):
+            return True
+    return False
+
+
+def _refuse_unsafe_journal_link(journal_path: str) -> None:
+    """Allow ``data.json`` symlinks to regular files; refuse dangling or directory links (#518)."""
+    if os.path.basename(journal_path) != storage.DATA_FILE_NAME:
+        _refuse_link(journal_path)
+        return
+    if not _journal_path_follows_link(journal_path):
+        return
+    from vault import journal_storage_path
+
+    if journal_storage_path(journal_path) != journal_path and os.path.isfile(journal_path):
+        return
+    raise ProfileJournalSyncError(GENERIC_PROFILE_SYNC_ERROR)
+
+
 def _data_root_real() -> str:
     app_dir = profiles.get_app_dir()
     if os.path.isdir(app_dir):
@@ -83,8 +109,9 @@ def _validate_layout_before_io(safe_id: str) -> tuple[str, str, str]:
     profile_dir = os.path.join(profiles_root, safe_id)
     journal_path = paths.data_file()
 
-    for component in (app_dir, profiles_root, profile_dir, journal_path):
+    for component in (app_dir, profiles_root, profile_dir):
         _refuse_link(component)
+    _refuse_unsafe_journal_link(journal_path)
 
     app_real = _data_root_real()
     _assert_contained(profiles_root, app_real)

@@ -12,7 +12,10 @@ import pytest
 from integral_io import atomic_copy_file, restore_backup_to_path
 from tests.test_data_payload_registry_177 import _minimal_v2_payload
 from vault import (
+    PlaintextJournalDowngradeRefusedError,
+    JournalLinkChangedError,
     encrypt_payload,
+    encrypted_journal_envelope_path,
     is_encrypted_file,
     journal_storage_path,
     load_data_file,
@@ -202,3 +205,160 @@ def test_journal_storage_path_fake_symlink_on_windows(monkeypatch, tmp_path):
     with patches[0], patches[1], patches[2], patches[3]:
         save_data_file(str(link), payload, encrypted=False, passphrase=None)
     assert json.loads(target.read_text(encoding="utf-8"))["settings"]["marker"] == "fake-link-save"
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_plaintext_save_refuses_encrypted_bak_beside_target(link_layout):
+    pytest.importorskip("cryptography")
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    target.write_text("{corrupt", encoding="utf-8")
+    bak_path = Path(str(target) + ".bak")
+    save_data_file(str(bak_path), {"secret": 1}, encrypted=True, passphrase="bak-side-518")
+    with pytest.raises(PlaintextJournalDowngradeRefusedError):
+        save_data_file(str(link), _minimal_v2_payload(), encrypted=False, passphrase=None)
+    assert link.is_symlink()
+    assert is_encrypted_file(str(bak_path))
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_encrypted_envelope_detects_encrypted_bak_beside_target(link_layout):
+    pytest.importorskip("cryptography")
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    good = _minimal_v2_payload()
+    Path(str(target) + ".bak").write_text(
+        json.dumps(encrypt_payload(good, "env-bak-518"), indent=2),
+        encoding="utf-8",
+    )
+    target.write_text("{bad-json", encoding="utf-8")
+    assert encrypted_journal_envelope_path(str(link)) == str(Path(str(target) + ".bak"))
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_plaintext_bak_beside_target_not_treated_as_unlock_envelope(link_layout):
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    Path(str(target) + ".bak").write_text(json.dumps(_minimal_v2_payload()), encoding="utf-8")
+    target.write_text("{bad-json", encoding="utf-8")
+    assert encrypted_journal_envelope_path(str(link)) is None
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_corrupt_recovery_refuses_changed_symlink(link_layout):
+    pytest.importorskip("cryptography")
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    other_target = link_layout["target"].parent / "other.json"
+    other_target.write_text("{}", encoding="utf-8")
+    passphrase = "chg-rec-518"
+    good = _minimal_v2_payload()
+    Path(str(target) + ".bak").write_text(
+        json.dumps(encrypt_payload(good, passphrase), indent=2),
+        encoding="utf-8",
+    )
+    target.write_text("{corrupt", encoding="utf-8")
+
+    def prompt(_p, _t):
+        link.unlink()
+        os.symlink(str(other_target), str(link))
+        return True
+
+    with pytest.raises(JournalLinkChangedError):
+        load_data_file_with_recovery(
+            str(link),
+            passphrase,
+            on_recovery_prompt=prompt,
+        )
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_save_refuses_changed_symlink_before_replace(link_layout, monkeypatch):
+    from vault import capture_journal_link_snapshot as real_capture
+
+    _layout_with_working_link(link_layout)
+    link = link_layout["link"]
+    calls = {"n": 0}
+
+    def flaky_capture(path: str):
+        calls["n"] += 1
+        snap = real_capture(path)
+        if calls["n"] > 1 and snap is not None:
+            return (snap[0], snap[1] + ".tampered")
+        return snap
+
+    monkeypatch.setattr("vault.capture_journal_link_snapshot", flaky_capture)
+    with pytest.raises(JournalLinkChangedError):
+        save_data_file(str(link), _minimal_v2_payload(), encrypted=False, passphrase=None)
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_startup_snap_restore_keeps_symlink(link_layout, tmp_path):
+    from backup_dialog_ui import _replace_snap_onto_live
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    snap = link_layout["profile_dir"] / "data.json.pre-restore-snap"
+    snap.write_text(json.dumps({"snap": True, "version": 2, "entries": {}, "settings": {}}), encoding="utf-8")
+    assert _replace_snap_onto_live(str(snap), str(link))
+    assert link.is_symlink()
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data.get("snap") is True
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_rollback_snap_restore_keeps_symlink(link_layout):
+    from backup_dialog_ui import _rollback_journal_from_snapshot
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    snap = link_layout["profile_dir"] / "data.json.pre-restore-snap"
+    snap.write_text(json.dumps({"rolled": True, "version": 2, "entries": {}, "settings": {}}), encoding="utf-8")
+    target.write_text("{}", encoding="utf-8")
+    assert _rollback_journal_from_snapshot(str(link), str(snap), existed_before=True)
+    assert link.is_symlink()
+    assert json.loads(target.read_text(encoding="utf-8")).get("rolled") is True
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_working_journal_symlink_passes_unsafe_link_check(link_layout):
+    import profile_journal_sync
+
+    _layout_with_working_link(link_layout)
+    profile_journal_sync._refuse_unsafe_journal_link(str(link_layout["link"]))
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_merge_install_restores_onto_symlink_target(link_layout, tmp_path, encrypted):
+    pytest.importorskip("cryptography")
+    import backup
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    payload = _minimal_v2_payload()
+    payload["entries"]["2099-04-01"] = {
+        "Money/Freedom": {"rating": 4, "checklist": {}, "metrics": {}, "notes": "merge-install"}
+    }
+    if encrypted:
+        staged = tmp_path / "staged.enc.json"
+        staged.write_text(json.dumps(encrypt_payload(payload, "merge-518")), encoding="utf-8")
+    else:
+        staged = tmp_path / "staged.json"
+        staged.write_text(json.dumps(payload), encoding="utf-8")
+    backup._atomic_merge_install_file(str(staged), str(link))
+    assert link.is_symlink()
+    loaded = load_data_file(str(link), "merge-518" if encrypted else None)
+    assert loaded["entries"]["2099-04-01"]["Money/Freedom"]["notes"] == "merge-install"
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_dangling_journal_symlink_blocks_restore_validate(tmp_path):
+    import profile_journal_sync
+    from profile_journal_sync import ProfileJournalSyncError
+
+    link = tmp_path / "data.json"
+    os.symlink(str(tmp_path / "missing.json"), str(link))
+    with pytest.raises(ProfileJournalSyncError):
+        profile_journal_sync._refuse_unsafe_journal_link(str(link))
