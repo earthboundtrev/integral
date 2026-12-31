@@ -531,12 +531,14 @@ class AssistantPanelController:
             partial_holder.append(chunk)
             combined = "".join(partial_holder)
 
-            def ui() -> None:
-                self._ui["_stream_partial"] = combined
-                self._append_streaming_assistant(combined)
+            def deliver() -> None:
+                def ui() -> None:
+                    self._ui["_stream_partial"] = combined
+                    self._append_streaming_assistant(combined)
 
-            gate.deliver(ui)
-            post_to_ui(root, ui)
+                gate.deliver(ui)
+
+            post_to_ui(root, deliver)
 
         def worker() -> None:
             text = ""

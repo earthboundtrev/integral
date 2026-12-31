@@ -1157,12 +1157,14 @@ def _replace_profile_artifacts_from_staging(
                 aside_path = _aside_path_for_key(ledger, aside_key)
                 _move_live_path_to_aside(dest, aside_path, ledger)
             from assistant_chat_store import install_chats_from_backup
+            from vault import confirmed_live_journal_encrypted
 
+            journal_encrypted = confirmed_live_journal_encrypted(journal_dest)
             install_chats_from_backup(
                 staged_src,
                 journal_dest,
                 None,
-                encrypted=False,
+                encrypted=bool(journal_encrypted),
             )
             continue
         if filename == storage.DATA_FILE_NAME:
