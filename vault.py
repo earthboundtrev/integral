@@ -211,8 +211,7 @@ def encrypted_journal_envelope_path(data_path: str) -> str | None:
 
 
 def _live_journal_present_for_startup(data_path: str) -> bool:
-    if os.path.islink(data_path):
-        return False
+    """True when ``data.json`` resolves to a regular file, including via symlink (#518)."""
     return os.path.isfile(data_path)
 
 
@@ -290,6 +289,8 @@ def restore_missing_live_from_encrypted_backup(data_path: str, passphrase: str) 
     try:
         if os.path.lexists(data_path):
             if os.path.islink(data_path):
+                if os.path.isfile(data_path):
+                    return False, MSG_MISSING_JOURNAL_RESTORE_FAILED
                 try:
                     os.unlink(data_path)
                 except OSError:
