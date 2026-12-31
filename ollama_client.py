@@ -712,6 +712,9 @@ def _consume_chat_stream(
         if not got_token and now > first_token_deadline:
             if read_session.reader_thread is not None and read_session.reader_thread.is_alive():
                 read_session.abandon_inflight = True
+                abort_ollama_chat_stream(
+                    chat_stream, stream_client, stream_handle=stream_handle
+                )
             raise OllamaFirstTokenTimeout()
 
         remaining_turn = turn_deadline - now

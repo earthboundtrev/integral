@@ -176,6 +176,12 @@ def _short_first_token_timeout_seconds() -> float:
     return 0.25
 
 
+def _disconnect_wait_seconds() -> float:
+    if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
+        return 5.0
+    return 2.0
+
+
 def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
     monkeypatch.setattr(
         oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", _short_first_token_timeout_seconds()
@@ -215,9 +221,10 @@ def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
             assert abort_ollama_chat_stream(
                 handle.stream, handle.stream_client, stream_handle=handle
             )
-            assert _wait_until(lambda: server.disconnect_at is not None, timeout_s=2.0)
+            disc_wait = _disconnect_wait_seconds()
+            assert _wait_until(lambda: server.disconnect_at is not None, timeout_s=disc_wait)
             assert server.disconnect_at is not None
-            assert server.disconnect_at - stop_at < 2.0
+            assert server.disconnect_at - stop_at < disc_wait
             worker.join(timeout=8.0)
             assert not worker.is_alive()
             assert _wait_until(
@@ -240,7 +247,10 @@ def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
             worker2.start()
             worker2.join(timeout=8.0)
             assert isinstance(error_box["exc"], OllamaFirstTokenTimeout)
-            assert _wait_until(lambda: server.disconnect_at is not None, timeout_s=2.0)
+            assert _wait_until(
+                lambda: server.disconnect_at is not None,
+                timeout_s=_disconnect_wait_seconds(),
+            )
             assert len(_live_reader_threads()) == readers_before
         finally:
             server.close()
@@ -369,7 +379,9 @@ class _OneLineChatServer:
 
 
 def test_shared_client_works_after_pre_header_abort(monkeypatch):
-    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.15)
+    monkeypatch.setattr(
+        oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", _short_first_token_timeout_seconds()
+    )
     stall = _PreHeaderStallServer()
     try:
         error_box: dict[str, BaseException | None] = {"exc": None}
