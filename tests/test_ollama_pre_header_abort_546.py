@@ -186,7 +186,7 @@ def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
             assert handle.http_response is None
             stop_at = time.monotonic()
             abort_ollama_chat_stream(
-                handle.stream, handle.stream_client, stream_handle=handle
+                None, handle.stream_client, stream_handle=handle
             )
             disc_wait = disconnect_wait_seconds()
             assert wait_until(lambda: server.disconnect_at is not None, timeout_s=disc_wait)
@@ -388,7 +388,7 @@ def test_shared_client_works_after_pre_header_abort(monkeypatch):
         )
         handle = handle_box["handle"]
         abort_ollama_chat_stream(
-            handle.stream, handle.stream_client, stream_handle=handle
+            None, handle.stream_client, stream_handle=handle
         )
         worker.join(timeout=join_budget)
     finally:

@@ -236,7 +236,7 @@ def test_ollama_chat_stop_and_first_token_timeout_on_stall_server(monkeypatch):
             stop_at = time.monotonic()
             # Stream generator may be inside ``next()``; ``close()`` can fail while socket abort works.
             abort_ollama_chat_stream(
-                handle.stream, handle.stream_client, stream_handle=handle
+                None, handle.stream_client, stream_handle=handle
             )
             disc_wait = disconnect_wait_seconds()
             assert wait_until(lambda: server.disconnect_at is not None, timeout_s=disc_wait)

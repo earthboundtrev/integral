@@ -10,7 +10,7 @@ from typing import Any
 
 from ollama_client import close_dedicated_ollama_client, reset_ollama_client_cache
 from ollama_client import reset_ollama_request_gate_for_tests
-from tests.conftest import join_named_daemon_threads
+from tests.conftest import join_named_daemon_threads, join_ollama_stream_reader_threads
 
 
 def wait_until(predicate, *, timeout_s: float = 5.0) -> bool:
@@ -50,16 +50,6 @@ def fd_count() -> int | None:
         return len(os.listdir("/proc/self/fd"))
     except OSError:
         return None
-
-
-def join_ollama_stream_reader_threads(*, timeout: float = 3.0) -> None:
-    deadline = time.monotonic() + timeout
-    for thread in list(threading.enumerate()):
-        if thread.name != "ollama-stream-read" or not thread.is_alive():
-            continue
-        remaining = max(0.0, deadline - time.monotonic())
-        if remaining > 0:
-            thread.join(timeout=remaining)
 
 
 def close_handle_dedicated_client(handle: Any | None) -> None:

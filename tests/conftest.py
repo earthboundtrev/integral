@@ -128,6 +128,28 @@ def join_named_daemon_threads(*, prefix: str = "ollama-", timeout: float = 2.0) 
             thread.join(timeout=remaining)
 
 
+def join_ollama_stream_reader_threads(*, timeout: float = 3.0) -> None:
+    """Join ``ollama-stream-read`` daemons so Tk GC cannot fault mid-suite (#546)."""
+    import threading
+    import time
+
+    deadline = time.monotonic() + timeout
+    for thread in list(threading.enumerate()):
+        if thread.name != "ollama-stream-read" or not thread.is_alive():
+            continue
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining > 0:
+            thread.join(timeout=remaining)
+
+
+@pytest.fixture(autouse=True)
+def _drain_ollama_reader_threads_after_test() -> Iterator[None]:
+    """Drain stray Ollama stream readers between tests (pairs with #547 worker join)."""
+    yield
+    join_ollama_stream_reader_threads()
+    join_named_daemon_threads()
+
+
 @pytest.fixture(autouse=True)
 def _windows_ci_tcl_tk_env_each_test() -> Iterator[None]:
     """Re-apply Tcl/Tk paths before every test (ttk import runs in-test)."""
