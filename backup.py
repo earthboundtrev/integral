@@ -41,7 +41,7 @@ else:
 
 BACKUP_VERSION = 1
 MANIFEST_NAME = "manifest.json"
-PROFILE_ARTIFACTS = ("data.json", "fitness.db")
+PROFILE_ARTIFACTS = ("data.json", "fitness.db", paths.ASSISTANT_CHATS_FILE_NAME)
 CREATIVE_PREFIX = "creative/"
 
 
@@ -510,6 +510,7 @@ def _write_profile_files(
     *,
     app_data_dir: str | None = None,
     fitness_snapshot: bool = False,
+    include_assistant_chats: bool = True,
 ) -> list[str]:
     included: list[str] = []
     live_journal = _export_journal_path(profile_id, app_data_dir=app_data_dir)
@@ -534,6 +535,12 @@ def _write_profile_files(
             snapshot=fitness_snapshot,
         )
         included.append(arc_fitness)
+    if include_assistant_chats and live_journal:
+        chats_path = paths.assistant_chats_path_for_journal(live_journal)
+        arc_chats = f"profiles/{profile_id}/{paths.ASSISTANT_CHATS_FILE_NAME}"
+        if os.path.isfile(chats_path):
+            zf.write(chats_path, arc_chats)
+            included.append(arc_chats)
     return included
 
 
@@ -561,6 +568,7 @@ def _populate_backup_zip(
     creative_root: str | None,
     app_data_dir: str | None = None,
     fitness_snapshot: bool = False,
+    include_assistant_chats: bool = True,
 ) -> dict:
     config = _read_backup_config(app_data_dir=app_data_dir)
     profile_ids = [profile_id] if profile_id else [p["id"] for p in config["profiles"]]
@@ -582,6 +590,7 @@ def _populate_backup_zip(
                 pid,
                 app_data_dir=app_data_dir,
                 fitness_snapshot=fitness_snapshot,
+                include_assistant_chats=include_assistant_chats,
             )
         )
     creative_files = _write_creative_files(zf, creative_root=creative_root)
@@ -1137,6 +1146,25 @@ def _replace_profile_artifacts_from_staging(
         dest = _import_artifact_path(safe_id, filename, journal_owner_id=journal_owner_id)
         if dest is None:
             continue
+        if filename == paths.ASSISTANT_CHATS_FILE_NAME:
+            journal_dest = _import_artifact_path(
+                safe_id, storage.DATA_FILE_NAME, journal_owner_id=journal_owner_id
+            )
+            if journal_dest is None:
+                continue
+            aside_key = f"live-replaced/{safe_id}/{filename}"
+            if os.path.isfile(dest):
+                aside_path = _aside_path_for_key(ledger, aside_key)
+                _move_live_path_to_aside(dest, aside_path, ledger)
+            from assistant_chat_store import install_chats_from_backup
+
+            install_chats_from_backup(
+                staged_src,
+                journal_dest,
+                None,
+                encrypted=False,
+            )
+            continue
         if filename == storage.DATA_FILE_NAME:
             paths.guard_journal_write_path(dest)
         aside_key = f"live-replaced/{safe_id}/{filename}"
@@ -1246,6 +1274,7 @@ def export_backup(
     passphrase: str | None = None,
     app_data_dir: str | None = None,
     fitness_snapshot: bool | None = None,
+    include_assistant_chats: bool = True,
 ) -> dict:
     """Write a zip backup. One profile if profile_id set, else all profiles.
 
@@ -1266,6 +1295,7 @@ def export_backup(
             creative_root=creative_root,
             app_data_dir=app_data_dir,
             fitness_snapshot=use_fitness_snapshot,
+            include_assistant_chats=include_assistant_chats,
         )
     zip_bytes = buffer.getvalue()
 

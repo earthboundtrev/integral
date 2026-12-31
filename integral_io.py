@@ -10,6 +10,7 @@ import tempfile
 from datetime import datetime
 from typing import Any
 
+import paths
 import profiles
 import zip_import_safety
 
@@ -314,6 +315,8 @@ def write_full_backup(
     *,
     creative_root: str | None = None,
     fitness_db_path: str | None = None,
+    assistant_chats_path: str | None = None,
+    include_assistant_chats: bool = True,
 ) -> dict[str, Any]:
     """Write a full-fidelity zip: data.json + creative/ + optional fitness.db."""
     import zipfile
@@ -342,6 +345,8 @@ def write_full_backup(
             zf.write(abs_path, arcname)
         if has_fitness:
             zf.write(fitness_db_path, "fitness.db")
+        if include_assistant_chats and assistant_chats_path and os.path.isfile(assistant_chats_path):
+            zf.write(assistant_chats_path, paths.ASSISTANT_CHATS_FILE_NAME)
         zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
     return manifest
 

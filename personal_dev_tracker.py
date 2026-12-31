@@ -112,6 +112,7 @@ import creative_projects
 from creative_ui import show_writing_projects_window
 import deep_work
 from deep_work_ui import open_writing_pair, show_deep_work_start_dialog
+import assistant_chat_store as chat_store
 import nav_items
 import quick_capture
 from quick_capture_ui import (
@@ -411,6 +412,10 @@ class PersonalDevelopmentTracker:
         self._shell_footer: ttk.Frame | None = None
         self._banner_host: ttk.Frame | None = None
         self._sidebar_slot: ttk.Frame | None = None
+        self._shell_body: ttk.Frame | None = None
+        self._shell_main_column: ttk.Frame | None = None
+        self._assistant_slot: ttk.Frame | None = None
+        self._assistant_panel: Any | None = None
         self._theme_reopen_banner: ttk.Frame | None = None
         self._open_windows: dict[str, tk.Toplevel] = {}  # Track windows for raise-if-open
         self._more_menu_popup: Any | None = None
@@ -1226,6 +1231,7 @@ class PersonalDevelopmentTracker:
             self._show_workout_store_startup_messages(profile_dir)
             self._prepare_fitness_store_after_journal_load()
             self._journal_load_complete = True
+            self._reload_assistant_chat_store()
             if both_corrupt_start_empty:
                 self.save_data(
                     flush=True,
@@ -1275,6 +1281,7 @@ class PersonalDevelopmentTracker:
             profile_dir = self._sweep_profile_fitness_at_startup()
             self._show_workout_store_startup_messages(profile_dir)
             self._journal_load_complete = True
+            self._reload_assistant_chat_store()
             self.save_data(flush=True, sync_journal=True)
 
     def _payload(self, *, recompute_fitness: bool = False) -> dict:
@@ -2668,21 +2675,33 @@ class PersonalDevelopmentTracker:
         )
         self._date_label.pack(side=tk.RIGHT)
         
-        # Sidebar (#131) - pack before content
-        self._sidebar_slot = ttk.Frame(self._shell_frame)
+        # Body row: sidebar | main column | assistant dock (#239)
+        self._shell_body = ttk.Frame(self._shell_frame)
+        self._shell_body.pack(fill=tk.BOTH, expand=True)
+
+        self._sidebar_slot = ttk.Frame(self._shell_body)
         self._sidebar_slot.pack(side=tk.LEFT, fill=tk.Y)
         self._build_sidebar()
-        
+
+        self._shell_main_column = ttk.Frame(self._shell_body)
+        self._shell_main_column.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self._assistant_slot = ttk.Frame(self._shell_body, width=chat_store.DEFAULT_PANEL_WIDTH)
+        try:
+            self._assistant_slot.pack_propagate(False)
+        except tk.TclError:
+            pass
+
         # Banner host (persistent, for Deep Work and future banners)
-        self._banner_host = ttk.Frame(self._shell_frame)
+        self._banner_host = ttk.Frame(self._shell_main_column)
         self._banner_host.pack(fill=tk.X, padx=16, pady=(0, 0))
-        
+
         # Footer (persistent) - pack before content to avoid clipping at minsize/high DPI
-        self._shell_footer = ttk.Frame(self._shell_frame)
+        self._shell_footer = ttk.Frame(self._shell_main_column)
         self._shell_footer.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
-        
+
         # Content pane (persistent frame, children rebuilt) - pack after footer
-        self._content_pane = ttk.Frame(self._shell_frame)
+        self._content_pane = ttk.Frame(self._shell_main_column)
         self._content_pane.pack(fill=tk.BOTH, expand=True)
         ttk.Separator(self._shell_footer, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 10))
         footer_actions = ttk.Frame(self._shell_footer)
@@ -2703,6 +2722,20 @@ class PersonalDevelopmentTracker:
         if not getattr(self, "_keyboard_shortcuts_bound", False):
             install_global_shortcuts(self)
         apply_sidebar_shortcut_tooltips(self)
+        from assistant_panel import install_assistant_panel
+
+        install_assistant_panel(self)
+
+    def toggle_assistant_panel(self) -> None:
+        from assistant_panel import toggle_assistant_panel
+
+        toggle_assistant_panel(self)
+
+    def _reload_assistant_chat_store(self) -> None:
+        panel = getattr(self, "_assistant_panel", None)
+        if panel is None:
+            return
+        panel.reload_for_journal(self.data_path)
 
     def _build_sidebar(self) -> None:
         """Build the left sidebar navigation (#131)."""
@@ -2757,6 +2790,7 @@ class PersonalDevelopmentTracker:
             "fitness_hub": lambda: self._raise_or_open("fitness"),
             "reflect": self.show_reflect,
             "journal": lambda: self._raise_or_open("journal"),
+            "assistant": self.toggle_assistant_panel,
             "graphs": lambda: self._raise_or_open("graphs"),
             "weekly_summary": self.show_weekly_summary,
         }

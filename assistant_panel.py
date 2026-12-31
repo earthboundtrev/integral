@@ -1,0 +1,711 @@
+"""Docked Assistant chat panel (#239)."""
+
+from __future__ import annotations
+
+import copy
+import threading
+from typing import Any, Callable
+
+import assistant_chat_store as chat_store
+from ai_insights import (
+    INSIGHT_KINDS,
+    INSIGHT_KIND_ORDER,
+    INSIGHT_STATUS_STOPPED,
+    INSIGHT_STATUS_WRITING,
+    INSIGHT_STOP_BTN_TEXT,
+    InsightStreamControl,
+    collect_recent_context,
+    notify_assistant_panel_visible,
+    ollama_installed,
+)
+from ollama_client import (
+    DEFAULT_MODEL,
+    abort_ollama_chat_stream,
+    apply_assistant_settings,
+    ensure_remote_host_confirmed,
+    get_ollama_client,
+    insight_header_lines,
+    normalize_assistant_settings,
+    ollama_chat,
+    start_ollama_daemon,
+)
+from ollama_failures import (
+    OllamaCancelled,
+    OllamaConnectionLost,
+    ollama_failure_message,
+)
+from theme import style_text_widget
+from tk_worker import DeliveryGate, get_bridge, post_to_ui
+
+DRAWER_BREAKPOINT_PX = 1000
+ASSISTANT_TITLE = "Assistant"
+
+_LOCAL_COACH_SYSTEM = (
+    "You are a concise, kind local assistant for Integral holistic life tracking. "
+    "Answer based on the conversation and any context the user provides. "
+    "Do not invent logged data. Keep replies practical and readable."
+)
+
+
+class AssistantPanelController:
+    """Manages docked panel state, persistence hooks, and streaming."""
+
+    def __init__(self, tracker: Any) -> None:
+        self.tracker = tracker
+        self.store: dict[str, Any] = chat_store.empty_store()
+        self._shell_slot: Any = None
+        self._overlay: Any = None
+        self._panel_frame: Any = None
+        self._ui: dict[str, Any] = {}
+        self._stream = InsightStreamControl()
+        self._busy = False
+        self._stopped = False
+        self._focus_before: Any = None
+        self._drawer_mode = False
+        self._destroyed = False
+
+    def reload_for_journal(self, journal_path: str) -> None:
+        passphrase = getattr(self.tracker, "vault_passphrase", None)
+        try:
+            self.store = chat_store.load_store(journal_path, passphrase)
+        except Exception:  # noqa: BLE001
+            self.store = chat_store.empty_store()
+        if self._panel_frame is not None and self._panel_frame.winfo_exists():
+            self._refresh_conversation_view()
+            self._sync_header_line()
+
+    def persist(self, *, purge_after_delete_all: bool = False, rotate_bak: bool = False) -> None:
+        encrypted = bool(self.tracker.settings.get("encryption_enabled"))
+        passphrase = self.tracker.vault_passphrase
+        path = self.tracker.data_path
+        chat_store.save_store(
+            path,
+            self.store,
+            encrypted=encrypted,
+            passphrase=passphrase,
+            rotate_bak=rotate_bak,
+        )
+        if purge_after_delete_all:
+            chat_store.purge_chat_artifacts(path)
+
+    def _encryption_line(self) -> str:
+        assistant = normalize_assistant_settings({"assistant": self.tracker.settings})
+        model = assistant.get("model") or DEFAULT_MODEL
+        if self.tracker.settings.get("encryption_enabled"):
+            return f"Local · {model} · saved encrypted"
+        return f"Local · {model} · saved"
+
+    def ensure_mounted(self) -> None:
+        if self._panel_frame is not None and self._panel_frame.winfo_exists():
+            return
+        self._build_panel()
+
+    def toggle(self, open: bool | None = None) -> None:
+        self.ensure_mounted()
+        want_open = open if open is not None else not bool(self.store.get("panel", {}).get("open"))
+        self.store.setdefault("panel", {})["open"] = want_open
+        self._apply_visibility()
+        self.persist()
+        if want_open:
+            self._remember_focus()
+            self._focus_input()
+            notify_assistant_panel_visible(
+                self.tracker.root,
+                settings=dict(self.tracker.settings),
+                set_status=lambda m: self._set_status(m),
+            )
+        else:
+            self._restore_focus()
+
+    def _remember_focus(self) -> None:
+        try:
+            self._focus_before = self.tracker.root.focus_get()
+        except (KeyError, AttributeError):
+            self._focus_before = None
+
+    def _restore_focus(self) -> None:
+        target = self._focus_before
+        self._focus_before = None
+        if target is None:
+            return
+        try:
+            if target.winfo_exists():
+                target.focus_set()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _apply_visibility(self) -> None:
+        open_panel = bool(self.store.get("panel", {}).get("open"))
+        if not open_panel:
+            if self._shell_slot is not None:
+                try:
+                    self._shell_slot.pack_forget()
+                except Exception:  # noqa: BLE001
+                    pass
+            if self._overlay is not None:
+                try:
+                    self._overlay.place_forget()
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        self._update_layout_mode()
+        if self._drawer_mode:
+            if self._shell_slot is not None:
+                try:
+                    self._shell_slot.pack_forget()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._place_drawer()
+        else:
+            if self._shell_slot is not None:
+                try:
+                    self._shell_slot.place_forget()
+                except Exception:  # noqa: BLE001
+                    pass
+            width = int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH))
+            if self._shell_slot is not None:
+                self._shell_slot.pack(side="right", fill="y")
+                try:
+                    self._shell_slot.configure(width=width)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _update_layout_mode(self) -> None:
+        try:
+            w = int(self.tracker.root.winfo_width())
+        except Exception:  # noqa: BLE001
+            w = DRAWER_BREAKPOINT_PX
+        self._drawer_mode = w < DRAWER_BREAKPOINT_PX
+
+    def _place_drawer(self) -> None:
+        import tkinter as tk
+
+        main = getattr(self.tracker, "_shell_main_column", None)
+        slot = self._shell_slot
+        if main is None or slot is None:
+            return
+        width = int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH))
+        try:
+            slot.place(in_=main, relx=1.0, rely=0, anchor="ne", relheight=1.0, width=width)
+            slot.lift()
+        except tk.TclError:
+            pass
+
+    def on_root_configure(self, _event: Any = None) -> None:
+        if not self.store.get("panel", {}).get("open"):
+            return
+        prev = self._drawer_mode
+        self._update_layout_mode()
+        if prev != self._drawer_mode:
+            self._apply_visibility()
+
+    def _build_panel(self) -> None:
+        import tkinter as tk
+        from tkinter import scrolledtext, ttk
+
+        theme = self.tracker.theme
+        slot = getattr(self.tracker, "_assistant_slot", None)
+        if slot is None:
+            return
+        self._shell_slot = slot
+
+        overlay_bg = theme.get("overlay_scrim", "black")
+        self._overlay = tk.Frame(slot.master, bg=overlay_bg, cursor="arrow")
+        self._overlay.bind("<Button-1>", lambda _e: self.toggle(open=False))
+
+        panel = ttk.Frame(slot, style="Card.TFrame")
+        panel.pack(fill=tk.BOTH, expand=True)
+        self._panel_frame = panel
+        get_bridge(self.tracker.root)
+
+        header = ttk.Frame(panel, padding=(10, 8, 8, 4))
+        header.pack(fill=tk.X)
+        title_row = ttk.Frame(header)
+        title_row.pack(fill=tk.X)
+        ttk.Label(title_row, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold")).pack(
+            side=tk.LEFT
+        )
+        btn_row = ttk.Frame(title_row)
+        btn_row.pack(side=tk.RIGHT)
+
+        def new_chat() -> None:
+            chat_store.start_new_conversation(self.store)
+            self._refresh_conversation_view()
+            self.persist()
+            self._focus_input()
+
+        new_btn = ttk.Button(btn_row, text="New chat", command=new_chat)
+        new_btn.pack(side=tk.LEFT, padx=(0, 4))
+
+        menu_btn = ttk.Menubutton(btn_row, text="⋯")
+        menu = tk.Menu(menu_btn, tearoff=0)
+        menu_btn["menu"] = menu
+        menu.add_command(label="Delete chat history…", command=self._show_delete_all_confirm)
+        menu_btn.pack(side=tk.LEFT, padx=(0, 4))
+
+        close_btn = ttk.Button(btn_row, text="×", width=3, command=lambda: self.toggle(open=False))
+        close_btn.pack(side=tk.LEFT)
+
+        sub_line = ttk.Label(header, text=self._encryption_line(), style="Muted.TLabel")
+        sub_line.pack(anchor="w", pady=(4, 0))
+        self._ui["sub_line"] = sub_line
+
+        confirm_host = ttk.Frame(panel)
+        confirm_host.pack(fill=tk.X, padx=8)
+        self._ui["confirm_host"] = confirm_host
+
+        chips_host = ttk.Frame(panel, padding=(8, 4))
+        chips_host.pack(fill=tk.X)
+        self._ui["chips_host"] = chips_host
+        self._build_quick_chips(chips_host, theme)
+
+        transcript_outer = ttk.Frame(panel)
+        transcript_outer.pack(fill=tk.BOTH, expand=True, padx=8, pady=(4, 4))
+        transcript = tk.Text(
+            transcript_outer,
+            wrap=tk.WORD,
+            font=("Helvetica", 11),
+            height=16,
+            state=tk.DISABLED,
+            cursor="arrow",
+        )
+        transcript.pack(fill=tk.BOTH, expand=True, side=tk.LEFT)
+        style_text_widget(transcript, theme)
+        yscroll = ttk.Scrollbar(transcript_outer, command=transcript.yview)
+        yscroll.pack(side=tk.RIGHT, fill=tk.Y)
+        transcript.configure(yscrollcommand=yscroll.set)
+        self._ui["transcript"] = transcript
+
+        user_tag = "assistant_user"
+        bot_tag = "assistant_bot"
+        transcript.tag_configure(user_tag, justify="right", rmargin=12, lmargin1=48, lmargin2=48)
+        transcript.tag_configure(bot_tag, justify="left", lmargin1=8, lmargin2=8, rmargin=48)
+
+        input_row = ttk.Frame(panel, padding=(8, 4, 8, 8))
+        input_row.pack(fill=tk.X)
+        input_box = scrolledtext.ScrolledText(
+            input_row, height=3, wrap=tk.WORD, font=("Helvetica", 11)
+        )
+        input_box.pack(fill=tk.X, side=tk.LEFT, expand=True)
+        style_text_widget(input_box, theme)
+        self._ui["input"] = input_box
+
+        send_btn = ttk.Button(input_row, text="Send", style="Accent.TButton")
+        send_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        self._ui["send_btn"] = send_btn
+
+        status_var = tk.StringVar(panel, value="Ready.")
+        status_lbl = ttk.Label(panel, textvariable=status_var, style="Muted.TLabel", padding=(8, 0))
+        status_lbl.pack(fill=tk.X, pady=(0, 6))
+        self._ui["status_var"] = status_var
+
+        def on_send_click() -> None:
+            if self._busy:
+                self._stop_stream()
+                return
+            self._send_current_input()
+
+        send_btn.configure(command=on_send_click)
+
+        def on_input_return(event: tk.Event) -> str | None:
+            if event.state & 0x0001:  # Shift
+                return None
+            if self._busy:
+                return "break"
+            self._send_current_input()
+            return "break"
+
+        input_box.bind("<Return>", on_input_return)
+        input_box.bind("<Shift-Return>", lambda _e: None)
+
+        panel.bind("<Escape>", self._on_escape, add="+")
+        overlay_inner = ttk.Frame(self._overlay, style="Card.TFrame")
+        overlay_inner.place(relx=1.0, rely=0, relwidth=0.92, relheight=1, anchor="ne")
+        overlay_inner.bind("<Button-1>", lambda _e: "break")
+        # Re-parent panel content for drawer: duplicate mount uses slot only; overlay reuses slot child
+        self._ui["tags"] = (user_tag, bot_tag)
+        self._refresh_conversation_view()
+        self.tracker.root.bind("<Configure>", self.on_root_configure, add="+")
+        self._apply_visibility()
+
+    def _build_quick_chips(self, parent: Any, theme: dict) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+
+        for child in parent.winfo_children():
+            child.destroy()
+        row = ttk.Frame(parent)
+        row.pack(fill=tk.X)
+        for key in INSIGHT_KIND_ORDER:
+            spec = INSIGHT_KINDS[key]
+            label = str(spec["label"])
+
+            def make_cmd(k: str = key) -> Callable[[], None]:
+                return lambda: self._send_quick_prompt(k)
+
+            chip = tk.Button(
+                row,
+                text=label,
+                relief=tk.FLAT,
+                bg=theme.get("field_bg", theme["surface"]),
+                fg=theme.get("fg", "#1A1D21"),
+                font=("Helvetica", 9),
+                padx=6,
+                pady=2,
+                cursor="hand2",
+                command=make_cmd(),
+            )
+            chip.pack(side=tk.LEFT, padx=(0, 4), pady=2)
+
+    def _sync_header_line(self) -> None:
+        lbl = self._ui.get("sub_line")
+        if lbl is not None:
+            try:
+                lbl.configure(text=self._encryption_line())
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _set_status(self, message: str) -> None:
+        var = self._ui.get("status_var")
+        if var is not None:
+            try:
+                var.set(message)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _focus_input(self) -> None:
+        box = self._ui.get("input")
+        if box is not None:
+            try:
+                box.focus_set()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _conversation_empty(self) -> bool:
+        conv = chat_store.get_active_conversation(self.store)
+        return not conv.get("messages")
+
+    def _refresh_chips_visibility(self) -> None:
+        host = self._ui.get("chips_host")
+        if host is None:
+            return
+        try:
+            if self._conversation_empty():
+                host.pack(fill=tk.X, padx=8, before=self._ui["transcript"].master)
+            else:
+                host.pack_forget()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _refresh_conversation_view(self) -> None:
+        import tkinter as tk
+
+        transcript = self._ui.get("transcript")
+        if transcript is None:
+            return
+        user_tag, bot_tag = self._ui.get("tags", ("assistant_user", "assistant_bot"))
+        conv = chat_store.get_active_conversation(self.store)
+        try:
+            transcript.configure(state=tk.NORMAL)
+            transcript.delete("1.0", tk.END)
+            for msg in conv.get("messages") or []:
+                tag = user_tag if msg["role"] == "user" else bot_tag
+                body = msg["content"].rstrip() + "\n\n"
+                transcript.insert(tk.END, body, (tag,))
+                if msg["role"] == "assistant":
+                    self._append_copy_button(transcript, msg["content"])
+            transcript.configure(state=tk.DISABLED)
+            transcript.see(tk.END)
+        except tk.TclError:
+            pass
+        self._refresh_chips_visibility()
+
+    def _append_copy_button(self, transcript: Any, text: str) -> None:
+        import tkinter as tk
+
+        row = tk.Frame(transcript, bg=transcript.cget("bg"))
+        btn = tk.Button(
+            row,
+            text="Copy",
+            relief=tk.FLAT,
+            font=("Helvetica", 9),
+            cursor="hand2",
+            command=lambda: self.tracker.root.clipboard_clear()
+            or self.tracker.root.clipboard_append(text),
+        )
+        btn.pack(anchor="w")
+        transcript.window_create(tk.END, window=row)
+        transcript.insert(tk.END, "\n")
+
+    def _send_quick_prompt(self, kind: str) -> None:
+        spec = INSIGHT_KINDS.get(kind) or INSIGHT_KINDS["weekly_review"]
+        days = int(spec.get("default_days", 7))
+        context = collect_recent_context(
+            self.tracker.entries,
+            self.tracker.categories,
+            journal_data=self.tracker.journal,
+            fitness_settings=(self.tracker.settings or {}).get("fitness"),
+            days=days,
+        )
+        intro = str(spec.get("user_intro", ""))
+        user_text = f"{intro}\n\n{context}".strip()
+        self._begin_user_message(user_text)
+
+    def _send_current_input(self) -> None:
+        box = self._ui.get("input")
+        if box is None:
+            return
+        try:
+            text = box.get("1.0", "end-1c").strip()
+        except Exception:  # noqa: BLE001
+            return
+        if not text:
+            return
+        self._begin_user_message(text)
+
+    def _begin_user_message(self, text: str) -> None:
+        if self._busy:
+            return
+        if not ollama_installed():
+            self._set_status("Install ollama and start the Ollama app to chat.")
+            return
+        chat_store.append_message(self.store, role="user", content=text)
+        self._refresh_conversation_view()
+        box = self._ui.get("input")
+        if box is not None:
+            try:
+                box.delete("1.0", tk.END)
+            except Exception:  # noqa: BLE001
+                pass
+        self._start_stream_turn()
+
+    def _set_stop_mode(self) -> None:
+        btn = self._ui.get("send_btn")
+        if btn is not None:
+            btn.configure(text=INSIGHT_STOP_BTN_TEXT, style="Stop.TButton")
+
+    def _set_send_mode(self) -> None:
+        btn = self._ui.get("send_btn")
+        if btn is not None:
+            btn.configure(text="Send", style="Accent.TButton")
+
+    def _stop_stream(self) -> None:
+        if not self._busy:
+            return
+        self._stopped = True
+        self._stream.request_stop(self.tracker.root)
+        self._busy = False
+        self._set_status(INSIGHT_STATUS_STOPPED)
+        self._set_send_mode()
+        partial = self._ui.get("_stream_partial", "")
+        if partial.strip():
+            chat_store.append_message(self.store, role="assistant", content=partial)
+            self.persist()
+            self._refresh_conversation_view()
+
+    def _on_escape(self, _event: Any = None) -> str | None:
+        if self._busy:
+            self._stop_stream()
+            return "break"
+        if self.store.get("panel", {}).get("open"):
+            self.toggle(open=False)
+            return "break"
+        return None
+
+    def _start_stream_turn(self) -> None:
+        self._busy = True
+        self._stopped = False
+        self._stream.reset()
+        self._ui["_stream_partial"] = ""
+        self._set_status(INSIGHT_STATUS_WRITING)
+        self._set_stop_mode()
+        assistant = normalize_assistant_settings({"assistant": self.tracker.settings})
+        conv_id = self.store.get("active_conversation_id")
+        history = chat_store.model_messages_for_conversation(self.store, conv_id or "")
+        messages = [{"role": "system", "content": _LOCAL_COACH_SYSTEM}] + history
+        root = self.tracker.root
+        gate = self._stream.gate
+        partial_holder: list[str] = []
+
+        def append_chunk(chunk: str) -> None:
+            partial_holder.append(chunk)
+            combined = "".join(partial_holder)
+
+            def ui() -> None:
+                self._ui["_stream_partial"] = combined
+                self._append_streaming_assistant(combined)
+
+            gate.deliver(ui)
+            post_to_ui(root, ui)
+
+        def worker() -> None:
+            text = ""
+            try:
+                ensure_remote_host_confirmed(
+                    assistant["host"],
+                    assistant.get("confirmed_remote_hosts"),
+                )
+                client = get_ollama_client(assistant["host"])
+
+                opened_stream: Any = None
+                opened_client: Any = None
+                opened_handle: Any = None
+
+                def on_open(stream: Any, dedicated: Any, handle: Any) -> None:
+                    nonlocal opened_stream, opened_client, opened_handle
+                    opened_stream = stream
+                    opened_client = dedicated
+                    opened_handle = handle
+                    self._stream.active_stream = stream
+                    self._stream.stream_client = dedicated
+                    self._stream.stream_handle = handle
+
+                response = ollama_chat(
+                    client,
+                    model=assistant["model"],
+                    messages=messages,
+                    host=assistant["host"],
+                    keep_alive=assistant["keep_alive"],
+                    on_chunk=append_chunk,
+                    cancel_event=self._stream.cancel_event,
+                    on_stream_open=on_open,
+                )
+                message = response.get("message") or {}
+                text = (message.get("content") or "").strip() or "".join(partial_holder).strip()
+            except OllamaCancelled:
+                return
+            except OllamaConnectionLost:
+                text = "".join(partial_holder).strip()
+            except Exception as exc:  # noqa: BLE001
+                err = ollama_failure_message(exc, model=assistant["model"])
+
+                def show_err() -> None:
+                    if not self._stopped:
+                        self._set_status(err)
+
+                post_to_ui(root, lambda: gate.deliver(show_err))
+                return
+            finally:
+                self._stream.active_stream = None
+                self._stream.stream_client = None
+                self._stream.stream_handle = None
+
+            final = text
+
+            def finish() -> None:
+                if self._stopped:
+                    return
+                self._busy = False
+                self._set_send_mode()
+                self._ui.pop("_stream_marker", None)
+                if final.strip():
+                    chat_store.append_message(self.store, role="assistant", content=final)
+                    self.persist()
+                self._refresh_conversation_view()
+                self._set_status("Ready.")
+
+            post_to_ui(root, lambda: gate.deliver(finish))
+
+        start_ollama_daemon(worker, name="assistant-chat")
+
+    def _append_streaming_assistant(self, text: str) -> None:
+        import tkinter as tk
+
+        transcript = self._ui.get("transcript")
+        if transcript is None:
+            return
+        _, bot_tag = self._ui.get("tags", ("assistant_user", "assistant_bot"))
+        marker = self._ui.get("_stream_marker")
+        try:
+            transcript.configure(state=tk.NORMAL)
+            if marker is None:
+                transcript.insert(tk.END, text + "\n", (bot_tag,))
+                self._ui["_stream_marker"] = transcript.index("end-2l linestart")
+            else:
+                transcript.delete(marker, tk.END)
+                transcript.insert(marker, text + "\n", (bot_tag,))
+            transcript.configure(state=tk.DISABLED)
+            transcript.see(tk.END)
+        except tk.TclError:
+            pass
+
+    def _clear_confirm(self) -> None:
+        host = self._ui.get("confirm_host")
+        if host is not None:
+            for child in host.winfo_children():
+                child.destroy()
+
+    def _show_delete_all_confirm(self) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+
+        self._clear_confirm()
+        host = self._ui["confirm_host"]
+        n, earliest = chat_store.conversation_count_and_earliest(self.store)
+        theme = self.tracker.theme
+        frame = ttk.Frame(host, padding=8)
+        frame.pack(fill=tk.X)
+        date_part = earliest or "unknown date"
+        msg = (
+            f"Delete {n} conversation{'s' if n != 1 else ''} since {date_part}? "
+            "This can't be undone. Copies in backups you exported earlier are not deleted."
+        )
+        ttk.Label(frame, text=msg, wraplength=340).pack(anchor="w", pady=(0, 6))
+        entry = ttk.Entry(frame, width=24)
+        entry.pack(anchor="w", pady=(0, 6))
+        ttk.Label(frame, text="Type DELETE to confirm").pack(anchor="w")
+        btn_row = ttk.Frame(frame)
+        btn_row.pack(anchor="w", pady=(6, 0))
+        delete_btn = ttk.Button(btn_row, text="Delete", style="Stop.TButton", state=tk.DISABLED)
+        cancel_btn = ttk.Button(btn_row, text="Cancel", command=self._clear_confirm)
+
+        def maybe_enable(_event: Any = None) -> None:
+            try:
+                ok = entry.get().strip() == "DELETE"
+            except tk.TclError:
+                ok = False
+            delete_btn.configure(state=tk.NORMAL if ok else tk.DISABLED)
+
+        entry.bind("<KeyRelease>", maybe_enable)
+
+        def do_delete() -> None:
+            chat_store.delete_all_conversations(self.store)
+            self.persist(purge_after_delete_all=True)
+            self._refresh_conversation_view()
+            self._clear_confirm()
+
+        delete_btn.configure(command=do_delete)
+        delete_btn.pack(side=tk.LEFT, padx=(0, 8))
+        cancel_btn.pack(side=tk.LEFT)
+
+        def export_first() -> None:
+            self.tracker.show_export()
+
+        link = ttk.Label(frame, text="Export first", cursor="hand2", style="Muted.TLabel")
+        link.pack(anchor="w", pady=(6, 0))
+        link.bind("<Button-1>", lambda _e: export_first())
+        frame.bind("<Escape>", lambda _e: (self._clear_confirm(), "break"))
+        cancel_btn.focus_set()
+
+    def destroy(self) -> None:
+        self._destroyed = True
+        self._stream.gate.cancel()
+        if self._busy:
+            self._stream.request_stop(self.tracker.root)
+
+
+def install_assistant_panel(tracker: Any) -> AssistantPanelController:
+    controller = AssistantPanelController(tracker)
+    tracker._assistant_panel = controller
+    controller.reload_for_journal(tracker.data_path)
+    if controller.store.get("panel", {}).get("open"):
+        controller.ensure_mounted()
+        controller._apply_visibility()
+    return controller
+
+
+def toggle_assistant_panel(tracker: Any) -> None:
+    ctrl = getattr(tracker, "_assistant_panel", None)
+    if ctrl is None:
+        ctrl = install_assistant_panel(tracker)
+    ctrl.toggle()

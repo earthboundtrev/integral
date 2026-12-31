@@ -115,8 +115,8 @@ def test_banner_host_survives_content_rebuild():
         assert banner_host is not None
         banner_host_path = str(banner_host)
         
-        # Verify banner_host is in shell_frame hierarchy
-        assert banner_host.master == tracker._shell_frame
+        # Verify banner_host is in the shell main column (#239 layout)
+        assert banner_host.master == tracker._shell_main_column
         
         # Rebuild content multiple times
         for i in range(3):

@@ -28,7 +28,7 @@ from inline_validation import (
     set_field_error,
     wire_focusout_validation,
 )
-from paths import APP_VERSION, creative_projects_dir
+from paths import APP_VERSION, assistant_chats_file, creative_projects_dir
 import ui_scroll
 from ui_scroll import refresh_scroll_region
 from vault import (
@@ -1421,6 +1421,14 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
     options = ttk.Frame(content)
     options.pack(fill=tk.X, padx=15, pady=(8, 4))
 
+    exclude_assistant_var = tk.BooleanVar(value=False)
+    exclude_assistant_chk = ttk.Checkbutton(
+        options,
+        text="Exclude assistant chats",
+        variable=exclude_assistant_var,
+    )
+    exclude_assistant_chk.pack(anchor="w", pady=(0, 4))
+
     encrypt_var = tk.BooleanVar(value=_vault_active(tracker) and CRYPTO_AVAILABLE)
     encrypt_chk = ttk.Checkbutton(options, text="&Encrypt with passphrase", variable=encrypt_var)
     if not CRYPTO_AVAILABLE:
@@ -1758,6 +1766,8 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 path,
                 creative_root=creative_projects_dir(),
                 fitness_db_path=_active_fitness_db_path(tracker),
+                assistant_chats_path=assistant_chats_file(),
+                include_assistant_chats=not exclude_assistant_var.get(),
             )
             fitness_note = "with fitness DB" if manifest.get("has_fitness") else "no fitness DB"
             tracker.ensure_status_banner().show_success(
@@ -1831,6 +1841,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                     dest,
                     creative_root=creative_projects_dir(),
                     passphrase=passphrase,
+                    include_assistant_chats=not exclude_assistant_var.get(),
                 )
                 tracker.root.after(0, lambda m=manifest, d=dest: on_export_done(None, m, d))
             except BaseException as exc:  # noqa: BLE001

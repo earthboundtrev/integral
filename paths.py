@@ -82,6 +82,22 @@ def data_file() -> str:
     return os.path.join(user_data_dir(), "data.json")
 
 
+ASSISTANT_CHATS_FILE_NAME = "assistant_chats.json"
+
+
+def assistant_chats_path_for_journal(journal_path: str | None = None) -> str:
+    """Sidecar chat history path beside the resolved journal storage file (#239)."""
+    from vault import journal_storage_path
+
+    journal_path = journal_path or data_file()
+    storage = journal_storage_path(journal_path)
+    return os.path.join(os.path.dirname(storage) or ".", ASSISTANT_CHATS_FILE_NAME)
+
+
+def assistant_chats_file() -> str:
+    return assistant_chats_path_for_journal(data_file())
+
+
 def running_under_pytest() -> bool:
     """True when the pytest session has marked the process as a test run (#361)."""
     return _env_flag(INTEGRAL_PYTEST_ACTIVE_ENV)

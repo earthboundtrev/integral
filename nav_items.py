@@ -53,6 +53,13 @@ NAV_ITEMS: tuple[NavItem, ...] = (
         "journal write",
     ),
     NavItem(
+        "assistant",
+        "Assistant",
+        False,
+        _surfaces("sidebar", "goto"),
+        "assistant chat ollama ai",
+    ),
+    NavItem(
         "graphs",
         "Graphs & Progress",
         True,

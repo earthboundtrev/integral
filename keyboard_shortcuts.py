@@ -24,6 +24,7 @@ SHORTCUT_ROWS: tuple[tuple[str, str], ...] = (
     ("Log workout", "Ctrl+Shift+W"),
     ("Daily reflection (Reflect)", "Ctrl+Shift+R"),
     ("Journal", "Ctrl+Shift+J"),
+    ("Assistant chat panel", "Ctrl+Shift+A"),
     ("Weekly Summary", "Ctrl+Shift+I"),
     ("Graphs & Progress", "Ctrl+Shift+G"),
     ("Go to…", "Ctrl+K"),
@@ -33,6 +34,7 @@ SHORTCUT_ROWS: tuple[tuple[str, str], ...] = (
 SIDEBAR_SHORTCUTS: dict[str, str] = {
     "reflect": "Ctrl+Shift+R",
     "journal": "Ctrl+Shift+J",
+    "assistant": "Ctrl+Shift+A",
     "graphs": "Ctrl+Shift+G",
     "weekly_summary": "Ctrl+Shift+I",
 }
@@ -274,6 +276,12 @@ def install_global_shortcuts(tracker: Any) -> None:
         lambda: tracker._run_nav_shortcut(
             "journal", lambda: tracker._raise_or_open("journal")
         ),
+    )
+    _bind_shift_letter(
+        root,
+        "A",
+        tracker,
+        lambda: tracker._run_nav_shortcut("assistant", tracker.toggle_assistant_panel),
     )
     _bind_shift_letter(
         root,
