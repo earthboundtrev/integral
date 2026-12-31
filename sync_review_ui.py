@@ -137,11 +137,15 @@ def mount_sync_review(
     def _show_review_body(*, show_rating: bool = False) -> None:
         confirm_frame.pack_forget()
         columns.pack(fill=tk.BOTH, expand=True, padx=20, pady=(0, 8))
+        rating_frame.pack_forget()
         if show_rating:
-            rating_frame.pack(fill=tk.X)
-        else:
-            rating_frame.pack_forget()
-        actions.pack(fill=tk.X, padx=20, pady=(8, 16))
+            if actions.winfo_ismapped():
+                rating_frame.pack(fill=tk.X, before=actions)
+            else:
+                actions.pack(fill=tk.X, padx=20, pady=(8, 16))
+                rating_frame.pack(fill=tk.X, before=actions)
+        if not actions.winfo_ismapped():
+            actions.pack(fill=tk.X, padx=20, pady=(8, 16))
         state["confirm_mode"] = None
 
     def _show_confirm_body(*, side: str) -> None:
