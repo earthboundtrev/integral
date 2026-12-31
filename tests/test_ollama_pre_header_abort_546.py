@@ -84,8 +84,17 @@ class _PreHeaderStallServer:
                 buf += chunk
             with self._lock:
                 self.request_received_at = time.monotonic()
-            while True:
-                data = conn.recv(4096)
+            conn.settimeout(0.25)
+            while not self._stop.is_set():
+                try:
+                    data = conn.recv(4096)
+                except TimeoutError:
+                    continue
+                except OSError:
+                    with self._lock:
+                        if self.disconnect_at is None:
+                            self.disconnect_at = time.monotonic()
+                    return
                 if not data:
                     with self._lock:
                         if self.disconnect_at is None:
@@ -308,10 +317,12 @@ class _OneLineChatServer:
         self._listen.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._listen.bind(("127.0.0.1", 0))
         self._listen.listen(4)
+        self._listen.settimeout(8.0)
         self.port = self._listen.getsockname()[1]
         self.body = (
             b'{"message":{"role":"assistant","content":"follow-ok"},"done":true}\n'
         )
+        self._done = threading.Event()
         threading.Thread(target=self._once, daemon=True).start()
 
     @property
@@ -319,11 +330,18 @@ class _OneLineChatServer:
         return f"http://127.0.0.1:{self.port}"
 
     def _once(self) -> None:
-        conn, _ = self._listen.accept()
         try:
+            conn, _ = self._listen.accept()
+        except OSError:
+            return
+        try:
+            conn.settimeout(5.0)
             buf = b""
             while b"\r\n\r\n" not in buf:
-                buf += conn.recv(4096)
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
             conn.sendall(
                 b"HTTP/1.1 200 OK\r\n"
                 b"Content-Type: application/x-ndjson\r\n"
@@ -334,6 +352,7 @@ class _OneLineChatServer:
                 b"\r\n"
                 + self.body
             )
+            self._done.set()
         finally:
             with contextlib.suppress(OSError):
                 conn.close()
@@ -374,6 +393,7 @@ def test_shared_client_works_after_pre_header_abort(monkeypatch):
     try:
         shared = get_ollama_client(quick.base_url)
         reset_ollama_request_gate_for_tests()
+        assert quick._done.wait(timeout=5.0)
         out = ollama_chat(
             shared,
             host=quick.base_url,

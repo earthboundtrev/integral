@@ -287,6 +287,11 @@ def _shutdown_network_stream(network_stream: Any) -> bool:
             socket_shutdown = True
         except OSError:
             socket_shutdown = False
+        try:
+            sock.close()
+            socket_shutdown = True
+        except OSError:
+            pass
     stream_closed = False
     close = getattr(network_stream, "close", None)
     if callable(close):
