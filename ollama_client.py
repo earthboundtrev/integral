@@ -735,6 +735,18 @@ def _consume_chat_stream(
                 chat_stream, stream_client, stream_handle=stream_handle
             )
             raise OllamaCancelled(partial_text="".join(parts)) from None
+        except OllamaFirstTokenTimeout:
+            read_session.abandon_inflight = True
+            abort_ollama_chat_stream(
+                chat_stream, stream_client, stream_handle=stream_handle
+            )
+            raise
+        except OllamaTurnTimeout:
+            read_session.abandon_inflight = True
+            abort_ollama_chat_stream(
+                chat_stream, stream_client, stream_handle=stream_handle
+            )
+            raise
         except StopIteration:
             break
         except Exception as exc:  # noqa: BLE001
