@@ -375,9 +375,6 @@ def abort_ollama_chat_stream(
         if handle is not None and handle.network_stream is not None:
             if _shutdown_network_stream(handle.network_stream):
                 succeeded = True
-        if no_response_yet and handle is not None and handle.abort_transport is not None:
-            if _close_abort_transport(handle.abort_transport):
-                succeeded = True
     except AttributeError:
         if stream_client is not None:
             close_dedicated_ollama_client(stream_client)
@@ -391,15 +388,15 @@ def abort_ollama_chat_stream(
         except Exception:
             stream_close_failed = True
 
+    if no_response_yet and handle is not None and handle.abort_transport is not None:
+        if _close_abort_transport(handle.abort_transport):
+            succeeded = True
     if stream_client is not None:
         if close_dedicated_ollama_client(stream_client):
             succeeded = True
 
     if stream_close_failed:
         return False
-    if handle is not None and handle.abort_transport is not None:
-        if _close_abort_transport(handle.abort_transport):
-            succeeded = True
     if response is not None and not response_closed:
         return False
     return succeeded
