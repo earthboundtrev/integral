@@ -324,14 +324,16 @@ class _OneLineChatServer:
             buf = b""
             while b"\r\n\r\n" not in buf:
                 buf += conn.recv(4096)
-            payload = (
+            conn.sendall(
                 b"HTTP/1.1 200 OK\r\n"
                 b"Content-Type: application/x-ndjson\r\n"
-                b"Transfer-Encoding: chunked\r\n\r\n"
+                b"Content-Length: "
+                + str(len(self.body)).encode()
+                + b"\r\n"
+                b"Connection: close\r\n"
+                b"\r\n"
+                + self.body
             )
-            chunk = self.body
-            enc = f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n0\r\n\r\n"
-            conn.sendall(payload + enc)
         finally:
             with contextlib.suppress(OSError):
                 conn.close()

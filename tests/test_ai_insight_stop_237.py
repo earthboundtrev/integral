@@ -265,7 +265,7 @@ def test_follow_up_insight_immediately_after_stop(ollama_test_reset):
     calls = {"n": 0}
     factory = {"seq": 0}
 
-    def _make_client(_host: str):
+    def _make_client(_host: str, **_kwargs):
         factory["seq"] += 1
         client = MagicMock(name=f"ollama-{factory['seq']}")
         client._client = MagicMock()
