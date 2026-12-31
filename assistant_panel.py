@@ -103,6 +103,13 @@ class AssistantPanelController:
     def toggle(self, open: bool | None = None) -> None:
         self.ensure_mounted()
         want_open = open if open is not None else not bool(self.store.get("panel", {}).get("open"))
+        if not want_open and self._shell_slot is not None:
+            try:
+                width = int(self._shell_slot.winfo_width())
+                if width >= 280:
+                    self.store.setdefault("panel", {})["width"] = width
+            except tk.TclError:
+                pass
         self.store.setdefault("panel", {})["open"] = want_open
         self._apply_visibility()
         self.persist()
@@ -241,6 +248,11 @@ class AssistantPanelController:
         menu = tk.Menu(menu_btn, tearoff=0)
         menu_btn["menu"] = menu
         menu.add_command(label="Delete chat history…", command=self._show_delete_all_confirm)
+
+        def _delete_this_conversation() -> None:
+            self._show_delete_conversation_confirm()
+
+        menu.add_command(label="Delete this conversation", command=_delete_this_conversation)
         menu_btn.pack(side=tk.LEFT, padx=(0, 4))
 
         close_btn = ttk.Button(btn_row, text="×", width=3, command=lambda: self.toggle(open=False))
@@ -637,6 +649,36 @@ class AssistantPanelController:
             for child in host.winfo_children():
                 child.destroy()
 
+    def _show_delete_conversation_confirm(self) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+
+        conv = chat_store.get_active_conversation(self.store)
+        if not conv.get("messages"):
+            return
+        self._clear_confirm()
+        host = self._ui["confirm_host"]
+        frame = ttk.Frame(host, padding=8)
+        frame.pack(fill=tk.X)
+        ttk.Label(frame, text="Delete this conversation?").pack(anchor="w", pady=(0, 6))
+        row = ttk.Frame(frame)
+        row.pack(anchor="w")
+        cancel_btn = ttk.Button(row, text="Cancel", command=self._clear_confirm)
+
+        def do_delete() -> None:
+            cid = self.store.get("active_conversation_id")
+            if cid:
+                chat_store.delete_conversation(self.store, cid)
+                self.persist(rotate_bak=True)
+            self._refresh_conversation_view()
+            self._clear_confirm()
+
+        del_btn = ttk.Button(row, text="Delete", command=do_delete)
+        del_btn.pack(side=tk.LEFT, padx=(0, 8))
+        cancel_btn.pack(side=tk.LEFT)
+        frame.bind("<Escape>", lambda _e: (self._clear_confirm(), "break"))
+        cancel_btn.focus_set()
+
     def _show_delete_all_confirm(self) -> None:
         import tkinter as tk
         from tkinter import ttk
@@ -672,7 +714,7 @@ class AssistantPanelController:
 
         def do_delete() -> None:
             chat_store.delete_all_conversations(self.store)
-            self.persist(purge_after_delete_all=True)
+            self.persist(purge_after_delete_all=True, rotate_bak=True)
             self._refresh_conversation_view()
             self._clear_confirm()
 
