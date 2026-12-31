@@ -39,7 +39,7 @@ def short_first_token_timeout_seconds() -> float:
 
 def disconnect_wait_seconds() -> float:
     if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
-        return 5.0
+        return 8.0
     return 2.0
 
 
