@@ -287,6 +287,7 @@ class AssistantPanelController:
         yscroll.pack(side=tk.RIGHT, fill=tk.Y)
         transcript.configure(yscrollcommand=yscroll.set)
         self._ui["transcript"] = transcript
+        transcript.bind("<Escape>", self._on_escape, add="+")
 
         user_tag = "assistant_user"
         bot_tag = "assistant_bot"
@@ -332,10 +333,6 @@ class AssistantPanelController:
         input_box.bind("<Escape>", self._on_escape, add="+")
 
         panel.bind("<Escape>", self._on_escape, add="+")
-        try:
-            self.tracker.root.bind_all("<Escape>", self._on_escape_when_open, add="+")
-        except tk.TclError:
-            pass
         overlay_inner = ttk.Frame(self._overlay, style="Card.TFrame")
         overlay_inner.place(relx=1.0, rely=0, relwidth=0.92, relheight=1, anchor="ne")
         overlay_inner.bind("<Button-1>", lambda _e: "break")
@@ -518,11 +515,6 @@ class AssistantPanelController:
             self.persist()
             self._refresh_conversation_view()
             self._ui["_stop_partial_saved"] = True
-
-    def _on_escape_when_open(self, event: Any = None) -> str | None:
-        if not self.store.get("panel", {}).get("open"):
-            return None
-        return self._on_escape(event)
 
     def _on_escape(self, _event: Any = None) -> str | None:
         if self._busy:

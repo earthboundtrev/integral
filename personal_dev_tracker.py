@@ -2722,9 +2722,6 @@ class PersonalDevelopmentTracker:
         if not getattr(self, "_keyboard_shortcuts_bound", False):
             install_global_shortcuts(self)
         apply_sidebar_shortcut_tooltips(self)
-        from assistant_panel import install_assistant_panel
-
-        install_assistant_panel(self)
 
     def toggle_assistant_panel(self) -> None:
         from assistant_panel import toggle_assistant_panel
