@@ -158,7 +158,7 @@ def test_keep_alive_passed_to_ollama_chat(monkeypatch):
         yield {"message": {"content": "ok"}}
 
     dedicated.chat.side_effect = _stream
-    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host, **_kwargs: dedicated)
     ollama_chat(
         MagicMock(),
         host=DEFAULT_OLLAMA_HOST,

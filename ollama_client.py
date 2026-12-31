@@ -238,6 +238,8 @@ class _ChatStreamHandle:
     stream: Any | None = None
     http_response: Any | None = None
     abort_pending: bool = False
+    network_stream: Any | None = None
+    abort_transport: Any | None = None
 
 
 def _close_stream(stream: Any) -> None:
@@ -247,14 +249,21 @@ def _close_stream(stream: Any) -> None:
             close()
 
 
-def create_dedicated_ollama_client(host: str):
+def create_dedicated_ollama_client(
+    host: str,
+    *,
+    stream_handle: _ChatStreamHandle | None = None,
+):
     """Per-request ``ollama.Client`` for one streaming chat (safe to close on stop/timeout)."""
     try:
         import ollama
     except ImportError as exc:
         raise ImportError("ollama") from exc
     normalized = coerce_host(host)
-    return ollama.Client(host=normalized, timeout=_httpx_timeout())
+    kwargs: dict[str, Any] = {"timeout": _httpx_timeout()}
+    if stream_handle is not None:
+        kwargs["transport"] = _DedicatedAbortTransport(stream_handle)
+    return ollama.Client(host=normalized, **kwargs)
 
 
 def close_dedicated_ollama_client(client: Any) -> bool:
@@ -262,38 +271,77 @@ def close_dedicated_ollama_client(client: Any) -> bool:
     return _abort_in_flight_http(client)
 
 
+def _shutdown_network_stream(network_stream: Any) -> bool:
+    """Interrupt a blocked read on an httpcore network stream (stop/timeout, #237, #546)."""
+    if network_stream is None:
+        return False
+    socket_shutdown = False
+    try:
+        sock = network_stream.get_extra_info("socket")
+    except AttributeError:
+        return False
+    if sock is not None:
+        try:
+            # SHUT_RDWR / Winsock SD_BOTH (2) — avoid importing socket per ADR-010.
+            sock.shutdown(2)
+            socket_shutdown = True
+        except OSError:
+            socket_shutdown = False
+    stream_closed = False
+    close = getattr(network_stream, "close", None)
+    if callable(close):
+        try:
+            close()
+            stream_closed = True
+        except Exception:
+            stream_closed = False
+    return socket_shutdown or stream_closed
+
+
 def _shutdown_response_socket(response: Any) -> bool:
     """Interrupt a blocked socket read for this httpx response (stop/timeout, #237)."""
     if response is None:
         return False
-    socket_shutdown = False
-    extensions = getattr(response, "extensions", None) or {}
-    network = extensions.get("network_stream")
-    if network is not None:
-        sock = network.get_extra_info("socket")
-        if sock is not None:
-            try:
-                # SHUT_RDWR / Winsock SD_BOTH (2) — avoid importing socket per ADR-010.
-                sock.shutdown(2)
-                socket_shutdown = True
-            except OSError:
-                socket_shutdown = False
+    try:
+        extensions = getattr(response, "extensions", None) or {}
+        if not isinstance(extensions, dict):
+            return False
+        network = extensions.get("network_stream")
+    except AttributeError:
+        return False
+    if network is not None and _shutdown_network_stream(network):
+        return True
     response_closed = False
     try:
         response.close()
         response_closed = True
     except Exception:
         response_closed = False
-    return socket_shutdown or response_closed
+    return response_closed
+
+
+def _close_abort_transport(transport: Any) -> bool:
+    close = getattr(transport, "close", None)
+    if not callable(close):
+        return False
+    try:
+        close()
+        return True
+    except Exception:
+        return False
 
 
 def _interrupt_chat_stream_handle(handle: _ChatStreamHandle | None) -> bool:
     if handle is None:
         return False
-    if handle.http_response is None:
-        handle.abort_pending = True
-        return True
-    return _shutdown_response_socket(handle.http_response)
+    if handle.http_response is not None:
+        return _shutdown_response_socket(handle.http_response)
+    if handle.network_stream is not None:
+        return _shutdown_network_stream(handle.network_stream)
+    handle.abort_pending = True
+    if handle.abort_transport is not None:
+        return _close_abort_transport(handle.abort_transport)
+    return False
 
 
 def abort_ollama_chat_stream(
@@ -308,12 +356,23 @@ def abort_ollama_chat_stream(
 
     handle = stream_handle
     response = handle.http_response if handle is not None else None
-    if response is None and handle is not None and handle.http_response is None:
+    if handle is not None and response is None:
         handle.abort_pending = True
 
-    socket_ok = True
-    if response is not None:
-        socket_ok = _shutdown_response_socket(response)
+    succeeded = False
+    response_closed = True
+    try:
+        if response is not None:
+            response_closed = _shutdown_response_socket(response)
+            if response_closed:
+                succeeded = True
+        if handle is not None and handle.network_stream is not None:
+            if _shutdown_network_stream(handle.network_stream):
+                succeeded = True
+    except AttributeError:
+        if stream_client is not None:
+            close_dedicated_ollama_client(stream_client)
+        return False
 
     close = getattr(stream, "close", None)
     if callable(close):
@@ -325,17 +384,116 @@ def abort_ollama_chat_stream(
         except Exception:
             pass
 
-    client_ok = True
-    if stream_client is not None:
-        client_ok = close_dedicated_ollama_client(stream_client)
+    if stream_client is not None and close_dedicated_ollama_client(stream_client):
+        succeeded = True
+    if handle is not None and handle.abort_transport is not None:
+        if _close_abort_transport(handle.abort_transport):
+            succeeded = True
+    if response is not None and not response_closed:
+        return False
+    return succeeded
 
-    if response is not None and not socket_ok:
-        return False
-    if stream_client is not None and not client_ok:
-        return False
-    if handle is not None and handle.abort_pending and response is None:
-        return True
-    return socket_ok or client_ok
+
+class _TrackingSyncBackend:
+    """``httpcore`` network backend that records the live TCP stream on *handle*."""
+
+    __slots__ = ("_handle", "_inner")
+
+    def __init__(self, handle: _ChatStreamHandle) -> None:
+        import httpcore
+
+        self._handle = handle
+        self._inner = httpcore.SyncBackend()
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any | None = None,
+    ) -> Any:
+        stream = self._inner.connect_tcp(
+            host,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+        self._handle.network_stream = stream
+        if self._handle.abort_pending:
+            _shutdown_network_stream(stream)
+        return stream
+
+    def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,
+        socket_options: Any | None = None,
+    ) -> Any:
+        return self._inner.connect_unix_socket(
+            path, timeout=timeout, socket_options=socket_options
+        )
+
+    def sleep(self, seconds: float) -> None:
+        self._inner.sleep(seconds)
+
+
+class _DedicatedAbortTransport:
+    """Per-request httpx transport: one pool, socket visible before response headers (#546)."""
+
+    __slots__ = ("_handle", "_pool")
+
+    def __init__(self, handle: _ChatStreamHandle) -> None:
+        import httpcore
+
+        self._handle = handle
+        self._handle.abort_transport = self
+        self._pool = httpcore.ConnectionPool(
+            max_connections=1,
+            max_keepalive_connections=0,
+            network_backend=_TrackingSyncBackend(handle),
+        )
+
+    def __enter__(self) -> _DedicatedAbortTransport:
+        self._pool.__enter__()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._pool.__exit__(*exc)
+
+    def handle_request(self, request: Any) -> Any:
+        from httpx._models import Request, Response
+        from httpx._transports.default import ResponseStream, map_httpcore_exceptions
+        from httpx._types import SyncByteStream
+
+        assert isinstance(request.stream, SyncByteStream)
+        import httpcore
+
+        req = httpcore.Request(
+            method=request.method,
+            url=httpcore.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
+            headers=request.headers.raw,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+        with map_httpcore_exceptions():
+            resp = self._pool.handle_request(req)
+        return Response(
+            status_code=resp.status,
+            headers=resp.headers,
+            stream=ResponseStream(resp.stream),
+            extensions=resp.extensions,
+            request=request,
+        )
+
+    def close(self) -> None:
+        self._pool.close()
 
 
 class _CapturingHttpStream:
@@ -502,6 +660,13 @@ def _timed_stream_next(
         raise StopIteration
     if kind == "error":
         assert isinstance(payload, BaseException)
+        if (
+            cancel_event is not None
+            and cancel_event.is_set()
+            and is_stream_disconnect(payload)
+        ):
+            session.abandon_inflight = True
+            raise OllamaCancelled()
         raise payload
     return payload
 
@@ -570,9 +735,9 @@ def _consume_chat_stream(
                 raise
             if is_read_timeout(exc):
                 raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout() from exc
-            if partial and is_stream_disconnect(exc):
-                raise OllamaConnectionLost(partial_text=partial) from exc
             if is_stream_disconnect(exc):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise OllamaCancelled(partial_text=partial) from None
                 raise OllamaConnectionLost(partial_text=partial) from exc
             raise
 
@@ -632,8 +797,11 @@ def ollama_chat(
     turn_started = time.monotonic()
     read_session = _StreamReadSession()
     resolved_host = coerce_host(host) if host else (_client_host or DEFAULT_OLLAMA_HOST)
-    stream_client = create_dedicated_ollama_client(resolved_host)
-    stream_handle = _ChatStreamHandle(stream_client=stream_client)
+    stream_handle = _ChatStreamHandle(stream_client=None)
+    stream_client = create_dedicated_ollama_client(
+        resolved_host, stream_handle=stream_handle
+    )
+    stream_handle.stream_client = stream_client
     stream: Any | None = None
     content = ""
     with ollama_request_slot():

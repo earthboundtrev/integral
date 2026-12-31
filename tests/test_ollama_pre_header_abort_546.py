@@ -1,0 +1,384 @@
+"""Pre-response-header socket teardown for streaming Ollama chat (#546)."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import socket
+import sys
+import threading
+import time
+from typing import Any
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+
+pytestmark = pytest.mark.usefixtures("block_non_loopback_sockets")
+
+from ollama_client import (
+    OllamaCancelled,
+    OllamaConnectionLost,
+    OllamaFirstTokenTimeout,
+    _ChatStreamHandle,
+    _consume_chat_stream,
+    _shutdown_response_socket,
+    abort_ollama_chat_stream,
+    get_ollama_client,
+    ollama_chat,
+    reset_ollama_client_cache,
+    reset_ollama_request_gate_for_tests,
+)
+import ollama_client as oc
+
+
+class _PreHeaderStallServer:
+    """Loopback HTTP server that reads the request then holds off response headers."""
+
+    def __init__(self) -> None:
+        self._listen = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listen.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listen.bind(("127.0.0.1", 0))
+        self._listen.listen(8)
+        self.port = self._listen.getsockname()[1]
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self.request_received_at: float | None = None
+        self.disconnect_at: float | None = None
+        self._thread = threading.Thread(
+            target=self._accept_loop, name="pre-header-server", daemon=True
+        )
+        self._thread.start()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self) -> None:
+        self._stop.set()
+        with contextlib.suppress(OSError):
+            self._listen.close()
+        self._thread.join(timeout=2.0)
+
+    def _accept_loop(self) -> None:
+        while not self._stop.is_set():
+            self._listen.settimeout(0.25)
+            try:
+                conn, _addr = self._listen.accept()
+            except OSError:
+                continue
+            threading.Thread(
+                target=self._handle,
+                args=(conn,),
+                name="pre-header-conn",
+                daemon=True,
+            ).start()
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            with self._lock:
+                self.request_received_at = time.monotonic()
+            while True:
+                data = conn.recv(4096)
+                if not data:
+                    with self._lock:
+                        if self.disconnect_at is None:
+                            self.disconnect_at = time.monotonic()
+                    return
+        except OSError:
+            with self._lock:
+                if self.disconnect_at is None:
+                    self.disconnect_at = time.monotonic()
+        finally:
+            with contextlib.suppress(OSError):
+                conn.close()
+
+
+def _wait_until(predicate, *, timeout_s: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def _live_reader_threads() -> list[threading.Thread]:
+    return [
+        t
+        for t in threading.enumerate()
+        if t.name == "ollama-stream-read" and t.is_alive()
+    ]
+
+
+def _fd_count() -> int | None:
+    if sys.platform == "win32":
+        return None
+    try:
+        return len(os.listdir("/proc/self/fd"))
+    except OSError:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _ollama_gate_reset():
+    from ollama_client import ollama_request_in_flight
+
+    reset_ollama_client_cache()
+    reset_ollama_request_gate_for_tests()
+    _wait_until(lambda: not ollama_request_in_flight(), timeout_s=5.0)
+    yield
+    reset_ollama_request_gate_for_tests()
+    reset_ollama_client_cache()
+
+
+def _chat_until_error(
+    host: str,
+    *,
+    handle_box: dict[str, Any],
+    error_box: dict[str, BaseException | None],
+) -> None:
+    shared = get_ollama_client(host)
+
+    def on_open(_stream: Any, _client: Any, handle: Any) -> None:
+        handle_box["handle"] = handle
+
+    try:
+        ollama_chat(
+            shared,
+            host=host,
+            model="test-model",
+            messages=[{"role": "user", "content": "hi"}],
+            on_stream_open=on_open,
+        )
+    except BaseException as exc:  # noqa: BLE001
+        error_box["exc"] = exc
+
+
+def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
+    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.2)
+    baseline_fds = _fd_count()
+
+    for _ in range(10):
+        readers_before = len(_live_reader_threads())
+        server = _PreHeaderStallServer()
+        try:
+            handle_box: dict[str, Any] = {}
+            error_box: dict[str, BaseException | None] = {"exc": None}
+            worker = threading.Thread(
+                target=_chat_until_error,
+                kwargs={
+                    "host": server.base_url,
+                    "handle_box": handle_box,
+                    "error_box": error_box,
+                },
+                daemon=True,
+                name="ollama-pre-header-chat",
+            )
+            worker.start()
+            assert _wait_until(
+                lambda: (
+                    handle_box.get("handle") is not None
+                    and handle_box["handle"].network_stream is not None
+                )
+                or error_box.get("exc") is not None,
+                timeout_s=8.0,
+            )
+            if error_box.get("exc") is not None:
+                raise AssertionError(f"chat failed early: {error_box['exc']!r}")
+            handle = handle_box["handle"]
+            assert handle.http_response is None
+            stop_at = time.monotonic()
+            assert abort_ollama_chat_stream(
+                handle.stream, handle.stream_client, stream_handle=handle
+            )
+            assert _wait_until(lambda: server.disconnect_at is not None, timeout_s=2.0)
+            assert server.disconnect_at is not None
+            assert server.disconnect_at - stop_at < 2.0
+            worker.join(timeout=8.0)
+            assert not worker.is_alive()
+            assert _wait_until(
+                lambda: len(_live_reader_threads()) <= readers_before,
+                timeout_s=3.0,
+            )
+
+            server.disconnect_at = None
+            handle_box.clear()
+            error_box["exc"] = None
+            worker2 = threading.Thread(
+                target=_chat_until_error,
+                kwargs={
+                    "host": server.base_url,
+                    "handle_box": handle_box,
+                    "error_box": error_box,
+                },
+                daemon=True,
+            )
+            worker2.start()
+            worker2.join(timeout=8.0)
+            assert isinstance(error_box["exc"], OllamaFirstTokenTimeout)
+            assert _wait_until(lambda: server.disconnect_at is not None, timeout_s=2.0)
+            assert len(_live_reader_threads()) == readers_before
+        finally:
+            server.close()
+
+    if baseline_fds is not None:
+        assert _fd_count() - baseline_fds <= 8
+
+
+def test_abort_attribute_error_closes_dedicated_client(monkeypatch):
+    handle = _ChatStreamHandle(stream_client=MagicMock())
+    dedicated = MagicMock()
+    dedicated._client = MagicMock()
+    handle.stream_client = dedicated
+
+    def _boom(_response: Any) -> bool:
+        raise AttributeError("simulated httpx change")
+
+    handle.http_response = MagicMock()
+    monkeypatch.setattr(oc, "_shutdown_response_socket", _boom)
+    assert abort_ollama_chat_stream(None, dedicated, stream_handle=handle) is False
+    dedicated._client.close.assert_called_once()
+
+
+def test_abort_returns_false_when_response_close_fails_no_socket():
+    handle = _ChatStreamHandle(stream_client=None)
+    response = MagicMock()
+    response.extensions = {}
+    response.close = MagicMock(side_effect=RuntimeError("close failed"))
+    handle.http_response = response
+    dedicated = MagicMock()
+    dedicated._client = MagicMock()
+    dedicated._client.close = MagicMock(return_value=None)
+    assert abort_ollama_chat_stream(None, dedicated, stream_handle=handle) is False
+
+
+def test_abort_returns_false_when_no_socket_and_client_close_fails():
+    dedicated = MagicMock()
+    dedicated._client = MagicMock()
+    dedicated._client.close = MagicMock(side_effect=RuntimeError("nope"))
+    assert abort_ollama_chat_stream(None, dedicated) is False
+
+
+def test_stop_after_headers_connection_loss_is_cancelled():
+    cancel = threading.Event()
+    cancel.set()
+    req = httpx.Request("POST", "http://127.0.0.1/api/chat")
+
+    class _BrokenIter:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            raise httpx.ReadError("connection lost", request=req)
+
+    with pytest.raises(OllamaCancelled):
+        _consume_chat_stream(
+            _BrokenIter(),
+            turn_started=time.monotonic(),
+            cancel_event=cancel,
+        )
+
+    cancel.clear()
+    with pytest.raises(OllamaConnectionLost):
+        _consume_chat_stream(
+            _BrokenIter(),
+            turn_started=time.monotonic(),
+            cancel_event=None,
+        )
+
+
+def test_shutdown_response_socket_attribute_error_returns_false():
+    response = MagicMock()
+    type(response).extensions = property(lambda _self: (_ for _ in ()).throw(AttributeError))
+    assert _shutdown_response_socket(response) is False
+
+
+class _OneLineChatServer:
+    """Returns a single NDJSON chunk then closes."""
+
+    def __init__(self) -> None:
+        self._listen = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._listen.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._listen.bind(("127.0.0.1", 0))
+        self._listen.listen(4)
+        self.port = self._listen.getsockname()[1]
+        self.body = (
+            b'{"message":{"role":"assistant","content":"follow-ok"},"done":true}\n'
+        )
+        threading.Thread(target=self._once, daemon=True).start()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def _once(self) -> None:
+        conn, _ = self._listen.accept()
+        try:
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                buf += conn.recv(4096)
+            payload = (
+                b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: application/x-ndjson\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+            )
+            chunk = self.body
+            enc = f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n0\r\n\r\n"
+            conn.sendall(payload + enc)
+        finally:
+            with contextlib.suppress(OSError):
+                conn.close()
+            with contextlib.suppress(OSError):
+                self._listen.close()
+
+
+def test_shared_client_works_after_pre_header_abort(monkeypatch):
+    monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.15)
+    stall = _PreHeaderStallServer()
+    try:
+        error_box: dict[str, BaseException | None] = {"exc": None}
+        handle_box: dict[str, Any] = {}
+        worker = threading.Thread(
+            target=_chat_until_error,
+            kwargs={
+                "host": stall.base_url,
+                "handle_box": handle_box,
+                "error_box": error_box,
+            },
+            daemon=True,
+        )
+        worker.start()
+        assert _wait_until(
+            lambda: handle_box.get("handle") is not None
+            and handle_box["handle"].network_stream is not None,
+            timeout_s=8.0,
+        )
+        handle = handle_box["handle"]
+        abort_ollama_chat_stream(
+            handle.stream, handle.stream_client, stream_handle=handle
+        )
+        worker.join(timeout=8.0)
+    finally:
+        stall.close()
+
+    quick = _OneLineChatServer()
+    try:
+        shared = get_ollama_client(quick.base_url)
+        reset_ollama_request_gate_for_tests()
+        out = ollama_chat(
+            shared,
+            host=quick.base_url,
+            model="m",
+            messages=[{"role": "user", "content": "x"}],
+        )
+        assert "follow-ok" in (out.get("message") or {}).get("content", "")
+    finally:
+        with contextlib.suppress(OSError):
+            quick._listen.close()

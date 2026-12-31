@@ -123,7 +123,7 @@ def test_ollama_chat_first_token_timeout_survives_stream_close(monkeypatch, olla
     dedicated._client = MagicMock()
     shared = MagicMock()
     shared._client = MagicMock()
-    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host, **_kwargs: dedicated)
 
     with pytest.raises(OllamaFirstTokenTimeout) as err:
         ollama_chat(
@@ -158,7 +158,7 @@ def test_ollama_chat_first_token_returns_near_deadline_not_after_join(monkeypatc
     shared._client = MagicMock()
     oc._client = shared  # type: ignore[attr-defined]
     oc._client_host = DEFAULT_OLLAMA_HOST  # type: ignore[attr-defined]
-    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host, **_kwargs: dedicated)
 
     started = time.monotonic()
     with pytest.raises(OllamaFirstTokenTimeout):
@@ -215,7 +215,7 @@ def test_ollama_chat_after_first_token_timeout_recovers_client_cache(monkeypatch
 
     dedicated_calls = {"n": 0}
 
-    def dedicated_factory(_host: str):
+    def dedicated_factory(_host: str, **_kwargs):
         dedicated_calls["n"] += 1
         dedicated = MagicMock(name=f"dedicated-{dedicated_calls['n']}")
         dedicated._client = MagicMock()
@@ -273,7 +273,7 @@ def test_ollama_chat_turn_timeout_survives_generator_close(monkeypatch, ollama_t
     dedicated.chat.side_effect = lambda **_kwargs: BusyStream()
     dedicated._client = MagicMock()
     shared = MagicMock()
-    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host, **_kwargs: dedicated)
 
     with pytest.raises(OllamaTurnTimeout) as err:
         ollama_chat(
@@ -341,7 +341,7 @@ def test_connect_failure_surfaces_quickly(ollama_test_reset, monkeypatch):
 
     dedicated = MagicMock()
     dedicated.chat.side_effect = httpx.ConnectError("refused", request=MagicMock())
-    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host, **_kwargs: dedicated)
     with pytest.raises(httpx.ConnectError):
         ollama_chat(
             MagicMock(),

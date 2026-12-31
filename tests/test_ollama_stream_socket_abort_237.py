@@ -10,7 +10,6 @@ import threading
 import time
 from typing import Any
 
-import httpx
 import pytest
 
 pytestmark = pytest.mark.usefixtures("block_non_loopback_sockets")
@@ -27,9 +26,6 @@ from ollama_client import (
     reset_ollama_client_cache,
     reset_ollama_request_gate_for_tests,
 )
-
-_WINDOWS_EXE_CI = os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1"
-
 
 class _StallChatServer:
     """Minimal loopback HTTP server: accept /api/chat, send headers, stall on body read."""
@@ -212,13 +208,6 @@ def _chat_until_response(
         error_box["exc"] = exc
 
 
-@pytest.mark.skipif(
-    _WINDOWS_EXE_CI,
-    reason=(
-        "NEEDS-WINDOWS: GitHub Actions timing for full ollama_chat stall; "
-        "socket shutdown path covered by test_abort_shutdown_path_disconnects_stall_server_ten_cycles"
-    ),
-)
 def test_ollama_chat_stop_and_first_token_timeout_on_stall_server(monkeypatch):
     import ollama_client as oc
 
