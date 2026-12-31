@@ -26,6 +26,7 @@ from ollama_client import (
     reset_ollama_request_gate_for_tests,
     start_ollama_daemon,
 )
+from tests.conftest import patch_streaming_ollama_clients
 from ollama_failures import (
     OllamaBusyError,
     OllamaConnectionLost,
@@ -111,22 +112,33 @@ def test_ollama_chat_first_token_timeout_survives_stream_close(monkeypatch, olla
 
     monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.05)
 
+    hold = threading.Event()
+
     def hang_stream():
-        time.sleep(2.0)
+        hold.wait(5.0)
         yield {"message": {"content": "late"}}
 
-    client = MagicMock()
-    client.chat.side_effect = lambda **_kwargs: hang_stream()
-    client._client = MagicMock()
+    dedicated = MagicMock()
+    dedicated.chat.side_effect = lambda **_kwargs: hang_stream()
+    dedicated._client = MagicMock()
+    shared = MagicMock()
+    shared._client = MagicMock()
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
 
     with pytest.raises(OllamaFirstTokenTimeout) as err:
-        ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}])
+        ollama_chat(
+            shared,
+            host=DEFAULT_OLLAMA_HOST,
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+        )
 
     assert classify_ollama_exception(err.value) == OllamaFailureKind.TIMED_OUT
     assert user_message_for_failure(OllamaFailureKind.TIMED_OUT, model=DEFAULT_MODEL) == (
         "Timed out waiting for Ollama."
     )
-    client._client.close.assert_called_once()
+    dedicated._client.close.assert_called()
+    shared._client.close.assert_not_called()
 
 
 def test_ollama_chat_first_token_returns_near_deadline_not_after_join(monkeypatch, ollama_test_reset):
@@ -139,19 +151,28 @@ def test_ollama_chat_first_token_returns_near_deadline_not_after_join(monkeypatc
         time.sleep(10**6)
         yield {"message": {"content": "never"}}
 
-    client = MagicMock()
-    client.chat.side_effect = lambda **_kwargs: infinite_hang()
-    client._client = MagicMock()
-    oc._client = client  # type: ignore[attr-defined]
+    dedicated = MagicMock()
+    dedicated.chat.side_effect = lambda **_kwargs: infinite_hang()
+    dedicated._client = MagicMock()
+    shared = MagicMock()
+    shared._client = MagicMock()
+    oc._client = shared  # type: ignore[attr-defined]
     oc._client_host = DEFAULT_OLLAMA_HOST  # type: ignore[attr-defined]
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
 
     started = time.monotonic()
     with pytest.raises(OllamaFirstTokenTimeout):
-        ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}])
+        ollama_chat(
+            shared,
+            host=DEFAULT_OLLAMA_HOST,
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+        )
     elapsed = time.monotonic() - started
 
     assert elapsed < deadline + 0.35
-    assert oc._client is None
+    assert oc._client is shared
+    dedicated._client.close.assert_called()
     readers = [t for t in threading.enumerate() if t.name == "ollama-stream-read"]
     assert readers and readers[0].is_alive()
 
@@ -167,13 +188,13 @@ def test_fetch_insight_first_token_timeout_message_and_deadline(monkeypatch, oll
         time.sleep(10**6)
         yield {"message": {"content": "never"}}
 
-    client = MagicMock()
-    client.chat.side_effect = lambda **_kwargs: infinite_hang()
-    client._client = MagicMock()
+    dedicated = MagicMock()
+    dedicated.chat.side_effect = lambda **_kwargs: infinite_hang()
+    dedicated._client = MagicMock()
 
     started = time.monotonic()
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch_streaming_ollama_clients(dedicated):
             with pytest.raises(RuntimeError, match="Timed out waiting for Ollama"):
                 fetch_insight("ctx", model=DEFAULT_MODEL, host=DEFAULT_OLLAMA_HOST)
     elapsed = time.monotonic() - started
@@ -192,22 +213,40 @@ def test_ollama_chat_after_first_token_timeout_recovers_client_cache(monkeypatch
     def ok_stream():
         yield {"message": {"content": "recovered"}}
 
-    bad_client = MagicMock()
-    bad_client.chat.side_effect = lambda **_kwargs: hang()
-    bad_client._client = MagicMock()
+    dedicated_calls = {"n": 0}
 
-    good_client = MagicMock()
-    good_client.chat.side_effect = lambda **_kwargs: ok_stream()
+    def dedicated_factory(_host: str):
+        dedicated_calls["n"] += 1
+        dedicated = MagicMock(name=f"dedicated-{dedicated_calls['n']}")
+        dedicated._client = MagicMock()
+        if dedicated_calls["n"] == 1:
+            dedicated.chat.side_effect = lambda **_kwargs: hang()
+        else:
+            dedicated.chat.side_effect = lambda **_kwargs: ok_stream()
+        return dedicated
 
-    oc._client = bad_client  # type: ignore[attr-defined]
+    shared = MagicMock()
+    shared._client = MagicMock()
+    oc._client = shared  # type: ignore[attr-defined]
     oc._client_host = DEFAULT_OLLAMA_HOST  # type: ignore[attr-defined]
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", dedicated_factory)
 
     with pytest.raises(OllamaFirstTokenTimeout):
-        ollama_chat(bad_client, model="m", messages=[{"role": "user", "content": "hi"}])
+        ollama_chat(
+            shared,
+            host=DEFAULT_OLLAMA_HOST,
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+        )
 
-    oc._client = good_client  # type: ignore[attr-defined]
-    result = ollama_chat(good_client, model="m", messages=[{"role": "user", "content": "hi"}])
+    result = ollama_chat(
+        shared,
+        host=DEFAULT_OLLAMA_HOST,
+        model="m",
+        messages=[{"role": "user", "content": "hi"}],
+    )
     assert result["message"]["content"] == "recovered"
+    assert oc._client is shared
 
 
 def test_ollama_chat_turn_timeout_survives_generator_close(monkeypatch, ollama_test_reset):
@@ -230,12 +269,21 @@ def test_ollama_chat_turn_timeout_survives_generator_close(monkeypatch, ollama_t
         def close(self):
             raise ValueError("generator already executing")
 
-    client = MagicMock()
-    client.chat.side_effect = lambda **_kwargs: BusyStream()
-    client._client = MagicMock()
+    dedicated = MagicMock()
+    dedicated.chat.side_effect = lambda **_kwargs: BusyStream()
+    dedicated._client = MagicMock()
+    shared = MagicMock()
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
 
     with pytest.raises(OllamaTurnTimeout) as err:
-        ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}])
+        ollama_chat(
+            shared,
+            host=DEFAULT_OLLAMA_HOST,
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+        )
+
+    dedicated._client.close.assert_called()
 
     assert classify_ollama_exception(err.value) == OllamaFailureKind.TIMED_OUT
     wrapped = ollama_failure_message(err.value, model=DEFAULT_MODEL)
@@ -281,19 +329,27 @@ def test_connect_on_first_stream_chunk_maps_not_running(ollama_test_reset):
     with pytest.raises(RuntimeError, match="Ollama is not running"):
         from ai_insights import fetch_insight
 
-        client = MagicMock()
-        client.chat.side_effect = lambda **_kwargs: stream()
+        dedicated = MagicMock()
+        dedicated.chat.side_effect = lambda **_kwargs: stream()
         with patch("ai_insights.ollama_installed", return_value=True):
-            with patch("ai_insights.get_ollama_client", return_value=client):
+            with patch_streaming_ollama_clients(dedicated):
                 fetch_insight("ctx", model=DEFAULT_MODEL, host=DEFAULT_OLLAMA_HOST)
 
 
-def test_connect_failure_surfaces_quickly(ollama_test_reset):
-    client = MagicMock()
-    client.chat.side_effect = httpx.ConnectError("refused", request=MagicMock())
+def test_connect_failure_surfaces_quickly(ollama_test_reset, monkeypatch):
+    import ollama_client as oc
+
+    dedicated = MagicMock()
+    dedicated.chat.side_effect = httpx.ConnectError("refused", request=MagicMock())
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
     with pytest.raises(httpx.ConnectError):
-        ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}])
-    client.chat.assert_called_once()
+        ollama_chat(
+            MagicMock(),
+            host=DEFAULT_OLLAMA_HOST,
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+        )
+    dedicated.chat.assert_called_once()
 
 
 def test_single_flight_second_nonblocking_raises_busy(ollama_test_reset):
@@ -444,7 +500,7 @@ def test_assistant_path_does_not_log_journal_text_at_info(caplog, block_non_loop
 
     client.chat.side_effect = _stream
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch_streaming_ollama_clients(client):
             fetch_insight(ctx, model=DEFAULT_MODEL, host=DEFAULT_OLLAMA_HOST)
 
     combined = " ".join(rec.getMessage() for rec in caplog.records if rec.levelno >= logging.INFO)

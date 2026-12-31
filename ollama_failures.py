@@ -41,6 +41,14 @@ class OllamaConnectionLost(Exception):
         self.partial_text = partial_text
 
 
+class OllamaCancelled(Exception):
+    """User stopped streaming; partial text may be available (#237)."""
+
+    def __init__(self, *, partial_text: str = "") -> None:
+        super().__init__("stopped")
+        self.partial_text = partial_text
+
+
 def _httpx_types() -> tuple[type[BaseException], ...]:
     try:
         import httpx

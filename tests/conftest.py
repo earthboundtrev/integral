@@ -18,9 +18,20 @@ import tkinter as tk
 
 install_tk_constructor_guard()
 from collections.abc import Iterator
-from unittest.mock import patch
+from contextlib import contextmanager
+from unittest.mock import MagicMock, patch
 
 import pytest
+
+
+@contextmanager
+def patch_streaming_ollama_clients(dedicated: MagicMock) -> Iterator[MagicMock]:
+    """Route list/warm-up through a shared mock; streaming chat through *dedicated*."""
+    shared = MagicMock(name="shared-ollama-client")
+    with patch("ai_insights.get_ollama_client", return_value=shared), patch(
+        "ollama_client.create_dedicated_ollama_client", return_value=dedicated
+    ):
+        yield shared
 
 
 def create_tk_root(*, withdraw: bool = True) -> tk.Tk:

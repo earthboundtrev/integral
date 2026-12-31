@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Literal
 
 import journal
 from ollama_failures import (
+    OllamaCancelled,
     OllamaConnectionLost,
     OllamaEmptyResponse,
     OllamaFailureKind,
@@ -20,6 +22,7 @@ from ollama_client import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_MODEL,
     DEFAULT_OLLAMA_HOST,
+    abort_ollama_chat_stream,
     apply_assistant_settings,
     ensure_remote_host_confirmed,
     get_ollama_client,
@@ -32,10 +35,12 @@ from ollama_client import (
     start_ollama_daemon,
 )
 from theme import style_text_widget
-from tk_worker import get_bridge, post_to_ui, ui_bridge_active
+from tk_worker import DeliveryGate, get_bridge, post_to_ui, ui_bridge_active
 
 INSIGHT_STREAM_THINKING_DELAY_MS = 180
-INSIGHT_STATUS_WRITING = "Writing insight…"
+INSIGHT_STATUS_WRITING = "Writing insight… (Esc or Stop to end)"
+INSIGHT_STATUS_STOPPED = "Stopped. Partial answer kept."
+INSIGHT_STOP_BTN_TEXT = "Stop"
 INSIGHT_THINKING_LINE = "Thinking…"
 INSIGHT_JUMP_LATEST_LABEL = "Jump to latest ↓"
 INSIGHT_CONNECTION_BANNER = (
@@ -228,6 +233,34 @@ _warmup_session_started = False
 _warmup_session_lock = threading.Lock()
 
 
+@dataclass
+class InsightStreamControl:
+    """Per-request cancel gate for streaming insight (#237)."""
+
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    gate: DeliveryGate = field(default_factory=DeliveryGate)
+    active_stream: Any | None = None
+    stream_client: Any | None = None
+    stream_handle: Any | None = None
+
+    def reset(self) -> None:
+        # New event so an in-flight worker keeps its stopped flag; follow-up gets a fresh gate.
+        self.cancel_event = threading.Event()
+        self.gate = DeliveryGate()
+        self.active_stream = None
+        self.stream_client = None
+        self.stream_handle = None
+
+    def request_stop(self, _root: tk.Misc | None = None) -> None:
+        self.cancel_event.set()
+        self.gate.cancel()
+        abort_ollama_chat_stream(
+            self.active_stream,
+            self.stream_client,
+            stream_handle=self.stream_handle,
+        )
+
+
 def reset_assistant_warmup_for_tests() -> None:
     """Allow warm-up to run again (tests only)."""
     global _warmup_session_started
@@ -273,6 +306,7 @@ def notify_assistant_panel_visible(
                 model=model,
                 messages=[{"role": "user", "content": "."}],
                 keep_alive=keep_alive,
+                host=host,
             )
         except Exception as exc:  # noqa: BLE001
             status_message = ollama_failure_message(exc, model=model)
@@ -530,6 +564,8 @@ def fetch_insight(
     keep_alive: str = DEFAULT_KEEP_ALIVE,
     confirmed_remote_hosts: list[str] | None = None,
     on_chunk: Callable[[str], None] | None = None,
+    stream_control: InsightStreamControl | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> str:
     """Blocking Ollama call. Run off the UI thread."""
     resolved_model = (model or "").strip() or DEFAULT_MODEL
@@ -541,13 +577,45 @@ def fetch_insight(
 
     try:
         client = get_ollama_client(host)
-        response = ollama_chat(
-            client,
-            model=resolved_model,
-            messages=build_chat_messages(context, kind=kind, days=days),
-            keep_alive=keep_alive,
-            on_chunk=on_chunk,
-        )
+
+        opened_stream: Any | None = None
+        opened_client: Any | None = None
+        opened_handle: Any | None = None
+
+        def _on_stream_open(stream: Any, dedicated_client: Any, handle: Any) -> None:
+            nonlocal opened_stream, opened_client, opened_handle
+            opened_stream = stream
+            opened_client = dedicated_client
+            opened_handle = handle
+            if stream_control is not None:
+                stream_control.active_stream = stream
+                stream_control.stream_client = dedicated_client
+                stream_control.stream_handle = handle
+
+        resolved_cancel = cancel_event
+        if resolved_cancel is None and stream_control is not None:
+            resolved_cancel = stream_control.cancel_event
+        try:
+            response = ollama_chat(
+                client,
+                model=resolved_model,
+                messages=build_chat_messages(context, kind=kind, days=days),
+                host=host,
+                keep_alive=keep_alive,
+                on_chunk=on_chunk,
+                cancel_event=resolved_cancel,
+                on_stream_open=_on_stream_open if stream_control is not None else None,
+            )
+        finally:
+            if stream_control is not None:
+                if stream_control.active_stream is opened_stream:
+                    stream_control.active_stream = None
+                if stream_control.stream_client is opened_client:
+                    stream_control.stream_client = None
+                if stream_control.stream_handle is opened_handle:
+                    stream_control.stream_handle = None
+    except OllamaCancelled:
+        raise
     except OllamaConnectionLost:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -578,13 +646,24 @@ def run_insight_async(
     on_connection_lost: Callable[[str], None] | None = None,
     on_success: Callable[[str], None],
     on_error: Callable[[str], None],
+    stream_control: InsightStreamControl | None = None,
 ) -> None:
     """Gather context and call Ollama on a background thread."""
 
     def worker() -> None:
+        gate = stream_control.gate if stream_control is not None else DeliveryGate()
+        cancel_event = (
+            stream_control.cancel_event if stream_control is not None else None
+        )
+
         def chunk_from_worker(text: str) -> None:
-            if on_chunk is not None:
-                post_to_ui(root, lambda chunk=text: on_chunk(chunk))
+            if on_chunk is None:
+                return
+
+            def deliver() -> None:
+                gate.deliver(lambda chunk=text: on_chunk(chunk))
+
+            post_to_ui(root, deliver)
 
         try:
             context = collect_recent_context(
@@ -594,6 +673,8 @@ def run_insight_async(
                 fitness_settings=fitness_settings,
                 days=days,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                return
             if not context.strip():
                 raise RuntimeError("No recent data to analyze. Log a few days first.")
             text = fetch_insight(
@@ -605,13 +686,16 @@ def run_insight_async(
                 keep_alive=keep_alive,
                 confirmed_remote_hosts=confirmed_remote_hosts,
                 on_chunk=chunk_from_worker if on_chunk is not None else None,
+                stream_control=stream_control,
+                cancel_event=cancel_event,
             )
+        except OllamaCancelled:
+            return
         except OllamaConnectionLost as exc:
             partial = exc.partial_text
 
             def deliver_lost() -> None:
-                if on_connection_lost is not None:
-                    on_connection_lost(partial)
+                gate.deliver(lambda: on_connection_lost(partial) if on_connection_lost else None)
 
             post_to_ui(root, deliver_lost)
             return
@@ -619,16 +703,19 @@ def run_insight_async(
             captured = exc
 
             def deliver_err() -> None:
-                if isinstance(captured, RuntimeError) and captured.args:
-                    on_error(str(captured.args[0]))
-                else:
-                    on_error(ollama_failure_message(captured, model=model))
+                gate.deliver(
+                    lambda: (
+                        on_error(str(captured.args[0]))
+                        if isinstance(captured, RuntimeError) and captured.args
+                        else on_error(ollama_failure_message(captured, model=model))
+                    )
+                )
 
             post_to_ui(root, deliver_err)
             return
 
         def deliver_ok() -> None:
-            on_success(text)
+            gate.deliver(lambda: on_success(text))
 
         post_to_ui(root, deliver_ok)
 
@@ -823,7 +910,9 @@ def mount_insight_panel(
 
     _sync_status_label()
 
-    insight_busy = {"active": False}
+    insight_busy = {"active": False, "stopped": False}
+    stream_control = InsightStreamControl()
+    setattr(parent, "_integral_insight_stream_control", stream_control)
 
     result_holder = ttk.Frame(parent)
     result_holder.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 12))
@@ -989,18 +1078,30 @@ def mount_insight_panel(
         _clear_thinking_line()
         _hide_jump_link()
         follow = stream_follow_end["value"]
+        saved_top: float | None = None
+        if not follow:
+            try:
+                saved_top = float(result.yview()[0])
+            except tk.TclError:
+                saved_top = None
         streamed = "".join(stream_accumulated)
         try:
             result.config(state=tk.NORMAL)
             if streamed.strip() and streamed.strip() == (final_text or "").strip():
                 if follow:
                     result.see(tk.END)
+                elif saved_top is not None:
+                    result.yview_moveto(saved_top)
             else:
                 result.delete("1.0", tk.END)
                 result.insert(tk.END, final_text)
                 if follow:
                     result.see(tk.END)
+                elif saved_top is not None:
+                    result.yview_moveto(saved_top)
             result.config(state=tk.DISABLED)
+            if saved_top is not None and not follow:
+                result.yview_moveto(saved_top)
         except tk.TclError:
             pass
         stream_accumulated.clear()
@@ -1027,6 +1128,26 @@ def mount_insight_panel(
 
     run_btn = ttk.Button(controls, text="Get AI Insight", style="Accent.TButton")
     remote_block = {"active": False}
+    panel_top = parent.winfo_toplevel()
+
+    def _restore_run_button() -> None:
+        run_btn.config(
+            text="Get AI Insight",
+            style="Accent.TButton",
+            command=on_click,
+        )
+        if _remote_pending() or remote_block["active"]:
+            run_btn.config(state=tk.DISABLED)
+        else:
+            run_btn.config(state=tk.NORMAL)
+
+    def _set_stop_button() -> None:
+        run_btn.config(
+            text=INSIGHT_STOP_BTN_TEXT,
+            style="Stop.TButton",
+            state=tk.NORMAL,
+            command=_stop_insight_stream,
+        )
 
     def _remote_pending() -> bool:
         settings = assistant_state["settings"]
@@ -1036,13 +1157,40 @@ def mount_insight_panel(
         )
 
     def set_busy(busy: bool) -> None:
+        if busy and insight_busy.get("active"):
+            _set_stop_button()
+            return
         if busy:
             run_btn.config(state=tk.DISABLED)
             return
-        if _remote_pending() or remote_block["active"]:
-            run_btn.config(state=tk.DISABLED)
-        else:
-            run_btn.config(state=tk.NORMAL)
+        _restore_run_button()
+
+    def _stop_insight_stream(*_args) -> None:
+        if not insight_busy.get("active"):
+            return
+        insight_busy["stopped"] = True
+        stream_control.request_stop(panel_top)
+        _cancel_thinking_schedule()
+        _freeze_insight_stream_partial()
+        insight_busy["active"] = False
+        _set_panel_status(INSIGHT_STATUS_STOPPED)
+        _restore_run_button()
+
+    def _stop_insight_stream_quiet() -> None:
+        if not insight_busy.get("active"):
+            return
+        insight_busy["stopped"] = True
+        stream_control.request_stop(panel_top)
+        _cancel_thinking_schedule()
+        insight_busy["active"] = False
+
+    setattr(parent, "_integral_insight_stop_stream", _stop_insight_stream)
+    setattr(parent, "_integral_insight_stop_quiet", _stop_insight_stream_quiet)
+
+    def _insight_streaming_active() -> bool:
+        return bool(insight_busy.get("active"))
+
+    setattr(parent, "_integral_insight_streaming", _insight_streaming_active)
 
     def _destroy_confirm_bar() -> None:
         nonlocal confirm_bar
@@ -1100,17 +1248,12 @@ def mount_insight_panel(
         confirm_bar.bind("<Escape>", lambda _e: on_cancel())
         cancel_btn.focus_set()
 
-    if _remote_pending():
-        _show_confirm_bar()
-    else:
-        set_busy(False)
-
     def show_result(text: str) -> None:
         _hide_connection_banner()
         _finish_insight_stream(text)
 
     def _apply_idle_panel_status(message: str) -> None:
-        if insight_busy["active"]:
+        if insight_busy["active"] or insight_busy.get("stopped"):
             return
         _set_panel_status(message)
 
@@ -1176,26 +1319,32 @@ def mount_insight_panel(
 
         def on_start() -> None:
             insight_busy["active"] = True
+            insight_busy["stopped"] = False
+            stream_control.reset()
             _hide_connection_banner()
             _set_panel_status(INSIGHT_STATUS_WRITING)
-            set_busy(True)
+            _set_stop_button()
             _begin_insight_stream()
 
         def on_chunk(chunk: str) -> None:
             _append_insight_chunk(chunk)
 
         def on_success(text: str) -> None:
+            if insight_busy.get("stopped"):
+                return
             insight_busy["active"] = False
             _set_panel_status("Done.")
-            set_busy(False)
+            _restore_run_button()
             joined = "".join(stream_accumulated)
             final_text = text if text else joined
             _finish_insight_stream(final_text)
 
         def on_connection_lost(_partial: str) -> None:
+            if insight_busy.get("stopped"):
+                return
             insight_busy["active"] = False
             _freeze_insight_stream_partial()
-            set_busy(False)
+            _restore_run_button()
 
             def retry() -> None:
                 _run_insight_for(days=days, kind=kind, model=model)
@@ -1203,6 +1352,8 @@ def mount_insight_panel(
             _show_connection_banner(on_retry=retry)
 
         def on_error(message: str) -> None:
+            if insight_busy.get("stopped"):
+                return
             insight_busy["active"] = False
             partial = "".join(stream_accumulated).strip()
             timed_out = "Timed out waiting for Ollama" in message
@@ -1212,7 +1363,7 @@ def mount_insight_panel(
 
             if timed_out and partial:
                 _freeze_insight_stream_partial()
-                set_busy(False)
+                _restore_run_button()
                 banner = (
                     f"{user_message_for_failure(OllamaFailureKind.TIMED_OUT, model=model)} "
                     "The partial answer is kept below."
@@ -1221,7 +1372,7 @@ def mount_insight_panel(
                 return
             if timed_out:
                 _clear_thinking_line()
-                set_busy(False)
+                _restore_run_button()
                 _show_inline_status_banner(
                     user_message_for_failure(OllamaFailureKind.TIMED_OUT, model=model),
                     on_retry=retry,
@@ -1234,7 +1385,7 @@ def mount_insight_panel(
                     pass
                 return
             _set_panel_status("Could not complete insight.")
-            set_busy(False)
+            _restore_run_button()
             show_result(message)
 
         run_insight_async(
@@ -1254,9 +1405,13 @@ def mount_insight_panel(
             on_connection_lost=on_connection_lost,
             on_success=on_success,
             on_error=on_error,
+            stream_control=stream_control,
         )
 
     def on_click() -> None:
+        if insight_busy.get("active"):
+            _stop_insight_stream()
+            return
         if _remote_pending():
             _show_confirm_bar()
             return
@@ -1269,8 +1424,37 @@ def mount_insight_panel(
         persist_assistant({"model": model})
         _run_insight_for(days=days, kind=kind, model=model)
 
+    def _on_run_btn_activate_key(_event: tk.Event | None = None) -> str | None:
+        if insight_busy.get("active"):
+            _stop_insight_stream()
+            return "break"
+        return None
+
+    run_btn.bind("<Return>", _on_run_btn_activate_key, add="+")
+    run_btn.bind("<KeyPress-space>", _on_run_btn_activate_key, add="+")
+
     run_btn.config(command=on_click)
     run_btn.pack(side=tk.LEFT)
+
+    if _remote_pending():
+        _show_confirm_bar()
+    else:
+        set_busy(False)
+
+    def _on_insight_escape(_event: tk.Event | None = None) -> str | None:
+        if insight_busy.get("active"):
+            _stop_insight_stream()
+            return "break"
+        return None
+
+    panel_top.bind("<Escape>", _on_insight_escape, add="+")
+
+    def _on_panel_top_destroy(event: tk.Event) -> None:
+        if event.widget is not panel_top:
+            return
+        _stop_insight_stream_quiet()
+
+    panel_top.bind("<Destroy>", _on_panel_top_destroy, add="+")
 
     if visibility_warmup == "signal":
 
@@ -1279,7 +1463,8 @@ def mount_insight_panel(
                 parent.winfo_toplevel(),
                 settings=dict(assistant_state["settings"]),
                 set_status=_set_panel_status,
-                may_update_status=lambda: not insight_busy["active"],
+                may_update_status=lambda: not insight_busy["active"]
+                and not insight_busy.get("stopped"),
             )
 
         setattr(parent, "trigger_visibility_warmup", trigger_visibility_warmup)
@@ -1337,4 +1522,39 @@ def show_insight_dialog(
     dialog.bind("<Map>", _warm_on_dialog_map, add="+")
     from ui_accent import wire_dialog_accent_keys
 
-    wire_dialog_accent_keys(dialog, run_btn, cancel_btn=close_btn)
+    stop_fn = getattr(body, "_integral_insight_stop_stream", None)
+    streaming_fn = getattr(body, "_integral_insight_streaming", None)
+    stop_quiet = getattr(body, "_integral_insight_stop_quiet", None)
+
+    def _close_dialog() -> None:
+        if callable(streaming_fn) and streaming_fn():
+            if callable(stop_quiet):
+                stop_quiet()
+            elif callable(stop_fn):
+                stop_fn()
+        dialog.destroy()
+
+    close_btn.configure(command=_close_dialog)
+    dialog.protocol("WM_DELETE_WINDOW", _close_dialog)
+
+    from ui_accent import _return_should_invoke
+
+    def on_return(event: tk.Event) -> str | None:
+        if not _return_should_invoke(event.widget):
+            return None
+        try:
+            run_btn.invoke()
+        except tk.TclError:
+            pass
+        return "break"
+
+    def on_escape(_event: tk.Event | None = None) -> str:
+        if callable(streaming_fn) and streaming_fn():
+            if callable(stop_fn):
+                stop_fn()
+            return "break"
+        _close_dialog()
+        return "break"
+
+    dialog.bind("<Return>", on_return, add="+")
+    dialog.bind("<Escape>", on_escape, add="+")

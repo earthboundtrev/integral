@@ -12,6 +12,7 @@ import pytest
 
 pytestmark = pytest.mark.usefixtures("block_non_loopback_sockets")
 
+from tests.conftest import patch_streaming_ollama_clients
 from ollama_client import (
     reset_ollama_request_gate_for_tests,
     DEFAULT_KEEP_ALIVE,
@@ -148,15 +149,24 @@ def test_remote_host_requires_confirmation_blocks_requests():
     assert remote_host_requires_confirmation(remote, [remote]) is False
 
 
-def test_keep_alive_passed_to_ollama_chat():
-    client = MagicMock()
+def test_keep_alive_passed_to_ollama_chat(monkeypatch):
+    import ollama_client as oc
+
+    dedicated = MagicMock()
 
     def _stream(*_args, **_kwargs):
         yield {"message": {"content": "ok"}}
 
-    client.chat.side_effect = _stream
-    ollama_chat(client, model="m", messages=[{"role": "user", "content": "hi"}], keep_alive="30m")
-    _args, kwargs = client.chat.call_args
+    dedicated.chat.side_effect = _stream
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    ollama_chat(
+        MagicMock(),
+        host=DEFAULT_OLLAMA_HOST,
+        model="m",
+        messages=[{"role": "user", "content": "hi"}],
+        keep_alive="30m",
+    )
+    _args, kwargs = dedicated.chat.call_args
     assert kwargs["keep_alive"] == "30m"
     assert kwargs["stream"] is True
 
@@ -228,7 +238,7 @@ def test_fetch_insight_uses_client_not_module_chat(monkeypatch):
     client.chat.side_effect = _stream
 
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch_streaming_ollama_clients(client):
             text = fetch_insight("ctx", model="llama3.2:3b", host=DEFAULT_OLLAMA_HOST, keep_alive="30m")
 
     assert text == "Insight text"

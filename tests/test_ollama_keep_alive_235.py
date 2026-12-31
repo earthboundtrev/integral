@@ -25,7 +25,7 @@ from ollama_client import (
     reset_ollama_request_gate_for_tests,
 )
 from ollama_failures import OllamaFailureKind, user_message_for_failure
-from tests.conftest import create_tk_root
+from tests.conftest import create_tk_root, patch_streaming_ollama_clients
 
 
 @pytest.fixture(autouse=True)
@@ -69,7 +69,7 @@ def test_warmup_passes_keep_alive_from_settings():
     statuses: list[str] = []
 
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch_streaming_ollama_clients(client):
             with patch("ai_insights.start_ollama_daemon", side_effect=_sync_ollama_daemon):
                 notify_assistant_panel_visible(
                     root,
@@ -207,7 +207,7 @@ def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch
     connect_seconds = 2.0
     monkeypatch.setattr(oc, "OLLAMA_CONNECT_TIMEOUT_SECONDS", connect_seconds)
 
-    client = MagicMock()
+    dedicated = MagicMock()
     list_started = threading.Event()
 
     def list_hangs():
@@ -215,12 +215,10 @@ def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch
         time.sleep(connect_seconds + 0.05)
         raise httpx.ConnectTimeout("timeout", request=MagicMock())
 
-    client.list.side_effect = list_hangs
-
     def _chat_stream(**_kwargs):
         yield {"message": {"content": "x"}}
 
-    client.chat.side_effect = _chat_stream
+    dedicated.chat.side_effect = _chat_stream
 
     root = create_tk_root()
     _immediate_after(root)
@@ -239,7 +237,8 @@ def test_panel_model_list_connect_failure_status_within_five_seconds(monkeypatch
 
     started = time.monotonic()
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch_streaming_ollama_clients(dedicated) as shared:
+            shared.list.side_effect = list_hangs
             with patch("ai_insights.start_ollama_daemon", side_effect=model_list_sync_warm_async):
                 mount_insight_panel(
                     body,
@@ -286,13 +285,13 @@ def test_model_list_ollama_connection_error_sets_not_running_status():
     body.pack(fill=tk.BOTH, expand=True)
     expected = user_message_for_failure(OllamaFailureKind.NOT_RUNNING, model=DEFAULT_MODEL)
 
-    client = MagicMock()
-    client.list.side_effect = ConnectionError(
+    shared = MagicMock()
+    shared.list.side_effect = ConnectionError(
         "Failed to connect to Ollama. Please check that Ollama is downloaded, running and accessible."
     )
 
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch("ai_insights.get_ollama_client", return_value=shared):
             with patch("ai_insights.start_ollama_daemon", side_effect=_sync_ollama_daemon):
                 mount_insight_panel(
                     body,
@@ -316,7 +315,7 @@ def test_warmup_ollama_not_running_updates_status_within_five_seconds():
     client.chat.side_effect = httpx.ConnectError("refused", request=MagicMock())
 
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch_streaming_ollama_clients(client):
             started = time.monotonic()
             with patch("ai_insights.start_ollama_daemon", side_effect=_sync_ollama_daemon):
                 notify_assistant_panel_visible(root, settings=settings, set_status=statuses.append)
@@ -342,7 +341,7 @@ def test_warmup_model_missing_no_auto_pull():
     client.chat.side_effect = ResponseError("missing", status_code=404)
 
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch_streaming_ollama_clients(client):
             with patch("ai_insights.start_ollama_daemon", side_effect=_sync_ollama_daemon):
                 notify_assistant_panel_visible(root, settings=settings, set_status=statuses.append)
 
@@ -435,7 +434,7 @@ def test_fetch_insight_includes_default_keep_alive():
     client.chat.side_effect = _stream
 
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch_streaming_ollama_clients(client):
             fetch_insight("ctx", model=DEFAULT_MODEL, host=DEFAULT_OLLAMA_HOST)
 
     assert client.chat.call_args.kwargs["keep_alive"] == DEFAULT_KEEP_ALIVE

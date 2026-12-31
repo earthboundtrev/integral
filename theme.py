@@ -285,6 +285,21 @@ def apply_theme(root: tk.Misc, theme: dict) -> None:
         foreground=theme["success"],
         bordercolor=theme["success"],
     )
+    stop_outline = theme.get("error", "#B91C1C")
+    style.configure(
+        "Stop.TButton",
+        padding=(12, 6),
+        font=FONTS["button"],
+        background=surface,
+        foreground=stop_outline,
+        bordercolor=stop_outline,
+    )
+    style.map(
+        "Stop.TButton",
+        background=[("active", theme["surface_alt"]), ("pressed", theme["error_bg"])],
+        foreground=[("active", stop_outline), ("pressed", stop_outline)],
+        bordercolor=[("active", stop_outline), ("pressed", stop_outline)],
+    )
 
     _chk_cfg = {
         "background": bg,
