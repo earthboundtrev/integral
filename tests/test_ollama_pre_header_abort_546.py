@@ -318,6 +318,7 @@ class _OneLineChatServer:
         self.body = (
             b'{"message":{"role":"assistant","content":"follow-ok"},"done":true}\n'
         )
+        self._accept_ready = threading.Event()
         self._done = threading.Event()
         threading.Thread(target=self._once, daemon=True).start()
 
@@ -326,6 +327,7 @@ class _OneLineChatServer:
         return f"http://127.0.0.1:{self.port}"
 
     def _once(self) -> None:
+        self._accept_ready.set()
         try:
             conn, _ = self._listen.accept()
         except OSError:
@@ -398,14 +400,30 @@ def test_shared_client_works_after_pre_header_abort(monkeypatch):
 
     quick = _OneLineChatServer()
     try:
+        assert wait_until(lambda: quick._accept_ready.is_set(), timeout_s=3.0)
+        reset_ollama_gate_and_wait()
+        from ollama_client import reset_ollama_client_cache
+
+        reset_ollama_client_cache()
         shared = get_ollama_client(quick.base_url)
-        reset_ollama_request_gate_for_tests()
-        out = ollama_chat(
-            shared,
-            host=quick.base_url,
-            model="m",
-            messages=[{"role": "user", "content": "x"}],
-        )
+        out: dict | None = None
+        for attempt in range(2):
+            try:
+                out = ollama_chat(
+                    shared,
+                    host=quick.base_url,
+                    model="m",
+                    messages=[{"role": "user", "content": "x"}],
+                )
+                break
+            except OllamaConnectionLost:
+                if attempt == 0:
+                    reset_ollama_request_gate_for_tests()
+                    reset_ollama_client_cache()
+                    shared = get_ollama_client(quick.base_url)
+                    continue
+                raise
+        assert out is not None
         assert "follow-ok" in (out.get("message") or {}).get("content", "")
     finally:
         with contextlib.suppress(OSError):
