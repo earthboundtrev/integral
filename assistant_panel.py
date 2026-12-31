@@ -635,7 +635,7 @@ class AssistantPanelController:
 
             post_to_ui(root, lambda: gate.deliver(finish))
 
-        start_ollama_daemon(worker, name="assistant-chat")
+        start_ollama_daemon(worker, name="ollama-assistant-chat")
 
     def _append_streaming_assistant(self, text: str) -> None:
         import tkinter as tk
