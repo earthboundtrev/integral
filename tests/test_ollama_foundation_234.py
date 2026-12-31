@@ -26,7 +26,9 @@ from ollama_client import (
     reset_ollama_request_gate_for_tests,
     start_ollama_daemon,
 )
-from tests.conftest import patch_streaming_ollama_clients
+from tests.conftest import join_ollama_stream_reader_threads, patch_streaming_ollama_clients
+
+_MOCK_STREAM_STOP = threading.Event()
 from ollama_failures import (
     OllamaBusyError,
     OllamaConnectionLost,
@@ -39,11 +41,22 @@ from ollama_failures import (
 )
 
 
+def _stopped_blocking_stream():
+    """Mock chat stream blocked until ``_MOCK_STREAM_STOP`` (avoids leaked readers)."""
+    while not _MOCK_STREAM_STOP.wait(0.02):
+        pass
+    return
+    yield {"message": {"content": "never"}}  # pragma: no cover
+
+
 @pytest.fixture
 def ollama_test_reset():
+    _MOCK_STREAM_STOP.clear()
     reset_ollama_client_cache()
     reset_ollama_request_gate_for_tests()
     yield
+    _MOCK_STREAM_STOP.set()
+    join_ollama_stream_reader_threads(timeout=2.0)
     reset_ollama_request_gate_for_tests()
     reset_ollama_client_cache()
 
@@ -123,7 +136,7 @@ def test_ollama_chat_first_token_timeout_survives_stream_close(monkeypatch, olla
     dedicated._client = MagicMock()
     shared = MagicMock()
     shared._client = MagicMock()
-    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host, **_kwargs: dedicated)
 
     with pytest.raises(OllamaFirstTokenTimeout) as err:
         ollama_chat(
@@ -147,18 +160,14 @@ def test_ollama_chat_first_token_returns_near_deadline_not_after_join(monkeypatc
     deadline = 2.0
     monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", deadline)
 
-    def infinite_hang():
-        time.sleep(10**6)
-        yield {"message": {"content": "never"}}
-
     dedicated = MagicMock()
-    dedicated.chat.side_effect = lambda **_kwargs: infinite_hang()
+    dedicated.chat.side_effect = lambda **_kwargs: _stopped_blocking_stream()
     dedicated._client = MagicMock()
     shared = MagicMock()
     shared._client = MagicMock()
     oc._client = shared  # type: ignore[attr-defined]
     oc._client_host = DEFAULT_OLLAMA_HOST  # type: ignore[attr-defined]
-    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host, **_kwargs: dedicated)
 
     started = time.monotonic()
     with pytest.raises(OllamaFirstTokenTimeout):
@@ -175,6 +184,8 @@ def test_ollama_chat_first_token_returns_near_deadline_not_after_join(monkeypatc
     dedicated._client.close.assert_called()
     readers = [t for t in threading.enumerate() if t.name == "ollama-stream-read"]
     assert readers and readers[0].is_alive()
+    _MOCK_STREAM_STOP.set()
+    join_ollama_stream_reader_threads(timeout=2.0)
 
 
 def test_fetch_insight_first_token_timeout_message_and_deadline(monkeypatch, ollama_test_reset):
@@ -184,12 +195,8 @@ def test_fetch_insight_first_token_timeout_message_and_deadline(monkeypatch, oll
     deadline = 2.0
     monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", deadline)
 
-    def infinite_hang():
-        time.sleep(10**6)
-        yield {"message": {"content": "never"}}
-
     dedicated = MagicMock()
-    dedicated.chat.side_effect = lambda **_kwargs: infinite_hang()
+    dedicated.chat.side_effect = lambda **_kwargs: _stopped_blocking_stream()
     dedicated._client = MagicMock()
 
     started = time.monotonic()
@@ -206,21 +213,17 @@ def test_ollama_chat_after_first_token_timeout_recovers_client_cache(monkeypatch
 
     monkeypatch.setattr(oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", 0.05)
 
-    def hang():
-        time.sleep(60)
-        yield {"message": {"content": "late"}}
-
     def ok_stream():
         yield {"message": {"content": "recovered"}}
 
     dedicated_calls = {"n": 0}
 
-    def dedicated_factory(_host: str):
+    def dedicated_factory(_host: str, **_kwargs):
         dedicated_calls["n"] += 1
         dedicated = MagicMock(name=f"dedicated-{dedicated_calls['n']}")
         dedicated._client = MagicMock()
         if dedicated_calls["n"] == 1:
-            dedicated.chat.side_effect = lambda **_kwargs: hang()
+            dedicated.chat.side_effect = lambda **_kwargs: _stopped_blocking_stream()
         else:
             dedicated.chat.side_effect = lambda **_kwargs: ok_stream()
         return dedicated
@@ -273,7 +276,7 @@ def test_ollama_chat_turn_timeout_survives_generator_close(monkeypatch, ollama_t
     dedicated.chat.side_effect = lambda **_kwargs: BusyStream()
     dedicated._client = MagicMock()
     shared = MagicMock()
-    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host, **_kwargs: dedicated)
 
     with pytest.raises(OllamaTurnTimeout) as err:
         ollama_chat(
@@ -341,7 +344,7 @@ def test_connect_failure_surfaces_quickly(ollama_test_reset, monkeypatch):
 
     dedicated = MagicMock()
     dedicated.chat.side_effect = httpx.ConnectError("refused", request=MagicMock())
-    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host: dedicated)
+    monkeypatch.setattr(oc, "create_dedicated_ollama_client", lambda _host, **_kwargs: dedicated)
     with pytest.raises(httpx.ConnectError):
         ollama_chat(
             MagicMock(),
