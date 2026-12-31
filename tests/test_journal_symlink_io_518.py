@@ -80,7 +80,11 @@ def test_save_keeps_symlink_and_writes_target(link_layout, encrypted):
     loaded = load_data_file(str(link), passphrase)
     assert loaded["entries"]["2099-01-01"]["Money/Freedom"]["rating"] == 8
     bak = Path(str(target) + ".bak")
-    assert bak.is_file()
+    if encrypted:
+        if bak.exists():
+            assert is_encrypted_file(str(bak))
+    else:
+        assert bak.is_file()
     assert not (link_layout["profile_dir"] / "data.json.bak").exists()
 
 
@@ -627,3 +631,152 @@ def test_recovery_falls_back_to_link_bak_when_target_bak_corrupt(link_layout, en
     assert prompted == [str(link_layout["profile_dir"] / "data.json.bak")]
     assert loaded["entries"]["2099-05-01"]["Money/Freedom"]["notes"] == "from-link-bak"
     assert link.is_symlink()
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_encrypted_save_removes_plaintext_bak_beside_target(link_layout):
+    pytest.importorskip("cryptography")
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    plain = _minimal_v2_payload()
+    plain["entries"]["2099-06-01"] = {
+        "Money/Freedom": {"rating": 2, "checklist": {}, "metrics": {}, "notes": "plain-live"}
+    }
+    target.write_text(json.dumps(plain), encoding="utf-8")
+    save_data_file(
+        str(link),
+        {**plain, "entries": {"2099-06-02": plain["entries"]["2099-06-01"]}},
+        encrypted=True,
+        passphrase="bak-clean-518",
+    )
+    target_bak = Path(str(target) + ".bak")
+    assert is_encrypted_file(str(target))
+    assert link.is_symlink()
+    assert not target_bak.exists() or is_encrypted_file(str(target_bak))
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_encrypted_save_removes_plaintext_bak_nonlinked(tmp_path):
+    pytest.importorskip("cryptography")
+    data = tmp_path / "data.json"
+    plain = _minimal_v2_payload()
+    data.write_text(json.dumps(plain), encoding="utf-8")
+    save_data_file(
+        str(data),
+        {**plain, "settings": {"rotated": True}},
+        encrypted=True,
+        passphrase="nonlink-bak-518",
+    )
+    bak = tmp_path / "data.json.bak"
+    assert is_encrypted_file(str(data))
+    assert not bak.exists() or is_encrypted_file(str(bak))
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_reencrypt_restored_clears_plaintext_target_bak(link_layout):
+    pytest.importorskip("cryptography")
+    from unittest.mock import MagicMock
+
+    from backup_dialog_ui import reencrypt_restored_journal_from_disk
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    plain = _minimal_v2_payload()
+    target.write_text(json.dumps(plain), encoding="utf-8")
+    tracker = MagicMock()
+    tracker.settings = {"encryption_enabled": True}
+    tracker.vault_passphrase = "reenc-link-518"
+    tracker.data_path = str(link)
+    ok, msg = reencrypt_restored_journal_from_disk(tracker)
+    assert ok is True, msg
+    assert link.is_symlink()
+    assert is_encrypted_file(str(target))
+    target_bak = Path(str(target) + ".bak")
+    assert not target_bak.exists() or is_encrypted_file(str(target_bak))
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_dangling_to_working_mid_save_retries_once(tmp_path, monkeypatch):
+    import vault as vault_mod
+
+    link, missing = _dangling_journal_layout(tmp_path)
+    calls = {"n": 0}
+    real_jsp = vault_mod.journal_storage_path
+
+    def journal_storage_path_hook(path: str) -> str:
+        calls["n"] += 1
+        if calls["n"] == 6:
+            missing.parent.mkdir(parents=True, exist_ok=True)
+            if not missing.exists():
+                missing.write_text('{"boot": true}', encoding="utf-8")
+        return real_jsp(path)
+
+    monkeypatch.setattr(vault_mod, "journal_storage_path", journal_storage_path_hook)
+    payload = _minimal_v2_payload()
+    payload["settings"]["dangling_retry"] = True
+    save_data_file(str(link), payload, encrypted=False, passphrase=None)
+    assert link.is_symlink()
+    assert missing.is_file()
+    assert json.loads(missing.read_text(encoding="utf-8"))["settings"]["dangling_retry"] is True
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_dangling_to_working_twice_refuses_save(tmp_path, monkeypatch):
+    import vault as vault_mod
+
+    link, _missing = _dangling_journal_layout(tmp_path)
+    real_locked = vault_mod._save_data_file_locked
+    attempts = {"n": 0}
+
+    def locked_hook(*args, **kwargs):
+        attempts["n"] += 1
+        if attempts["n"] <= 2:
+            raise vault_mod._DanglingLinkBecameWorkingRetry()
+        return real_locked(*args, **kwargs)
+
+    monkeypatch.setattr(vault_mod, "_save_data_file_locked", locked_hook)
+    with pytest.raises(JournalLinkChangedError):
+        save_data_file(str(link), _minimal_v2_payload(), encrypted=False, passphrase=None)
+    assert attempts["n"] == 2
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_dangling_becomes_working_at_rotate_then_final_write(tmp_path, monkeypatch):
+    """Target appears before rotate (retry), then save completes at the final write."""
+    import vault as vault_mod
+
+    link, missing = _dangling_journal_layout(tmp_path)
+    phase: list[str] = []
+    real_jsp = vault_mod.journal_storage_path
+    real_locked = vault_mod._save_data_file_locked
+
+    def locked_spy(path, payload, *, encrypted, passphrase):
+        attempt_storage = vault_mod.journal_storage_path(path)
+        result = real_locked(path, payload, encrypted=encrypted, passphrase=passphrase)
+        phase.append(
+            "done"
+            if vault_mod.journal_storage_path(path) != path
+            else "link-only"
+        )
+        return result
+
+    calls = {"n": 0}
+
+    def jsp_hook(path: str) -> str:
+        calls["n"] += 1
+        if calls["n"] == 8 and not missing.exists():
+            phase.append("pre-rotate")
+            missing.parent.mkdir(parents=True, exist_ok=True)
+            missing.write_text('{"stage": "rotate"}', encoding="utf-8")
+        if calls["n"] >= 16 and missing.exists():
+            phase.append("pre-final")
+        return real_jsp(path)
+
+    monkeypatch.setattr(vault_mod, "journal_storage_path", jsp_hook)
+    monkeypatch.setattr(vault_mod, "_save_data_file_locked", locked_spy)
+    payload = _minimal_v2_payload()
+    payload["settings"]["hooked"] = True
+    save_data_file(str(link), payload, encrypted=False, passphrase=None)
+    assert link.is_symlink()
+    assert "pre-rotate" in phase and "pre-final" in phase
+    assert json.loads(missing.read_text(encoding="utf-8"))["settings"]["hooked"] is True

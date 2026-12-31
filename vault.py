@@ -68,6 +68,10 @@ class JournalLinkChangedError(Exception):
         )
 
 
+class _DanglingLinkBecameWorkingRetry(Exception):
+    """Symlink target appeared mid-save; retry the whole save once."""
+
+
 _plaintext_downgrade_allow_depth = threading.local()
 
 
@@ -606,29 +610,48 @@ def try_remove_leftover_save_temp(data_path: str, *, container_dir: str | None =
         return False
 
 
+def _journal_backup_paths(data_path: str) -> tuple[str, ...]:
+    if os.path.basename(data_path) == _JOURNAL_BASENAME:
+        return _journal_bak_candidates(data_path)
+    return (f"{data_path}.bak",)
+
+
 def _remove_mismatched_journal_backup(data_path: str, *, encrypted: bool) -> bool:
-    """Delete ``data.json.bak`` only when its envelope format differs from the live journal."""
-    storage_path = journal_storage_path(data_path)
-    bak_path = f"{storage_path}.bak"
-    if os.path.basename(bak_path) != f"{_JOURNAL_BASENAME}.bak":
-        return False
-    if not os.path.exists(bak_path):
+    """Delete ``data.json.bak`` copies whose envelope format differs from the live journal."""
+    ok = True
+    link_bak = f"{data_path}.bak"
+    for bak_path in _journal_backup_paths(data_path):
+        if os.path.basename(bak_path) != f"{_JOURNAL_BASENAME}.bak":
+            continue
+        if not os.path.exists(bak_path):
+            continue
+        if (
+            _preserve_encrypted_bak_for_vault_marker(data_path)
+            and not plaintext_journal_downgrade_allowed()
+            and os.path.normcase(os.path.abspath(bak_path))
+            == os.path.normcase(os.path.abspath(link_bak))
+        ):
+            continue
+        bak_encrypted = is_encrypted_file(bak_path)
+        mismatch = (encrypted and not bak_encrypted) or (not encrypted and bak_encrypted)
+        if not mismatch:
+            continue
+        try:
+            os.remove(bak_path)
+        except OSError:
+            _logger().warning(_MISMATCHED_JOURNAL_BACKUP_WARNING)
+            ok = False
+    return ok
+
+
+def journal_has_plaintext_artifacts(data_path: str) -> bool:
+    """True when the live journal or any candidate ``.bak`` is plaintext on disk."""
+    if os.path.isfile(data_path) and not is_encrypted_file(data_path):
         return True
-    if (
-        _preserve_encrypted_bak_for_vault_marker(data_path)
-        and not plaintext_journal_downgrade_allowed()
-    ):
-        return True
-    bak_encrypted = is_encrypted_file(bak_path)
-    mismatch = (encrypted and not bak_encrypted) or (not encrypted and bak_encrypted)
-    if not mismatch:
-        return True
-    try:
-        os.remove(bak_path)
-        return True
-    except OSError:
-        _logger().warning(_MISMATCHED_JOURNAL_BACKUP_WARNING)
-        return False
+    for bak_path in _journal_backup_paths(data_path):
+        if os.path.isfile(bak_path) and not is_encrypted_file(bak_path):
+            return True
+    return False
 
 
 def drop_opposite_format_journal_backup(path: str, *, encrypted: bool) -> None:
@@ -950,6 +973,7 @@ def load_data_file_with_recovery(
 
 def _post_save_mismatch_cleanup(saved_path: str, *, encrypted: bool) -> None:
     if encrypted:
+        _remove_mismatched_journal_backup(saved_path, encrypted=True)
         _drop_mismatched_backups_on_validated_journal_paths()
         return
     if plaintext_journal_downgrade_allowed():
@@ -976,10 +1000,30 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
     import paths
 
     paths.guard_journal_write_path(path)
+    for dangling_attempt in range(2):
+        try:
+            _save_data_file_locked(path, payload, encrypted=encrypted, passphrase=passphrase)
+            break
+        except _DanglingLinkBecameWorkingRetry:
+            if dangling_attempt == 1:
+                raise JournalLinkChangedError() from None
+            continue
+    with _save_lock:
+        _post_save_mismatch_cleanup(path, encrypted=encrypted)
+
+
+def _save_data_file_locked(
+    path: str,
+    payload: dict[str, Any],
+    *,
+    encrypted: bool,
+    passphrase: str | None,
+) -> None:
     with _save_lock:
         file_symlink = _journal_file_symlink(path)
         link_snapshot = capture_journal_link_snapshot(path) if file_symlink else None
         storage_path = journal_storage_path(path)
+        started_dangling = file_symlink and storage_path == path
         pinned_target: str | None = None
         if file_symlink and storage_path != path:
             pinned_target = storage_path
@@ -993,6 +1037,10 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
             to_write = encrypt_payload(payload, passphrase, salt=salt)
         else:
             to_write = payload
+
+        def _abort_if_dangling_became_working() -> None:
+            if started_dangling and journal_storage_path(path) != path:
+                raise _DanglingLinkBecameWorkingRetry()
 
         def _refresh_symlink_storage() -> None:
             nonlocal storage_path, pinned_target, bak_path, temp_path
@@ -1029,6 +1077,8 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
                 _refresh_symlink_storage()
 
             if os.path.exists(storage_path):
+                if file_symlink:
+                    _abort_if_dangling_became_working()
                 if os.path.exists(bak_path):
                     os.remove(bak_path)
                 if file_symlink:
@@ -1037,9 +1087,22 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
                 rotated = True
 
             if file_symlink:
+                _abort_if_dangling_became_working()
                 _refresh_symlink_storage()
             os.replace(temp_path, storage_path)
             try_remove_leftover_save_temp(path)
+        except _DanglingLinkBecameWorkingRetry:
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    _logger().warning(_LEFTOVER_SAVE_TEMP_WARNING)
+            if rotated and os.path.exists(bak_path) and not os.path.exists(storage_path):
+                try:
+                    os.replace(bak_path, storage_path)
+                except OSError:
+                    pass
+            raise
         except Exception:
             if os.path.exists(temp_path):
                 try:
@@ -1052,8 +1115,6 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
                 except OSError:
                     pass
             raise
-    with _save_lock:
-        _post_save_mismatch_cleanup(path, encrypted=encrypted)
 
 
 def startup_should_show_vault_off_warning(data_path: str) -> bool:

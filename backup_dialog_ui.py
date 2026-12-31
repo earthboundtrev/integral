@@ -987,15 +987,21 @@ def reencrypt_restored_journal_from_disk(tracker: PersonalDevelopmentTracker) ->
     if not targets:
         return True, None
     try:
+        from vault import (
+            _remove_mismatched_journal_backup,
+            journal_has_plaintext_artifacts,
+        )
+
         for path in targets:
             payload = load_data_file(path, None)
             save_data_file(path, payload, encrypted=True, passphrase=passphrase)
-            if not is_encrypted_file(path):
+            _remove_mismatched_journal_backup(path, encrypted=True)
+            if not is_encrypted_file(path) or journal_has_plaintext_artifacts(path):
                 return False, GENERIC_REENCRYPT_ERROR
     except Exception:
         return False, GENERIC_REENCRYPT_ERROR
     for path in _journal_paths_after_restore(tracker):
-        if os.path.isfile(path) and not is_encrypted_file(path):
+        if journal_has_plaintext_artifacts(path):
             return False, GENERIC_REENCRYPT_ERROR
     return True, None
 
