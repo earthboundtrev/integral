@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 import tkinter as tk
@@ -55,16 +56,15 @@ def test_warmup_worker_never_calls_tk_after():
     violations = _guard_root_after(root)
     statuses: list[str] = []
     release = threading.Event()
+    wait_s = 5.0 if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1" else 2.0
+    pump_s = 6.0 if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1" else 2.0
 
-    def slow_chat(*_args, **_kwargs):
-        assert release.wait(timeout=2.0)
-        yield {"message": {"content": "ok"}}
-
-    client = MagicMock()
-    client.chat.side_effect = slow_chat
+    def slow_ollama_chat(*_args, **_kwargs):
+        assert release.wait(timeout=wait_s)
+        return {"message": {"content": "ok"}}
 
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch("ai_insights.ollama_chat", side_effect=slow_ollama_chat):
             with patch("ai_insights.start_ollama_daemon") as start_mock:
 
                 def start_bg(target, *, name="ollama-worker"):
@@ -76,7 +76,7 @@ def test_warmup_worker_never_calls_tk_after():
                 notify_assistant_panel_visible(root, settings=settings, set_status=statuses.append)
                 time.sleep(0.05)
                 release.set()
-                assert pump_tk_until(root, lambda: bool(statuses), timeout_s=2.0)
+                assert pump_tk_until(root, lambda: bool(statuses), timeout_s=pump_s)
 
     join_named_daemon_threads()
     assert not violations, f"worker invoked Tk after: {violations}"
@@ -137,15 +137,12 @@ def test_destroy_root_while_workers_blocked_is_silent():
 
     warmup_release = threading.Event()
 
-    def slow_chat(*_args, **_kwargs):
+    def slow_ollama_chat(*_args, **_kwargs):
         assert warmup_release.wait(timeout=3.0)
-        yield {"message": {"content": "ok"}}
-
-    client = MagicMock()
-    client.chat.side_effect = slow_chat
+        return {"message": {"content": "ok"}}
 
     with patch("ai_insights.ollama_installed", return_value=True):
-        with patch("ai_insights.get_ollama_client", return_value=client):
+        with patch("ai_insights.ollama_chat", side_effect=slow_ollama_chat):
             with patch("ai_insights.list_installed_models", side_effect=slow_list):
                 mount_insight_panel(
                     frame,
