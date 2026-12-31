@@ -305,6 +305,13 @@ def _move_unreadable_journal_aside(data_path: str) -> str | None:
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S%f")
     aside = _unique_unreadable_aside_path(data_path, stamp)
     write_path = _journal_live_write_path(data_path)
+    if write_path != data_path:
+        try:
+            with _save_lock:
+                shutil.copy2(write_path, aside)
+            return aside
+        except OSError:
+            return None
     try:
         _replace_under_save_lock(write_path, aside, journal_link_path=data_path)
         return aside
@@ -313,6 +320,14 @@ def _move_unreadable_journal_aside(data_path: str) -> str | None:
 
 
 def _restore_journal_from_aside(aside_path: str, data_path: str) -> None:
+    write_path = _journal_live_write_path(data_path)
+    if write_path != data_path:
+        try:
+            with _save_lock:
+                shutil.copy2(aside_path, write_path)
+        except OSError:
+            pass
+        return
     try:
         _replace_under_save_lock(aside_path, data_path, journal_link_path=data_path)
     except OSError:

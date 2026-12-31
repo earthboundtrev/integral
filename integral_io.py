@@ -62,7 +62,11 @@ def atomic_copy_file(
     # Use lock for .json files to serialize with saves
     if dest.endswith(".json"):
         import paths
-        from vault import assert_journal_link_snapshot_unchanged, capture_journal_link_snapshot
+        from vault import (
+            JournalLinkChangedError,
+            assert_journal_link_snapshot_unchanged,
+            capture_journal_link_snapshot,
+        )
 
         paths.guard_journal_write_path(dest)
         with _save_lock:
@@ -70,15 +74,22 @@ def atomic_copy_file(
             write_dest = _journal_restore_dest(dest)
             os.makedirs(os.path.dirname(write_dest) or ".", exist_ok=True)
             temp_path = f"{write_dest}.tmp"
-            shutil.copy2(src, temp_path)
-            # Flush and fsync for durability
-            with open(temp_path, "r+b") as f:
-                f.flush()
-                os.fsync(f.fileno())
-            assert_journal_link_snapshot_unchanged(
-                dest, link_snapshot, expected_storage_path=write_dest
-            )
-            os.replace(temp_path, write_dest)
+            try:
+                shutil.copy2(src, temp_path)
+                with open(temp_path, "r+b") as f:
+                    f.flush()
+                    os.fsync(f.fileno())
+                assert_journal_link_snapshot_unchanged(
+                    dest, link_snapshot, expected_storage_path=write_dest
+                )
+                os.replace(temp_path, write_dest)
+            except JournalLinkChangedError:
+                if os.path.lexists(temp_path):
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        pass
+                raise
         return
 
     os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)

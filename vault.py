@@ -220,6 +220,31 @@ def _live_journal_present_for_startup(data_path: str) -> bool:
     return os.path.isfile(data_path)
 
 
+def _journal_path_follows_link(link_path: str) -> bool:
+    if os.path.basename(link_path) != _JOURNAL_BASENAME:
+        return False
+    if not os.path.lexists(link_path):
+        return False
+    if os.path.islink(link_path):
+        return True
+    if sys.platform == "win32":
+        is_junction = getattr(os.path, "isjunction", None)
+        if is_junction is not None and is_junction(link_path):
+            return True
+    return False
+
+
+def _journal_file_symlink(link_path: str) -> bool:
+    """True for symlinks/junctions that are not directory links (incl. dangling file links)."""
+    if not _journal_path_follows_link(link_path):
+        return False
+    try:
+        resolved = os.path.realpath(link_path)
+    except OSError:
+        return False
+    return not os.path.isdir(resolved)
+
+
 def journal_storage_path(link_path: str) -> str:
     """Directory for journal bytes (``.tmp`` / ``.bak`` / replace) while keeping a symlink.
 
@@ -293,18 +318,24 @@ def encrypted_journal_envelope_path(data_path: str) -> str | None:
 
 
 def capture_journal_link_snapshot(link_path: str) -> tuple[str, str] | None:
-    """Record a working ``data.json`` symlink and resolved target for later recheck (#518)."""
-    if os.path.basename(link_path) != _JOURNAL_BASENAME:
-        return None
-    storage = journal_storage_path(link_path)
-    if storage == link_path:
+    """Record a ``data.json`` symlink identity for later recheck, including dangling links (#518)."""
+    if not _journal_file_symlink(link_path):
         return None
     try:
         link_abs = os.path.normcase(os.path.abspath(link_path))
-        target_real = os.path.normcase(os.path.realpath(storage))
+        target_real = os.path.normcase(os.path.realpath(link_path))
         return (link_abs, target_real)
     except OSError:
         return None
+
+
+def _relocate_journal_temp_if_needed(temp_path: str, storage_path: str) -> str:
+    new_temp = f"{storage_path}.tmp"
+    if os.path.normcase(os.path.abspath(new_temp)) == os.path.normcase(os.path.abspath(temp_path)):
+        return temp_path
+    if os.path.exists(temp_path):
+        os.replace(temp_path, new_temp)
+    return new_temp
 
 
 def assert_journal_link_snapshot_unchanged(
@@ -871,11 +902,21 @@ def load_data_file_with_recovery(
 
                 from integral_io import atomic_copy_file
 
-                atomic_copy_file(
-                    bak_path,
-                    path,
-                    journal_link_snapshot=link_snapshot,
-                )
+                try:
+                    atomic_copy_file(
+                        bak_path,
+                        path,
+                        journal_link_snapshot=link_snapshot,
+                    )
+                except JournalLinkChangedError:
+                    write_dest = journal_storage_path(path)
+                    leftover = f"{write_dest}.tmp"
+                    if os.path.lexists(leftover):
+                        try:
+                            os.remove(leftover)
+                        except OSError:
+                            pass
+                    raise
                 logging.info(f"Restored from backup: {bak_path}")
                 return bak_data
             else:
@@ -926,9 +967,13 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
 
     paths.guard_journal_write_path(path)
     with _save_lock:
-        _assert_plaintext_save_allowed(path, encrypted=encrypted)
-        link_snapshot = capture_journal_link_snapshot(path)
+        file_symlink = _journal_file_symlink(path)
+        link_snapshot = capture_journal_link_snapshot(path) if file_symlink else None
         storage_path = journal_storage_path(path)
+        pinned_target: str | None = None
+        if file_symlink and storage_path != path:
+            pinned_target = storage_path
+        _assert_plaintext_save_allowed(path, encrypted=encrypted)
         retry_journal_save_artifact_cleanup(path)
         os.makedirs(os.path.dirname(storage_path) or ".", exist_ok=True)
         if encrypted:
@@ -939,27 +984,50 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
         else:
             to_write = payload
 
+        def _refresh_symlink_storage() -> None:
+            nonlocal storage_path, pinned_target, bak_path, temp_path
+            if not file_symlink:
+                return
+            assert_journal_link_snapshot_unchanged(path, link_snapshot)
+            active = journal_storage_path(path)
+            if active != path:
+                pinned_target = active
+            if pinned_target is not None:
+                storage_path = pinned_target
+            bak_path = f"{storage_path}.bak"
+            temp_path = _relocate_journal_temp_if_needed(temp_path, storage_path)
+
         temp_path = f"{storage_path}.tmp"
         bak_path = f"{storage_path}.bak"
         rotated = False
         try:
+            if file_symlink:
+                assert_journal_link_snapshot_unchanged(path, link_snapshot)
+                active = journal_storage_path(path)
+                if active != path:
+                    pinned_target = active
+                if pinned_target is not None:
+                    storage_path = pinned_target
+                    temp_path = _relocate_journal_temp_if_needed(temp_path, storage_path)
+                    bak_path = f"{storage_path}.bak"
             with open(temp_path, "w", encoding="utf-8") as handle:
                 json.dump(to_write, handle, indent=2, ensure_ascii=False)
                 handle.flush()
                 os.fsync(handle.fileno())
 
+            if file_symlink:
+                _refresh_symlink_storage()
+
             if os.path.exists(storage_path):
                 if os.path.exists(bak_path):
                     os.remove(bak_path)
-                assert_journal_link_snapshot_unchanged(
-                    path, link_snapshot, expected_storage_path=storage_path
-                )
+                if file_symlink:
+                    _refresh_symlink_storage()
                 os.replace(storage_path, bak_path)
                 rotated = True
 
-            assert_journal_link_snapshot_unchanged(
-                path, link_snapshot, expected_storage_path=storage_path
-            )
+            if file_symlink:
+                _refresh_symlink_storage()
             os.replace(temp_path, storage_path)
             try_remove_leftover_save_temp(path)
         except Exception:

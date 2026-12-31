@@ -423,3 +423,94 @@ def test_dangling_manual_merge_restore_refused(tmp_path, encrypted):
         backup._atomic_merge_install_file(str(staged), str(link))
     assert not missing.exists()
     assert not missing.parent.exists()
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_startup_snap_sweep_keeps_link_on_corrupt_target(link_layout):
+    from backup_dialog_ui import _sweep_journal_pre_restore_snap
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    corrupt_marker = "{definitely-not-json"
+    target.write_text(corrupt_marker, encoding="utf-8")
+    snap = link_layout["profile_dir"] / "data.json.pre-restore-snap"
+    snap.write_text(
+        json.dumps({"sweep": True, "version": 2, "entries": {}, "settings": {}}),
+        encoding="utf-8",
+    )
+    _sweep_journal_pre_restore_snap(str(link), str(link_layout["profile_dir"]))
+    assert link.is_symlink()
+    assert os.path.samefile(str(link), str(target))
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data.get("sweep") is True
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_startup_snap_sweep_unusable_snap_restores_target_copy(link_layout):
+    from backup_dialog_ui import _sweep_journal_pre_restore_snap
+
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    corrupt_marker = "{still-corrupt-after-sweep"
+    target.write_text(corrupt_marker, encoding="utf-8")
+    snap = link_layout["profile_dir"] / "data.json.pre-restore-snap"
+    snap.write_text("{unusable-snap", encoding="utf-8")
+    _sweep_journal_pre_restore_snap(str(link), str(link_layout["profile_dir"]))
+    assert link.is_symlink()
+    assert target.read_text(encoding="utf-8") == corrupt_marker
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_save_rechecks_symlink_when_target_appears_during_save(link_layout, monkeypatch):
+    import vault
+
+    link, target = link_layout["link"], link_layout["target"]
+    link_layout["profile_dir"].mkdir(parents=True)
+    if link.exists():
+        link.unlink()
+    if target.exists():
+        target.unlink()
+    os.symlink(str(target), str(link))
+    real_assert = vault.assert_journal_link_snapshot_unchanged
+
+    def assert_creates_target(*args, **kwargs):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.write_text('{"placeholder": true}', encoding="utf-8")
+        return real_assert(*args, **kwargs)
+
+    monkeypatch.setattr(vault, "assert_journal_link_snapshot_unchanged", assert_creates_target)
+    payload = _minimal_v2_payload()
+    payload["settings"]["appeared"] = True
+    save_data_file(str(link), payload, encrypted=False, passphrase=None)
+    assert link.is_symlink()
+    assert target.is_file()
+    assert json.loads(target.read_text(encoding="utf-8"))["settings"]["appeared"] is True
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_recovery_link_change_removes_temp_beside_new_target(link_layout):
+    pytest.importorskip("cryptography")
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    other = target.parent / "other.json"
+    other.write_text("{}", encoding="utf-8")
+    good = _minimal_v2_payload()
+    Path(str(target) + ".bak").write_text(
+        json.dumps(encrypt_payload(good, "temp-clean-518"), indent=2),
+        encoding="utf-8",
+    )
+    target.write_text("{corrupt", encoding="utf-8")
+
+    def repoint_link(_p, _t):
+        link.unlink()
+        os.symlink(str(other), str(link))
+        return True
+
+    with pytest.raises(JournalLinkChangedError):
+        load_data_file_with_recovery(
+            str(link),
+            "temp-clean-518",
+            on_recovery_prompt=repoint_link,
+        )
+    assert not Path(str(other) + ".tmp").exists()
