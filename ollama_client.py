@@ -366,6 +366,7 @@ def abort_ollama_chat_stream(
 
     succeeded = False
     response_closed = True
+    no_response_yet = handle is not None and handle.http_response is None
     try:
         if response is not None:
             response_closed = _shutdown_response_socket(response)
@@ -373,6 +374,9 @@ def abort_ollama_chat_stream(
                 succeeded = True
         if handle is not None and handle.network_stream is not None:
             if _shutdown_network_stream(handle.network_stream):
+                succeeded = True
+        if no_response_yet and handle is not None and handle.abort_transport is not None:
+            if _close_abort_transport(handle.abort_transport):
                 succeeded = True
     except AttributeError:
         if stream_client is not None:
@@ -754,6 +758,10 @@ def _consume_chat_stream(
             if is_connect_failure(exc):
                 raise
             if is_read_timeout(exc):
+                read_session.abandon_inflight = True
+                abort_ollama_chat_stream(
+                    chat_stream, stream_client, stream_handle=stream_handle
+                )
                 raise OllamaTurnTimeout() if got_token else OllamaFirstTokenTimeout() from exc
             if is_stream_disconnect(exc):
                 if cancel_event is not None and cancel_event.is_set():
@@ -779,6 +787,9 @@ def _consume_chat_stream(
         if time.monotonic() - turn_started > OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS:
             if read_session.reader_thread is not None and read_session.reader_thread.is_alive():
                 read_session.abandon_inflight = True
+                abort_ollama_chat_stream(
+                    chat_stream, stream_client, stream_handle=stream_handle
+                )
             raise OllamaFirstTokenTimeout()
         return ""
 
