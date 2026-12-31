@@ -35,7 +35,7 @@ from ollama_client import (
     start_ollama_daemon,
 )
 from theme import style_text_widget
-from tk_worker import DeliveryGate, get_bridge, post_to_ui, ui_bridge_active
+from tk_worker import DeliveryGate, get_bridge, post_to_ui
 
 INSIGHT_STREAM_THINKING_DELAY_MS = 180
 INSIGHT_STATUS_WRITING = "Writing insight… (Esc or Stop to end)"
@@ -291,6 +291,8 @@ def notify_assistant_panel_visible(
             return
         _warmup_session_started = True
 
+    get_bridge(root)
+
     host = assistant["host"]
     model = assistant["model"]
     keep_alive = assistant["keep_alive"]
@@ -319,10 +321,7 @@ def notify_assistant_panel_visible(
             except Exception:  # noqa: BLE001 — Tcl if widget destroyed
                 pass
 
-        try:
-            root.after(0, apply)
-        except Exception:  # noqa: BLE001
-            pass
+        post_to_ui(root, apply)
 
     start_ollama_daemon(worker, name="ollama-warmup")
 
@@ -1129,6 +1128,8 @@ def mount_insight_panel(
     run_btn = ttk.Button(controls, text="Get AI Insight", style="Accent.TButton")
     remote_block = {"active": False}
     panel_top = parent.winfo_toplevel()
+    get_bridge(panel_top)
+    panel_ui = {"alive": True}
 
     def _restore_run_button() -> None:
         run_btn.config(
@@ -1262,6 +1263,7 @@ def mount_insight_panel(
             return
         settings = assistant_state["settings"]
         panel_root = parent.winfo_toplevel()
+        get_bridge(panel_root)
 
         def worker() -> None:
             names: list[str] = []
@@ -1273,6 +1275,8 @@ def mount_insight_panel(
                 list_error = exc
 
             def apply() -> None:
+                if not panel_ui["alive"]:
+                    return
                 try:
                     if names and model_combo.winfo_exists():
                         model_combo.configure(values=names)
@@ -1286,17 +1290,7 @@ def mount_insight_panel(
                         )
                     )
 
-            def deliver() -> None:
-                apply()
-
-            if ui_bridge_active(panel_root):
-                post_to_ui(panel_root, deliver)
-                return
-            try:
-                if panel_root.winfo_exists():
-                    panel_root.after(0, deliver)
-            except (tk.TclError, RuntimeError):
-                pass
+            post_to_ui(panel_root, apply)
 
         start_ollama_daemon(worker, name="ollama-model-list")
 
@@ -1452,6 +1446,8 @@ def mount_insight_panel(
     def _on_panel_top_destroy(event: tk.Event) -> None:
         if event.widget is not panel_top:
             return
+        panel_ui["alive"] = False
+        stream_control.gate.cancel()
         _stop_insight_stream_quiet()
 
     panel_top.bind("<Destroy>", _on_panel_top_destroy, add="+")
@@ -1463,7 +1459,8 @@ def mount_insight_panel(
                 parent.winfo_toplevel(),
                 settings=dict(assistant_state["settings"]),
                 set_status=_set_panel_status,
-                may_update_status=lambda: not insight_busy["active"]
+                may_update_status=lambda: panel_ui["alive"]
+                and not insight_busy["active"]
                 and not insight_busy.get("stopped"),
             )
 
