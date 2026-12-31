@@ -34,6 +34,12 @@ def tk_root():
         pass
 
 
+def _teardown_panel(panel, tk_root, *, pump_steps: int = 40) -> None:
+    pump_tk(tk_root, steps=pump_steps)
+    join_named_daemon_threads(timeout=5.0)
+    panel.destroy()
+
+
 def _save_chats(tracker, store: dict, *, encrypted: bool = False, passphrase: str | None = None) -> None:
     tracker.settings["encryption_enabled"] = encrypted
     if encrypted:
@@ -197,13 +203,14 @@ def test_assistant_chat_not_logged_at_info(caplog, tk_root):
     panel = install_assistant_panel(tracker)
     secret = "assistant-secret-log-check-239"
     with patch("assistant_panel.ollama_installed", return_value=True):
-        with patch(
-            "assistant_panel.ollama_chat",
-            return_value={"message": {"content": "ok"}},
-        ):
-            panel._begin_user_message(secret)
-            pump_tk(tk_root, steps=30)
-            join_named_daemon_threads()
+        with patch("assistant_panel.get_ollama_client", return_value=MagicMock()):
+            with patch("assistant_panel.ensure_remote_host_confirmed"):
+                with patch(
+                    "assistant_panel.ollama_chat",
+                    return_value={"message": {"content": "ok"}},
+                ):
+                    panel._begin_user_message(secret)
+                    _teardown_panel(panel, tk_root)
     combined = " ".join(r.getMessage() for r in caplog.records if r.levelno >= logging.INFO)
     assert secret not in combined
 
@@ -227,12 +234,14 @@ def test_stop_mid_stream_keeps_partial(tk_root):
         return {"message": {"content": "full"}}
 
     with patch("assistant_panel.ollama_installed", return_value=True):
-        with patch("assistant_panel.ollama_chat", side_effect=slow_chat):
-            panel._begin_user_message("question")
-            pump_tk(tk_root, steps=5)
-            panel._ui["_stream_partial"] = "partial"
-            panel._stop_stream()
-            join_named_daemon_threads()
+        with patch("assistant_panel.get_ollama_client", return_value=MagicMock()):
+            with patch("assistant_panel.ensure_remote_host_confirmed"):
+                with patch("assistant_panel.ollama_chat", side_effect=slow_chat):
+                    panel._begin_user_message("question")
+                    pump_tk(tk_root, steps=5)
+                    panel._ui["_stream_partial"] = "partial"
+                    panel._stop_stream()
+                    _teardown_panel(panel, tk_root, pump_steps=30)
     conv = chat_store.get_active_conversation(panel.store)
     bodies = [m["content"] for m in conv["messages"]]
     assert "question" in bodies
@@ -253,3 +262,4 @@ def test_esc_stops_before_close(tk_root):
     panel._busy = False
     panel._on_escape()
     assert panel.store["panel"]["open"] is False
+    panel.destroy()
