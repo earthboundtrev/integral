@@ -969,6 +969,7 @@ def _post_save_mismatch_cleanup(saved_path: str, *, encrypted: bool) -> None:
         _drop_mismatched_backups_on_validated_journal_paths()
         return
     if plaintext_journal_downgrade_allowed():
+        move_encrypted_journal_backup_aside(saved_path)
         _remove_mismatched_journal_backup(saved_path, encrypted=False)
         return
     for data_path in _validated_journal_sweep_data_paths():
@@ -1137,14 +1138,16 @@ def _next_nonexistent_journal_sibling(path: str) -> str:
 
 
 def move_encrypted_journal_backup_aside(data_path: str) -> str | None:
-    """Move an encrypted ``data.json.bak`` aside; return aside path if moved."""
-    bak_path = f"{data_path}.bak"
-    if not os.path.exists(bak_path) or not is_encrypted_file(bak_path):
-        return None
-    aside = _next_nonexistent_journal_sibling(f"{bak_path}.encrypted-held")
-    os.replace(bak_path, aside)
-    _logger().info("journal_bak_set_aside")
-    return aside
+    """Move encrypted journal ``.bak`` copies aside; return the last aside path if any moved."""
+    moved_aside: str | None = None
+    for bak_path in _journal_backup_paths(data_path):
+        if not os.path.isfile(bak_path) or not is_encrypted_file(bak_path):
+            continue
+        aside = _next_nonexistent_journal_sibling(f"{bak_path}.encrypted-held")
+        os.replace(bak_path, aside)
+        _logger().info("journal_bak_set_aside")
+        moved_aside = aside
+    return moved_aside
 
 
 def _encrypt_plaintext_bak_if_present(data_path: str, passphrase: str) -> None:

@@ -145,9 +145,9 @@ def test_failed_mismatched_bak_remove_warns_and_retries(tmp_path, monkeypatch):
     pytest.importorskip("cryptography")
     log_file = _configure_integral_log(monkeypatch, tmp_path)
     data_file = tmp_path / "data.json"
-    save_data_file(str(data_file), {"plain": 1}, encrypted=False, passphrase=None)
     bak_file = tmp_path / "data.json.bak"
-    save_data_file(str(bak_file), {"enc": 1}, encrypted=True, passphrase="secret")
+    save_data_file(str(data_file), {"enc": 1}, encrypted=True, passphrase="secret")
+    bak_file.write_text(json.dumps({"orphan": True}), encoding="utf-8")
     assert bak_file.exists()
 
     real_remove = os.remove
@@ -163,11 +163,11 @@ def test_failed_mismatched_bak_remove_warns_and_retries(tmp_path, monkeypatch):
         return real_remove(path, *args, **kwargs)
 
     with patch("vault.os.remove", side_effect=guarded_remove):
-        vault.drop_opposite_format_journal_backup(str(data_file), encrypted=False)
+        vault.drop_opposite_format_journal_backup(str(data_file), encrypted=True)
     assert bak_file.exists()
     assert _MISMATCHED_JOURNAL_BACKUP_WARNING in _read_log(log_file)
 
-    vault.drop_opposite_format_journal_backup(str(data_file), encrypted=False)
+    vault.drop_opposite_format_journal_backup(str(data_file), encrypted=True)
     assert not bak_file.exists()
 
 
