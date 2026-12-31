@@ -639,7 +639,18 @@ def _atomic_merge_install_file(staged_src: str, dest: str) -> None:
 
     if not os.path.isfile(staged_src):
         return
-    _refuse_link(dest)
+    write_dest = dest
+    if os.path.basename(dest) == storage.DATA_FILE_NAME:
+        from vault import journal_storage_path
+
+        resolved = journal_storage_path(dest)
+        if resolved != dest and os.path.islink(dest) and os.path.isfile(resolved):
+            write_dest = resolved
+        else:
+            _refuse_link(dest)
+    else:
+        _refuse_link(dest)
+    dest = write_dest
     _ensure_parent_dir(dest)
     temp_path = f"{dest}.import-{os.getpid()}-{os.urandom(4).hex()}"
     try:

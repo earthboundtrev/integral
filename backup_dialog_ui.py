@@ -303,8 +303,11 @@ def _move_unreadable_journal_aside(data_path: str) -> str | None:
 
 
 def _restore_journal_from_aside(aside_path: str, data_path: str) -> None:
+    from vault import journal_storage_path
+
+    write_path = journal_storage_path(data_path)
     try:
-        os.replace(aside_path, data_path)
+        os.replace(aside_path, write_path)
     except OSError:
         pass
 
@@ -474,10 +477,12 @@ def _move_unreadable_artifact_aside(live_path: str) -> str | None:
 
 def _replace_snap_onto_live(snap_path: str, live_path: str) -> bool:
     import paths
+    from vault import journal_storage_path
 
     paths.guard_journal_write_path(live_path)
+    write_path = journal_storage_path(live_path)
     try:
-        _replace_under_save_lock(snap_path, live_path)
+        _replace_under_save_lock(snap_path, write_path)
         return True
     except OSError:
         return False

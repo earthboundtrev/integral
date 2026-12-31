@@ -6,6 +6,7 @@ import base64
 import contextlib
 import json
 import os
+import sys
 import threading
 from typing import Any, Iterator
 
@@ -213,6 +214,50 @@ def encrypted_journal_envelope_path(data_path: str) -> str | None:
 def _live_journal_present_for_startup(data_path: str) -> bool:
     """True when ``data.json`` resolves to a regular file, including via symlink (#518)."""
     return os.path.isfile(data_path)
+
+
+def journal_storage_path(link_path: str) -> str:
+    """Directory for journal bytes (``.tmp`` / ``.bak`` / replace) while keeping a symlink.
+
+    When ``link_path`` is a symlink to a regular journal file, use the resolved target path
+  so ``os.replace`` never replaces the link inode. ``os.path.realpath`` also follows
+  Windows junctions and OneDrive-style reparse points that behave as directory links.
+
+    Dangling symlinks, symlinks to directories, plain missing paths, and regular files keep
+    ``link_path`` (no write-through that would create a missing symlink target).
+    """
+    if os.path.basename(link_path) != _JOURNAL_BASENAME:
+        return link_path
+    if not os.path.lexists(link_path):
+        return link_path
+    follows_link = os.path.islink(link_path)
+    if not follows_link and sys.platform == "win32":
+        is_junction = getattr(os.path, "isjunction", None)
+        if is_junction is not None and is_junction(link_path):
+            follows_link = True
+    if follows_link:
+        try:
+            resolved = os.path.realpath(link_path)
+        except OSError:
+            return link_path
+        if os.path.isfile(resolved):
+            return resolved
+        return link_path
+    return link_path
+
+
+def _journal_bak_candidates(link_path: str) -> tuple[str, ...]:
+    storage = journal_storage_path(link_path)
+    if storage == link_path:
+        return (f"{link_path}.bak",)
+    return (f"{storage}.bak", f"{link_path}.bak")
+
+
+def _resolve_existing_journal_bak(link_path: str) -> str | None:
+    for candidate in _journal_bak_candidates(link_path):
+        if os.path.isfile(candidate) and not os.path.islink(candidate):
+            return candidate
+    return None
 
 
 def startup_should_offer_missing_journal_restore(data_path: str) -> bool:
@@ -424,8 +469,15 @@ def try_remove_leftover_save_temp(data_path: str, *, container_dir: str | None =
     if container_dir is not None and not _journal_artifacts_contained(data_path, container_dir):
         _logger().warning(_SWEEP_PATH_SKIPPED_WARNING)
         return False
-    temp_path = save_temp_path(data_path)
-    if os.path.basename(temp_path) != f"{_JOURNAL_BASENAME}.tmp":
+    storage_path = (
+        journal_storage_path(data_path)
+        if os.path.basename(data_path) == _JOURNAL_BASENAME
+        else data_path
+    )
+    temp_path = f"{storage_path}.tmp"
+    if os.path.basename(data_path) == _JOURNAL_BASENAME and not temp_path.endswith(
+        f"{_JOURNAL_BASENAME}.tmp"
+    ):
         return False
     if not os.path.exists(temp_path):
         return True
@@ -439,7 +491,8 @@ def try_remove_leftover_save_temp(data_path: str, *, container_dir: str | None =
 
 def _remove_mismatched_journal_backup(data_path: str, *, encrypted: bool) -> bool:
     """Delete ``data.json.bak`` only when its envelope format differs from the live journal."""
-    bak_path = f"{data_path}.bak"
+    storage_path = journal_storage_path(data_path)
+    bak_path = f"{storage_path}.bak"
     if os.path.basename(bak_path) != f"{_JOURNAL_BASENAME}.bak":
         return False
     if not os.path.exists(bak_path):
@@ -701,14 +754,13 @@ def load_data_file_with_recovery(
         logging.error(f"Failed to load {path}: {e}")
         
         # Try to load backup
-        bak_path = f"{path}.bak"
+        bak_path = _resolve_existing_journal_bak(path)
         bak_data = None
         bak_timestamp = None
-        
-        if os.path.exists(bak_path):
+
+        if bak_path is not None:
             try:
                 bak_data = load_data_file(bak_path, passphrase)
-                # Get backup timestamp
                 bak_stat = os.stat(bak_path)
                 bak_timestamp = datetime.fromtimestamp(bak_stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
             except VaultPassphraseError:
@@ -717,18 +769,23 @@ def load_data_file_with_recovery(
                 raise
             except (json.JSONDecodeError, ValueError) as bak_e:
                 logging.error(f"Backup {bak_path} is also corrupt: {bak_e}")
-        
+                bak_path = None
+
         # If backup is valid, offer to restore it
-        if bak_data is not None:
+        if bak_data is not None and bak_path is not None:
             if on_recovery_prompt is None or on_recovery_prompt(bak_path, bak_timestamp):
-                # Preserve the corrupt file before restoring
                 corrupt_path = f"{path}.corrupt-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-                shutil.copy2(path, corrupt_path)
-                logging.info(f"Preserved corrupt file as {corrupt_path}")
-                
-                # Restore backup atomically with save lock
+                corrupt_src = journal_storage_path(path)
+                if not os.path.exists(corrupt_src):
+                    corrupt_src = path
+                if os.path.exists(corrupt_src):
+                    shutil.copy2(corrupt_src, corrupt_path)
+                    logging.info(f"Preserved corrupt file as {corrupt_path}")
+
                 from integral_io import atomic_copy_file
-                atomic_copy_file(bak_path, path)
+
+                storage_path = journal_storage_path(path)
+                atomic_copy_file(bak_path, storage_path)
                 logging.info(f"Restored from backup: {bak_path}")
                 return bak_data
             else:
@@ -778,10 +835,11 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
     import paths
 
     paths.guard_journal_write_path(path)
+    storage_path = journal_storage_path(path)
     with _save_lock:
         _assert_plaintext_save_allowed(path, encrypted=encrypted)
         retry_journal_save_artifact_cleanup(path)
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        os.makedirs(os.path.dirname(storage_path) or ".", exist_ok=True)
         if encrypted:
             if not passphrase:
                 raise PassphraseRequiredError("Passphrase required to save encrypted journal.")
@@ -789,9 +847,9 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
             to_write = encrypt_payload(payload, passphrase, salt=salt)
         else:
             to_write = payload
-        
-        temp_path = f"{path}.tmp"
-        bak_path = f"{path}.bak"
+
+        temp_path = f"{storage_path}.tmp"
+        bak_path = f"{storage_path}.bak"
         rotated = False
         try:
             with open(temp_path, "w", encoding="utf-8") as handle:
@@ -799,13 +857,13 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
                 handle.flush()
                 os.fsync(handle.fileno())
 
-            if os.path.exists(path):
+            if os.path.exists(storage_path):
                 if os.path.exists(bak_path):
                     os.remove(bak_path)
-                os.replace(path, bak_path)
+                os.replace(storage_path, bak_path)
                 rotated = True
 
-            os.replace(temp_path, path)
+            os.replace(temp_path, storage_path)
             try_remove_leftover_save_temp(path)
         except Exception:
             if os.path.exists(temp_path):
@@ -813,9 +871,9 @@ def save_data_file(path: str, payload: dict[str, Any], *, encrypted: bool, passp
                     os.remove(temp_path)
                 except OSError:
                     _logger().warning(_LEFTOVER_SAVE_TEMP_WARNING)
-            if rotated and os.path.exists(bak_path) and not os.path.exists(path):
+            if rotated and os.path.exists(bak_path) and not os.path.exists(storage_path):
                 try:
-                    os.replace(bak_path, path)
+                    os.replace(bak_path, storage_path)
                 except OSError:
                     pass
             raise

@@ -17,6 +17,14 @@ import zip_import_safety
 from vault import _save_lock
 
 
+def _journal_restore_dest(target_path: str) -> str:
+    if os.path.basename(target_path) == "data.json":
+        from vault import journal_storage_path
+
+        return journal_storage_path(target_path)
+    return target_path
+
+
 def _atomic_json_write(data: dict, target_path: str) -> None:
     """Atomically write JSON to target_path using temp file + fsync + os.replace.
     
@@ -25,14 +33,15 @@ def _atomic_json_write(data: dict, target_path: str) -> None:
     import paths
 
     paths.guard_journal_write_path(target_path)
+    write_path = _journal_restore_dest(target_path)
     with _save_lock:
-        os.makedirs(os.path.dirname(target_path) or ".", exist_ok=True)
-        temp_path = f"{target_path}.tmp"
+        os.makedirs(os.path.dirname(write_path) or ".", exist_ok=True)
+        temp_path = f"{write_path}.tmp"
         with open(temp_path, "w", encoding="utf-8") as handle:
             json.dump(data, handle, indent=2, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, target_path)
+        os.replace(temp_path, write_path)
 
 
 def atomic_copy_file(src: str, dest: str) -> None:
@@ -40,9 +49,10 @@ def atomic_copy_file(src: str, dest: str) -> None:
     
     For one-time migrations and bootstraps. Uses save lock for JSON files.
     """
-    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-    temp_path = f"{dest}.tmp"
-    
+    write_dest = _journal_restore_dest(dest) if dest.endswith(".json") else dest
+    os.makedirs(os.path.dirname(write_dest) or ".", exist_ok=True)
+    temp_path = f"{write_dest}.tmp"
+
     # Use lock for .json files to serialize with saves
     if dest.endswith(".json"):
         import paths
@@ -54,7 +64,7 @@ def atomic_copy_file(src: str, dest: str) -> None:
             with open(temp_path, "r+b") as f:
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(temp_path, dest)
+            os.replace(temp_path, write_dest)
     else:
         shutil.copy2(src, temp_path)
         # Flush and fsync for durability
