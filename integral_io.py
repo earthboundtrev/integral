@@ -449,6 +449,13 @@ def restore_full_backup(
                 staging_fitness = os.path.join(staging, "fitness.db")
                 zip_import_safety.copy_zip_member_to_file(zf, "fitness.db", staging_fitness, budget)
 
+            staging_chats: str | None = None
+            if paths.ASSISTANT_CHATS_FILE_NAME in names:
+                staging_chats = os.path.join(staging, paths.ASSISTANT_CHATS_FILE_NAME)
+                zip_import_safety.copy_zip_member_to_file(
+                    zf, paths.ASSISTANT_CHATS_FILE_NAME, staging_chats, budget
+                )
+
             with open(staging_data, encoding="utf-8") as handle:
                 payload = json.load(handle)
             if not isinstance(payload, dict):
@@ -468,8 +475,24 @@ def restore_full_backup(
                 shutil.copy2(staging_fitness, fitness_db_path)
                 fitness_restored = True
 
+            chats_restored = False
+            if staging_chats:
+                from vault import confirmed_live_journal_encrypted
+
+                from assistant_chat_store import install_chats_from_backup
+
+                journal_encrypted = confirmed_live_journal_encrypted(target_data_path)
+                install_chats_from_backup(
+                    staging_chats,
+                    target_data_path,
+                    None,
+                    encrypted=bool(journal_encrypted),
+                )
+                chats_restored = True
+
         manifest["restored_creative_files"] = restored_docs
         manifest["restored_fitness"] = fitness_restored
+        manifest["restored_assistant_chats"] = chats_restored
         return manifest
 
 

@@ -369,11 +369,20 @@ def install_chats_from_backup(
     passphrase: str | None,
     *,
     encrypted: bool,
+    current_store: dict[str, Any] | None = None,
 ) -> None:
     """Merge restored chat data with live tombstones (#239)."""
     from vault import load_data_file
 
-    current = load_store(journal_path, passphrase)
+    if current_store is None:
+        chats_path = assistant_chats_path_for_journal(journal_path)
+        if os.path.isfile(chats_path):
+            try:
+                current_store = load_store(journal_path, passphrase)
+            except Exception:  # noqa: BLE001
+                current_store = empty_store()
+        else:
+            current_store = empty_store()
     try:
         restored_raw = load_data_file(staged_path, passphrase)
     except Exception:  # noqa: BLE001
@@ -381,13 +390,41 @@ def install_chats_from_backup(
             import json
 
             restored_raw = json.load(handle)
-    merged = merge_store_after_restore(current, normalize_store(restored_raw))
+    merged = merge_store_after_restore(current_store, normalize_store(restored_raw))
     save_store(
         journal_path,
         merged,
         encrypted=encrypted,
         passphrase=passphrase,
     )
+
+
+def reencrypt_plaintext_chats(journal_path: str, passphrase: str | None) -> bool:
+    """Encrypt a plaintext assistant sidecar (vault on). Returns False on failure."""
+    from vault import is_encrypted_file
+
+    if not passphrase:
+        return False
+    path = assistant_chats_path_for_journal(journal_path)
+    if not os.path.isfile(path) or is_encrypted_file(path):
+        return True
+    try:
+        store = load_store(journal_path, None)
+        save_store(journal_path, store, encrypted=True, passphrase=passphrase)
+    except Exception:  # noqa: BLE001
+        return False
+    return is_encrypted_file(path)
+
+
+def assistant_has_plaintext_artifacts(journal_path: str) -> bool:
+    """True when assistant chats or their .bak is plaintext while vault expects encryption."""
+    from vault import is_encrypted_file
+
+    path = assistant_chats_path_for_journal(journal_path)
+    for candidate in (path, f"{path}.bak", f"{path}.tmp"):
+        if os.path.isfile(candidate) and not is_encrypted_file(candidate):
+            return True
+    return False
 
 
 def scan_data_dir_for_plaintext_marker(data_dir: str, marker: str) -> list[str]:

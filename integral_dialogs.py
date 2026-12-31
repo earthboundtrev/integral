@@ -20,11 +20,10 @@ from integral_io import (
     restore_backup_file,
     write_full_backup,
 )
-from paths import creative_projects_dir
+from paths import APP_NAME, creative_projects_dir, data_file
 import domain_templates
 from milestones import current_quarter_label, merge_milestones, milestone_summary
 from notifications import normalize_notification_settings, show_windows_notification
-from paths import APP_NAME
 from theme import FONTS, style_listbox, style_text_widget
 from vault import (
     CRYPTO_AVAILABLE,
@@ -375,6 +374,13 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 profiles_module.get_active_profile_id(),
                 on=True,
             )
+            panel = getattr(tracker, "_assistant_panel", None)
+            if panel is not None:
+                panel.persist()
+            else:
+                from assistant_chat_store import reencrypt_plaintext_chats
+
+                reencrypt_plaintext_chats(data_file(), passphrase)
             window.destroy()
             messagebox.showinfo("Enabled", "Vault encryption is now enabled for your journal and workout store.")
         except Exception as exc:  # noqa: BLE001
@@ -588,6 +594,40 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             )
         )
         enc_action_buttons[-1].pack(side=tk.LEFT, padx=4)
+
+    ttk.Separator(inner, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=15, pady=8)
+    ttk.Label(inner, text="Assistant", font=("Helvetica", 13, "bold")).pack(
+        anchor="w", padx=15, pady=(4, 4)
+    )
+    ttk.Label(
+        inner,
+        text="Chat history is saved per profile on this device. Deleting chat history does not "
+        "remove copies in backups you exported earlier.",
+        wraplength=500,
+        style="Muted.TLabel",
+    ).pack(anchor="w", padx=15, pady=(0, 6))
+
+    def open_assistant_delete_history() -> None:
+        from assistant_panel import open_delete_all_confirm
+
+        window.withdraw()
+        open_delete_all_confirm(tracker)
+
+        def restore_settings() -> None:
+            try:
+                if window.winfo_exists():
+                    window.deiconify()
+                    window.lift()
+            except tk.TclError:
+                pass
+
+        tracker.root.after(200, restore_settings)
+
+    ttk.Button(
+        inner,
+        text="Delete chat history…",
+        command=open_assistant_delete_history,
+    ).pack(anchor="w", padx=15, pady=(0, 8))
 
     ttk.Separator(inner, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=15, pady=8)
     ttk.Label(inner, text="Life-area logging", font=("Helvetica", 13, "bold")).pack(

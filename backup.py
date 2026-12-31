@@ -722,6 +722,7 @@ def _install_profile_artifacts(
     profile_id: str,
     *,
     journal_owner_id: str,
+    vault_passphrase: str | None = None,
 ) -> None:
     safe_id = profiles.require_safe_profile_id(profile_id)
     staged_dir = os.path.join(staging_profiles, safe_id)
@@ -733,6 +734,23 @@ def _install_profile_artifacts(
             continue
         dest = _import_artifact_path(safe_id, filename, journal_owner_id=journal_owner_id)
         if dest is None:
+            continue
+        if filename == paths.ASSISTANT_CHATS_FILE_NAME:
+            journal_dest = _import_artifact_path(
+                safe_id, storage.DATA_FILE_NAME, journal_owner_id=journal_owner_id
+            )
+            if journal_dest is None:
+                continue
+            from assistant_chat_store import install_chats_from_backup
+            from vault import confirmed_live_journal_encrypted
+
+            journal_encrypted = confirmed_live_journal_encrypted(journal_dest)
+            install_chats_from_backup(
+                src,
+                journal_dest,
+                vault_passphrase,
+                encrypted=bool(journal_encrypted),
+            )
             continue
         if filename == storage.DATA_FILE_NAME:
             paths.guard_journal_write_path(dest)
@@ -1134,6 +1152,7 @@ def _replace_profile_artifacts_from_staging(
     ledger: ReplaceAsideLedger,
     *,
     journal_owner_id: str,
+    vault_passphrase: str | None = None,
 ) -> None:
     safe_id = profiles.require_safe_profile_id(profile_id)
     staged_dir = os.path.join(staging_profiles, safe_id)
@@ -1152,19 +1171,26 @@ def _replace_profile_artifacts_from_staging(
             )
             if journal_dest is None:
                 continue
+            from assistant_chat_store import empty_store, install_chats_from_backup, load_store
+            from vault import confirmed_live_journal_encrypted
+
+            current = empty_store()
+            if os.path.isfile(dest):
+                try:
+                    current = load_store(journal_dest, vault_passphrase)
+                except Exception:  # noqa: BLE001
+                    current = empty_store()
             aside_key = f"live-replaced/{safe_id}/{filename}"
             if os.path.isfile(dest):
                 aside_path = _aside_path_for_key(ledger, aside_key)
                 _move_live_path_to_aside(dest, aside_path, ledger)
-            from assistant_chat_store import install_chats_from_backup
-            from vault import confirmed_live_journal_encrypted
-
             journal_encrypted = confirmed_live_journal_encrypted(journal_dest)
             install_chats_from_backup(
                 staged_src,
                 journal_dest,
-                None,
+                vault_passphrase,
                 encrypted=bool(journal_encrypted),
+                current_store=current,
             )
             continue
         if filename == storage.DATA_FILE_NAME:
@@ -1218,6 +1244,7 @@ def _apply_replace_app_state(
     backup_profile_ids: list[str],
     imported_config: dict,
     journal_owner_id: str,
+    vault_passphrase: str | None = None,
 ) -> tuple[int, ReplaceAsideLedger]:
     config_before = profiles.load_config()
     ledger = _create_replace_aside_ledger()
@@ -1241,6 +1268,7 @@ def _apply_replace_app_state(
                 pid,
                 ledger,
                 journal_owner_id=journal_owner_id,
+                vault_passphrase=vault_passphrase,
             )
         _replace_test_hook("after-profile-artifacts")
         restored_docs = _install_creative_tree_replace(staging_creative, creative_dest, ledger)
@@ -1362,6 +1390,7 @@ def import_backup(
     creative_root: str | None = None,
     passphrase: str | None = None,
     replace_app_state: bool = False,
+    vault_passphrase: str | None = None,
 ) -> dict:
     """Restore profiles and creative documents from a validated backup zip."""
     if replace_app_state and merge_profiles:
@@ -1413,6 +1442,7 @@ def import_backup(
                     backup_profile_ids=backup_profile_ids,
                     imported_config=imported_config,
                     journal_owner_id=journal_owner_id,
+                    vault_passphrase=vault_passphrase,
                 )
             else:
                 for pid in backup_profile_ids:
@@ -1420,6 +1450,7 @@ def import_backup(
                         staging_profiles,
                         pid,
                         journal_owner_id=journal_owner_id,
+                        vault_passphrase=vault_passphrase,
                     )
                 restored_docs = _install_creative_tree(staging_creative, creative_dest)
 

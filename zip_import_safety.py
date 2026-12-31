@@ -98,7 +98,7 @@ def validate_full_backup_namelist(names: list[str]) -> None:
         parts = _member_path_parts(name)
         if not parts:
             continue
-        if parts in (["data.json"], ["manifest.json"], ["fitness.db"]):
+        if parts in (["data.json"], ["manifest.json"], ["fitness.db"], ["assistant_chats.json"]):
             continue
         if parts[0] == "creative":
             continue

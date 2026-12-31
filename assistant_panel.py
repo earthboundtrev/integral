@@ -329,8 +329,13 @@ class AssistantPanelController:
 
         input_box.bind("<Return>", on_input_return)
         input_box.bind("<Shift-Return>", lambda _e: None)
+        input_box.bind("<Escape>", self._on_escape, add="+")
 
         panel.bind("<Escape>", self._on_escape, add="+")
+        try:
+            self.tracker.root.bind_all("<Escape>", self._on_escape_when_open, add="+")
+        except tk.TclError:
+            pass
         overlay_inner = ttk.Frame(self._overlay, style="Card.TFrame")
         overlay_inner.place(relx=1.0, rely=0, relwidth=0.92, relheight=1, anchor="ne")
         overlay_inner.bind("<Button-1>", lambda _e: "break")
@@ -506,14 +511,18 @@ class AssistantPanelController:
             return
         self._stopped = True
         self._stream.request_stop(self.tracker.root)
-        self._busy = False
         self._set_status(INSIGHT_STATUS_STOPPED)
-        self._set_send_mode()
         partial = self._ui.get("_stream_partial", "")
-        if partial.strip():
+        if partial.strip() and not self._ui.get("_stop_partial_saved"):
             chat_store.append_message(self.store, role="assistant", content=partial)
             self.persist()
             self._refresh_conversation_view()
+            self._ui["_stop_partial_saved"] = True
+
+    def _on_escape_when_open(self, event: Any = None) -> str | None:
+        if not self.store.get("panel", {}).get("open"):
+            return None
+        return self._on_escape(event)
 
     def _on_escape(self, _event: Any = None) -> str | None:
         if self._busy:
@@ -529,6 +538,7 @@ class AssistantPanelController:
         self._stopped = False
         self._stream.reset()
         self._ui["_stream_partial"] = ""
+        self._ui.pop("_stop_partial_saved", None)
         self._set_status(INSIGHT_STATUS_WRITING)
         self._set_stop_mode()
         assistant = normalize_assistant_settings({"assistant": self.tracker.settings})
@@ -587,6 +597,16 @@ class AssistantPanelController:
                 message = response.get("message") or {}
                 text = (message.get("content") or "").strip() or "".join(partial_holder).strip()
             except OllamaCancelled:
+
+                def on_cancelled() -> None:
+                    self._ui.pop("_stream_marker", None)
+                    self._ui.pop("_stop_partial_saved", None)
+                    self._busy = False
+                    self._set_send_mode()
+                    if not self._stopped:
+                        self._set_status("Ready.")
+
+                post_to_ui(root, lambda: gate.deliver(on_cancelled))
                 return
             except OllamaConnectionLost:
                 text = "".join(partial_holder).strip()
@@ -607,11 +627,14 @@ class AssistantPanelController:
             final = text
 
             def finish() -> None:
+                self._ui.pop("_stream_marker", None)
+                self._ui.pop("_stop_partial_saved", None)
                 if self._stopped:
+                    self._busy = False
+                    self._set_send_mode()
                     return
                 self._busy = False
                 self._set_send_mode()
-                self._ui.pop("_stream_marker", None)
                 if final.strip():
                     chat_store.append_message(self.store, role="assistant", content=final)
                     self.persist()
@@ -676,7 +699,10 @@ class AssistantPanelController:
         del_btn = ttk.Button(row, text="Delete", command=do_delete)
         del_btn.pack(side=tk.LEFT, padx=(0, 8))
         cancel_btn.pack(side=tk.LEFT)
-        frame.bind("<Escape>", lambda _e: (self._clear_confirm(), "break"))
+        esc_cancel = lambda _e: (self._clear_confirm(), "break")
+        frame.bind("<Escape>", esc_cancel)
+        cancel_btn.bind("<Escape>", esc_cancel, add="+")
+        del_btn.bind("<Escape>", esc_cancel, add="+")
         cancel_btn.focus_set()
 
     def _show_delete_all_confirm(self) -> None:
@@ -727,8 +753,13 @@ class AssistantPanelController:
 
         link = ttk.Label(frame, text="Export first", cursor="hand2", style="Muted.TLabel")
         link.pack(anchor="w", pady=(6, 0))
+        link.bind("<Escape>", lambda _e: (self._clear_confirm(), "break"))
         link.bind("<Button-1>", lambda _e: export_first())
-        frame.bind("<Escape>", lambda _e: (self._clear_confirm(), "break"))
+        esc_cancel = lambda _e: (self._clear_confirm(), "break")
+        frame.bind("<Escape>", esc_cancel)
+        entry.bind("<Escape>", esc_cancel, add="+")
+        cancel_btn.bind("<Escape>", esc_cancel, add="+")
+        delete_btn.bind("<Escape>", esc_cancel, add="+")
         cancel_btn.focus_set()
 
     def destroy(self) -> None:
@@ -753,3 +784,13 @@ def toggle_assistant_panel(tracker: Any) -> None:
     if ctrl is None:
         ctrl = install_assistant_panel(tracker)
     ctrl.toggle()
+
+
+def open_delete_all_confirm(tracker: Any) -> None:
+    """Open the docked panel and show delete-all inline confirm (#239 Settings entry)."""
+    ctrl = getattr(tracker, "_assistant_panel", None)
+    if ctrl is None:
+        ctrl = install_assistant_panel(tracker)
+    if not ctrl.store.get("panel", {}).get("open"):
+        ctrl.toggle(open=True)
+    ctrl._show_delete_all_confirm()

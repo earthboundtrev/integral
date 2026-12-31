@@ -1029,6 +1029,12 @@ def reencrypt_restored_journal_from_disk(tracker: PersonalDevelopmentTracker) ->
             return False, GENERIC_REENCRYPT_ERROR
         if journal_has_plaintext_artifacts(path):
             return False, GENERIC_REENCRYPT_ERROR
+    from assistant_chat_store import assistant_has_plaintext_artifacts, reencrypt_plaintext_chats
+
+    for path in paths:
+        if assistant_has_plaintext_artifacts(path):
+            if not reencrypt_plaintext_chats(path, passphrase):
+                return False, GENERIC_REENCRYPT_ERROR
     return True, None
 
 
@@ -1189,6 +1195,7 @@ def apply_undo_from_safety_backup(
                 replace_app_state=True,
                 creative_root=creative_projects_dir(),
                 passphrase=passphrase,
+                vault_passphrase=tracker.vault_passphrase,
             )
             replace_ledger = manifest.get(backup.REPLACE_LEDGER_MANIFEST_KEY)
             profile_journal_sync.sync_active_profile_journal_to_tracker(tracker.data_path)
@@ -2492,6 +2499,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                         path,
                         merge_profiles=True,
                         creative_root=creative_projects_dir(),
+                        vault_passphrase=tracker.vault_passphrase,
                     )
 
                 _begin_restored_apply(path=path, backup_passphrase=None, run_import=run_import)
@@ -2506,6 +2514,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                     merge_profiles=True,
                     creative_root=creative_projects_dir(),
                     passphrase=passphrase,
+                    vault_passphrase=tracker.vault_passphrase,
                 )
 
             _begin_restored_apply(
