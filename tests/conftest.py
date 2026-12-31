@@ -112,6 +112,22 @@ def pump_tk_until(
     return bool(predicate())
 
 
+def join_named_daemon_threads(*, prefix: str = "ollama-", timeout: float = 2.0) -> None:
+    """Join background Ollama workers before ``root.destroy()`` (AI Insight tests, #547)."""
+    import threading
+    import time
+
+    deadline = time.monotonic() + timeout
+    for thread in list(threading.enumerate()):
+        if thread is threading.current_thread():
+            continue
+        if not thread.name.startswith(prefix):
+            continue
+        remaining = max(0.0, deadline - time.monotonic())
+        if thread.is_alive() and remaining > 0:
+            thread.join(timeout=remaining)
+
+
 @pytest.fixture(autouse=True)
 def _windows_ci_tcl_tk_env_each_test() -> Iterator[None]:
     """Re-apply Tcl/Tk paths before every test (ttk import runs in-test)."""
