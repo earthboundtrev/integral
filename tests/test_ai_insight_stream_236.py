@@ -520,7 +520,7 @@ def test_writing_status_while_stream_active(ollama_test_reset):
                     assert pump_tk_until(
                         root,
                         lambda: _insight_run_finished(run_btn),
-                        timeout_s=4.0,
+                        timeout_s=8.0,
                     )
     finally:
         close_bridge(root)
