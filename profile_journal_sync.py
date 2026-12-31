@@ -77,6 +77,23 @@ def _assert_contained(child: str, root_real: str) -> str:
     return child_real
 
 
+def _assert_journal_path_contained(journal_path: str, root_real: str) -> None:
+    """Containment on the link inode for working file symlinks (#518)."""
+    from vault import journal_storage_path
+
+    if (
+        os.path.basename(journal_path) == storage.DATA_FILE_NAME
+        and journal_storage_path(journal_path) != journal_path
+        and os.path.isfile(journal_path)
+    ):
+        child_real = os.path.normcase(os.path.abspath(journal_path))
+    else:
+        child_real = os.path.normcase(os.path.realpath(journal_path))
+    sep = os.path.normcase(os.sep)
+    if child_real != root_real and not child_real.startswith(root_real + sep):
+        raise ProfileJournalSyncError(GENERIC_PROFILE_SYNC_ERROR)
+
+
 def _read_config_for_validation() -> dict:
     path = profiles.get_config_path()
     if not os.path.isfile(path):
@@ -116,7 +133,7 @@ def _validate_layout_before_io(safe_id: str) -> tuple[str, str, str]:
     app_real = _data_root_real()
     _assert_contained(profiles_root, app_real)
     _assert_contained(profile_dir, app_real)
-    _assert_contained(journal_path, app_real)
+    _assert_journal_path_contained(journal_path, app_real)
 
     root_real = _profiles_root_real(profiles_root)
     _assert_contained(profile_dir, root_real)

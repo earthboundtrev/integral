@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from integral_io import atomic_copy_file, restore_backup_to_path
+from tests.test_backup import temp_app  # noqa: F401
 from tests.test_data_payload_registry_177 import _minimal_v2_payload
 from vault import (
     PlaintextJournalDowngradeRefusedError,
@@ -514,3 +515,115 @@ def test_recovery_link_change_removes_temp_beside_new_target(link_layout):
             on_recovery_prompt=repoint_link,
         )
     assert not Path(str(other) + ".tmp").exists()
+
+
+def _replace_journal_with_symlink(journal_path: str, target: Path) -> str | None:
+    """Swap live journal for a symlink; return prior replacement hint for teardown."""
+    prior: str | None = None
+    if os.path.lexists(journal_path):
+        if os.path.islink(journal_path):
+            os.unlink(journal_path)
+        else:
+            prior = f"{journal_path}.symlink-test-bak"
+            os.replace(journal_path, prior)
+    os.symlink(str(target), journal_path)
+    return prior
+
+
+def _restore_journal_from_hint(journal_path: str, prior: str | None) -> None:
+    if os.path.lexists(journal_path):
+        if os.path.islink(journal_path):
+            os.unlink(journal_path)
+        else:
+            os.remove(journal_path)
+    if prior and os.path.lexists(prior):
+        os.replace(prior, journal_path)
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_external_target_journal_link_passes_layout_validation(
+    temp_app, tmp_path, encrypted
+):
+    pytest.importorskip("cryptography")
+    import paths
+    import profile_journal_sync
+
+    outside = tmp_path / "outside-data-root"
+    outside.mkdir()
+    target = outside / "data.json"
+    payload = _minimal_v2_payload()
+    if encrypted:
+        target.write_text(
+            json.dumps(encrypt_payload(payload, "layout-out-518")),
+            encoding="utf-8",
+        )
+    else:
+        target.write_text(json.dumps(payload), encoding="utf-8")
+    journal = paths.data_file()
+    prior = _replace_journal_with_symlink(journal, target)
+    try:
+        profile_journal_sync.validate_layout_before_restore()
+    finally:
+        _restore_journal_from_hint(journal, prior)
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_chained_journal_link_passes_layout_validation(temp_app, tmp_path, encrypted):
+    pytest.importorskip("cryptography")
+    import paths
+    import profile_journal_sync
+
+    outside = tmp_path / "vault-final"
+    outside.mkdir()
+    final = outside / "data.json"
+    hop = tmp_path / "hop.json"
+    payload = _minimal_v2_payload()
+    if encrypted:
+        blob = json.dumps(encrypt_payload(payload, "chain-518"), indent=2)
+    else:
+        blob = json.dumps(payload, indent=2)
+    final.write_text(blob, encoding="utf-8")
+    os.symlink(str(final), str(hop))
+    journal = paths.data_file()
+    prior = _replace_journal_with_symlink(journal, hop)
+    try:
+        profile_journal_sync.validate_layout_before_restore()
+    finally:
+        _restore_journal_from_hint(journal, prior)
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_recovery_falls_back_to_link_bak_when_target_bak_corrupt(link_layout, encrypted):
+    pytest.importorskip("cryptography")
+    _layout_with_working_link(link_layout)
+    link, target = link_layout["link"], link_layout["target"]
+    passphrase = "fallback-bak-518" if encrypted else None
+    good = _minimal_v2_payload()
+    good["entries"]["2099-05-01"] = {
+        "Money/Freedom": {"rating": 9, "checklist": {}, "metrics": {}, "notes": "from-link-bak"}
+    }
+    if encrypted:
+        good_blob = json.dumps(encrypt_payload(good, passphrase), indent=2)
+    else:
+        good_blob = json.dumps(good, indent=2)
+    Path(str(target) + ".bak").write_text("{corrupt-target-bak", encoding="utf-8")
+    (link_layout["profile_dir"] / "data.json.bak").write_text(good_blob, encoding="utf-8")
+    target.write_text("{corrupt-live", encoding="utf-8")
+    prompted: list[str] = []
+
+    def on_prompt(bak_path: str, _ts: str) -> bool:
+        prompted.append(bak_path)
+        return True
+
+    loaded = load_data_file_with_recovery(
+        str(link),
+        passphrase,
+        on_recovery_prompt=on_prompt,
+        on_both_corrupt_prompt=lambda: False,
+    )
+    assert prompted == [str(link_layout["profile_dir"] / "data.json.bak")]
+    assert loaded["entries"]["2099-05-01"]["Money/Freedom"]["notes"] == "from-link-bak"
+    assert link.is_symlink()

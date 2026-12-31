@@ -870,23 +870,33 @@ def load_data_file_with_recovery(
     except (json.JSONDecodeError, ValueError) as e:
         logging.error(f"Failed to load {path}: {e}")
         
-        # Try to load backup
-        bak_path = _resolve_existing_journal_bak(path)
+        bak_candidates = (
+            _journal_bak_candidates(path)
+            if os.path.basename(path) == _JOURNAL_BASENAME
+            else (f"{path}.bak",)
+        )
+        bak_path = None
         bak_data = None
         bak_timestamp = None
 
-        if bak_path is not None:
+        for candidate in bak_candidates:
+            if not os.path.isfile(candidate) or os.path.islink(candidate):
+                continue
             try:
-                bak_data = load_data_file(bak_path, passphrase)
-                bak_stat = os.stat(bak_path)
-                bak_timestamp = datetime.fromtimestamp(bak_stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+                bak_data = load_data_file(candidate, passphrase)
+                bak_stat = os.stat(candidate)
+                bak_timestamp = datetime.fromtimestamp(bak_stat.st_mtime).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+                bak_path = candidate
+                break
             except VaultPassphraseError:
                 raise
             except PermissionError:
                 raise
             except (json.JSONDecodeError, ValueError) as bak_e:
-                logging.error(f"Backup {bak_path} is also corrupt: {bak_e}")
-                bak_path = None
+                logging.error(f"Backup {candidate} is also corrupt: {bak_e}")
+                continue
 
         # If backup is valid, offer to restore it
         if bak_data is not None and bak_path is not None:
