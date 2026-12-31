@@ -246,6 +246,8 @@ def journal_storage_path(link_path: str) -> str:
             return link_path
         if os.path.isdir(resolved):
             return link_path
+        if not os.path.isfile(resolved):
+            return link_path
         return resolved
     return link_path
 
@@ -313,11 +315,16 @@ def assert_journal_link_snapshot_unchanged(
 ) -> None:
     if snapshot is None:
         return
-    current = capture_journal_link_snapshot(link_path)
-    if current != snapshot:
+    try:
+        link_abs = os.path.normcase(os.path.abspath(link_path))
+        target_real = os.path.normcase(os.path.realpath(link_path))
+    except OSError:
+        raise JournalLinkChangedError() from None
+    if link_abs != snapshot[0] or target_real != snapshot[1]:
         raise JournalLinkChangedError()
-    if expected_storage_path is not None and journal_storage_path(link_path) != expected_storage_path:
-        raise JournalLinkChangedError()
+    if expected_storage_path is not None:
+        if os.path.normcase(os.path.abspath(expected_storage_path)) != snapshot[1]:
+            raise JournalLinkChangedError()
 
 
 def startup_should_offer_missing_journal_restore(data_path: str) -> bool:

@@ -275,20 +275,20 @@ def test_corrupt_recovery_refuses_changed_symlink(link_layout):
 
 @pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
 def test_save_refuses_changed_symlink_before_replace(link_layout, monkeypatch):
-    from vault import capture_journal_link_snapshot as real_capture
+    import vault
 
     _layout_with_working_link(link_layout)
     link = link_layout["link"]
     calls = {"n": 0}
+    real_assert = vault.assert_journal_link_snapshot_unchanged
 
-    def flaky_capture(path: str):
+    def counting_assert(*args, **kwargs):
         calls["n"] += 1
-        snap = real_capture(path)
-        if calls["n"] > 1 and snap is not None:
-            return (snap[0], snap[1] + ".tampered")
-        return snap
+        if calls["n"] > 1:
+            raise JournalLinkChangedError()
+        return real_assert(*args, **kwargs)
 
-    monkeypatch.setattr("vault.capture_journal_link_snapshot", flaky_capture)
+    monkeypatch.setattr(vault, "assert_journal_link_snapshot_unchanged", counting_assert)
     with pytest.raises(JournalLinkChangedError):
         save_data_file(str(link), _minimal_v2_payload(), encrypted=False, passphrase=None)
 
@@ -362,3 +362,64 @@ def test_dangling_journal_symlink_blocks_restore_validate(tmp_path):
     os.symlink(str(tmp_path / "missing.json"), str(link))
     with pytest.raises(ProfileJournalSyncError):
         profile_journal_sync._refuse_unsafe_journal_link(str(link))
+
+
+def _dangling_journal_layout(tmp_path) -> tuple[Path, Path]:
+    missing = tmp_path / "outside-vault" / "data.json"
+    profile = tmp_path / "profile"
+    profile.mkdir(parents=True)
+    link = profile / "data.json"
+    os.symlink(str(missing), str(link))
+    return link, missing
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+def test_dangling_save_does_not_create_symlink_target(tmp_path):
+    link, missing = _dangling_journal_layout(tmp_path)
+    assert not missing.parent.exists()
+    assert journal_storage_path(str(link)) == str(link)
+    save_data_file(str(link), _minimal_v2_payload(), encrypted=False, passphrase=None)
+    assert not missing.exists()
+    assert not missing.parent.exists()
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_dangling_corrupt_recovery_does_not_create_target(tmp_path, encrypted):
+    pytest.importorskip("cryptography")
+    link, missing = _dangling_journal_layout(tmp_path)
+    passphrase = "dang-rec-518" if encrypted else None
+    good = _minimal_v2_payload()
+    bak = link.parent / "data.json.bak"
+    if encrypted:
+        bak.write_text(json.dumps(encrypt_payload(good, passphrase)), encoding="utf-8")
+    else:
+        bak.write_text(json.dumps(good), encoding="utf-8")
+    with pytest.raises((FileNotFoundError, OSError, ValueError)):
+        load_data_file_with_recovery(
+            str(link),
+            passphrase,
+            on_recovery_prompt=lambda _p, _t: True,
+        )
+    assert not missing.exists()
+    assert not missing.parent.exists()
+
+
+@pytest.mark.skipif(not _symlink_supported(), reason="symlinks unsupported in this environment")
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_dangling_manual_merge_restore_refused(tmp_path, encrypted):
+    pytest.importorskip("cryptography")
+    import backup
+    from profile_journal_sync import ProfileJournalSyncError
+
+    link, missing = _dangling_journal_layout(tmp_path)
+    payload = _minimal_v2_payload()
+    staged = tmp_path / "staged.json"
+    if encrypted:
+        staged.write_text(json.dumps(encrypt_payload(payload, "dang-merge-518")), encoding="utf-8")
+    else:
+        staged.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ProfileJournalSyncError):
+        backup._atomic_merge_install_file(str(staged), str(link))
+    assert not missing.exists()
+    assert not missing.parent.exists()
