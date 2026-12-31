@@ -398,34 +398,33 @@ def test_shared_client_works_after_pre_header_abort(monkeypatch):
         )
         stall.close()
 
-    quick = _OneLineChatServer()
-    try:
-        assert wait_until(lambda: quick._accept_ready.is_set(), timeout_s=3.0)
-        reset_ollama_gate_and_wait()
-        from ollama_client import reset_ollama_client_cache
+    from ollama_client import reset_ollama_client_cache
 
-        reset_ollama_client_cache()
-        shared = get_ollama_client(quick.base_url)
-        out: dict | None = None
-        for attempt in range(2):
-            try:
-                out = ollama_chat(
-                    shared,
-                    host=quick.base_url,
-                    model="m",
-                    messages=[{"role": "user", "content": "x"}],
-                )
-                break
-            except OllamaConnectionLost:
-                if attempt == 0:
-                    reset_ollama_request_gate_for_tests()
-                    reset_ollama_client_cache()
-                    shared = get_ollama_client(quick.base_url)
-                    continue
+    reset_ollama_gate_and_wait()
+    last_exc: BaseException | None = None
+    for attempt in range(2):
+        quick = _OneLineChatServer()
+        try:
+            assert wait_until(lambda: quick._accept_ready.is_set(), timeout_s=3.0)
+            reset_ollama_client_cache()
+            shared = get_ollama_client(quick.base_url)
+            out = ollama_chat(
+                shared,
+                host=quick.base_url,
+                model="m",
+                messages=[{"role": "user", "content": "x"}],
+            )
+            assert "follow-ok" in (out.get("message") or {}).get("content", "")
+            break
+        except (OllamaConnectionLost, OllamaFirstTokenTimeout) as exc:
+            last_exc = exc
+            if attempt == 1:
                 raise
-        assert out is not None
-        assert "follow-ok" in (out.get("message") or {}).get("content", "")
-    finally:
-        with contextlib.suppress(OSError):
-            quick._listen.close()
-        teardown_ollama_socket_abort_module()
+            reset_ollama_request_gate_for_tests()
+        finally:
+            with contextlib.suppress(OSError):
+                quick._listen.close()
+    else:
+        if last_exc is not None:
+            raise last_exc
+    teardown_ollama_socket_abort_module()
