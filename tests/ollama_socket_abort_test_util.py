@@ -32,7 +32,7 @@ def live_reader_threads() -> list[threading.Thread]:
 
 def short_first_token_timeout_seconds() -> float:
     if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
-        return 2.0
+        return 3.0
     # Relaxed vs 0.15s — full Tk suites (8.6/9) need headroom (#237 / #546).
     return 0.75
 

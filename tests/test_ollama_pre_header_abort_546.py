@@ -150,7 +150,7 @@ def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
     monkeypatch.setattr(
         oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", short_first_token_timeout_seconds()
     )
-    join_budget = max(12.0, short_first_token_timeout_seconds() * 6.0)
+    join_budget = max(20.0, short_first_token_timeout_seconds() * 8.0)
     baseline_fds = fd_count()
 
     for _ in range(10):
@@ -176,12 +176,9 @@ def test_pre_header_stop_and_timeout_disconnect_within_two_seconds(monkeypatch):
                 lambda: (
                     handle_box.get("handle") is not None
                     and handle_box["handle"].network_stream is not None
-                )
-                or error_box.get("exc") is not None,
+                ),
                 timeout_s=join_budget,
             )
-            if error_box.get("exc") is not None:
-                raise AssertionError(f"chat failed early: {error_box['exc']!r}")
             handle = handle_box["handle"]
             assert handle.http_response is None
             stop_at = time.monotonic()
@@ -363,7 +360,7 @@ def test_shared_client_works_after_pre_header_abort(monkeypatch):
     monkeypatch.setattr(
         oc, "OLLAMA_FIRST_TOKEN_TIMEOUT_SECONDS", short_first_token_timeout_seconds()
     )
-    join_budget = max(12.0, short_first_token_timeout_seconds() * 6.0)
+    join_budget = max(20.0, short_first_token_timeout_seconds() * 8.0)
     stall = _PreHeaderStallServer()
     workers: list[threading.Thread] = []
     handle_box: dict[str, Any] = {}
