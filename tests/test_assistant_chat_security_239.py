@@ -202,16 +202,19 @@ def test_symlink_chat_path_refused_on_save_and_export(tmp_path):
         )
 
 
-def test_panel_persist_surfaces_save_errors():
+def test_panel_persist_surfaces_save_errors(tmp_path):
     import assistant_panel
 
+    journal = str(tmp_path / "data.json")
+    save_data_file(journal, {"entries": {}, "settings": {}}, encrypted=False, passphrase=None)
     tracker = MagicMock()
-    tracker.data_path = "/nonexistent/journal/data.json"
+    tracker.data_path = journal
     tracker.settings = {"encryption_enabled": False}
     tracker.vault_passphrase = None
     tracker.theme = {}
     panel = assistant_panel.AssistantPanelController(tracker)
     panel.store = chat_store.empty_store()
     panel._ui = {"status_var": MagicMock()}
+    chat_store.mark_chat_load_blocked(journal)
     panel.persist()
     panel._ui["status_var"].set.assert_called()
