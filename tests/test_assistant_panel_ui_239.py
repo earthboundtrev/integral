@@ -177,6 +177,25 @@ def test_stop_then_escape_closes_panel_and_enter_can_send(tk_root, monkeypatch):
     assert not ctrl._busy
 
 
+def test_second_stop_after_new_send_releases_busy(tk_root, monkeypatch):
+    monkeypatch.setattr("assistant_panel.ollama_installed", lambda: True)
+    monkeypatch.setattr("assistant_panel.start_ollama_daemon", lambda *_a, **_k: None)
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    ctrl = install_assistant_panel(tracker)
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=6)
+    ctrl._busy = True
+    ctrl._set_stop_mode()
+    ctrl._stop_stream()
+    assert not ctrl._busy
+    ctrl._start_stream_turn()
+    assert not ctrl._ui.get("_stream_frozen")
+    assert not ctrl._ui.get("_stop_controls_released")
+    ctrl._stop_stream()
+    assert not ctrl._busy
+    ctrl.toggle(open=False)
+
+
 def test_corrupt_chat_shows_recovery_ui_and_recovery_subline(tk_root, monkeypatch):
     import paths
     from vault import save_data_file

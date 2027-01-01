@@ -345,8 +345,6 @@ class AssistantPanelController:
             self._focus_input()
 
         new_btn = ttk.Button(btn_row, text="New", command=new_chat)
-        new_btn.pack(side=tk.RIGHT, padx=(4, 0))
-
         menu_btn = ttk.Menubutton(btn_row, text="More")
         menu = tk.Menu(menu_btn, tearoff=0)
         menu_btn["menu"] = menu
@@ -356,10 +354,9 @@ class AssistantPanelController:
             self._show_delete_conversation_confirm()
 
         menu.add_command(label="Delete this conversation", command=_delete_this_conversation)
-        menu_btn.pack(side=tk.RIGHT, padx=(4, 0))
-
         close_btn = ttk.Button(btn_row, text="Close", command=lambda: self.toggle(open=False))
-        close_btn.pack(side=tk.RIGHT)
+        for button, padx in ((close_btn, 0), (menu_btn, (4, 0)), (new_btn, (4, 0))):
+            button.pack(side=tk.RIGHT, padx=padx)
 
         ttk.Label(header, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold")).pack(
             anchor="w", pady=(6, 0)
@@ -682,6 +679,8 @@ class AssistantPanelController:
         self._stream.reset()
         self._ui["_stream_partial"] = ""
         self._ui.pop("_stop_partial_saved", None)
+        self._ui.pop("_stop_controls_released", None)
+        self._ui.pop("_stream_frozen", None)
         self._ui.pop("_stream_mark_active", None)
         self._clear_stream_transcript_mark()
         self._set_status(INSIGHT_STATUS_WRITING)
@@ -865,6 +864,7 @@ class AssistantPanelController:
             self._chat_saves_blocked = False
             self._clear_confirm()
             self._refresh_conversation_view()
+            self._sync_header_line()
             self._set_status("Chat history restored from backup.")
 
         def do_start_fresh() -> None:
@@ -887,6 +887,7 @@ class AssistantPanelController:
             self._chat_saves_blocked = False
             self._clear_confirm()
             self._refresh_conversation_view()
+            self._sync_header_line()
             self._set_status("Started a fresh chat history.")
 
         if chat_store.chat_backup_is_readable(journal_path, passphrase):
