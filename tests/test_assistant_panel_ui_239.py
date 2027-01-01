@@ -8,7 +8,11 @@ import pytest
 
 import assistant_chat_store as chat_store
 import personal_dev_tracker
-from assistant_panel import AssistantPanelController, install_assistant_panel
+from assistant_panel import (
+    BLOCKED_SUBLINE_TEXT,
+    AssistantPanelController,
+    install_assistant_panel,
+)
 from ollama_client import DEFAULT_OLLAMA_HOST, normalize_assistant_settings
 from tests.conftest import pump_tk
 from vault import save_data_file
@@ -105,24 +109,37 @@ def test_header_controls_use_plain_labels(tk_root):
     ctrl = install_assistant_panel(tracker)
     ctrl.toggle(open=True)
     pump_tk(tk_root, steps=8)
-    header = ctrl._ui["panel_body"].winfo_children()[0]
-    texts = []
-    for widget in header.winfo_children():
-        if hasattr(widget, "winfo_children"):
-            for child in widget.winfo_children():
-                try:
-                    texts.append(str(child.cget("text")))
-                except Exception:  # noqa: BLE001
-                    pass
-    assert "New" in texts
-    assert "More" in texts
-    assert "Close" in texts
-    assert "×" not in texts
-    assert "⋯" not in texts
+    assert ctrl._ui["new_btn"].cget("text") == "New"
+    assert ctrl._ui["more_btn"].cget("text") == "More"
+    assert ctrl._ui["close_btn"].cget("text") == "Close"
     ctrl.toggle(open=False)
 
 
-def test_streaming_reply_replaces_wrapped_chunk_without_duplicate(tk_root):
+def test_header_buttons_fully_visible_at_minimum_panel_width(tk_root):
+    tk_root.geometry("1200x800")
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    ctrl = install_assistant_panel(tracker)
+    min_w = chat_store.DEFAULT_PANEL_WIDTH
+    ctrl.store.setdefault("panel", {})["width"] = min_w
+    ctrl.toggle(open=True)
+    if ctrl._shell_slot is not None:
+        ctrl._shell_slot.configure(width=min_w)
+    pump_tk(tk_root, steps=24)
+    tk_root.update_idletasks()
+    panel = ctrl._ui["panel_body"]
+    panel_left = panel.winfo_rootx()
+    panel_right = panel_left + panel.winfo_width()
+    for key in ("new_btn", "more_btn", "close_btn"):
+        btn = ctrl._ui[key]
+        assert btn.winfo_width() > 0, f"{key} has zero width"
+        left = btn.winfo_rootx()
+        right = left + btn.winfo_width()
+        assert left >= panel_left - 2, f"{key} clipped left"
+        assert right <= panel_right + 2, f"{key} clipped right"
+    ctrl.toggle(open=False)
+
+
+def test_streaming_reply_replaces_wrapped_chunks_exactly_once(tk_root):
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     ctrl = install_assistant_panel(tracker)
     ctrl.toggle(open=True)
@@ -133,13 +150,16 @@ def test_streaming_reply_replaces_wrapped_chunk_without_duplicate(tk_root):
 
     transcript = ctrl._ui["transcript"]
     transcript.configure(state=tk.NORMAL, width=12, wrap=tk.WORD)
-    chunk_a = "alpha " * 30
-    chunk_b = "beta " * 30
-    ctrl._append_streaming_assistant(chunk_a)
-    ctrl._append_streaming_assistant(chunk_b)
-    segment = transcript.get(STREAM_REPLY_MARK, tk.END)
-    assert "beta" in segment
-    assert "alpha" not in segment
+    chunks = ["alpha " * 20, "alpha beta " * 25, "alpha beta gamma " * 28]
+    for chunk in chunks:
+        ctrl._append_streaming_assistant(chunk)
+    final = chunks[-1].strip()
+    start = ctrl._ui.get("_stream_start", STREAM_REPLY_MARK)
+    segment = transcript.get(start, "end-1c").strip()
+    assert segment == final
+    body = transcript.get("1.0", "end-1c").strip()
+    assert body == final
+    assert body.count("alpha") == final.count("alpha")
     assert STREAM_REPLY_MARK in transcript.mark_names()
     ctrl.toggle(open=False)
 
@@ -218,9 +238,31 @@ def test_corrupt_chat_shows_recovery_ui_and_recovery_subline(tk_root, monkeypatc
     ctrl.toggle(open=True)
     pump_tk(tk_root, steps=10)
     assert ctrl._ui["confirm_host"].winfo_children()
-    sub = ctrl._ui["sub_line"].cget("text").lower()
-    assert "recovery" in sub
-    assert "saved" not in sub or "recovery" in sub
+    sub = ctrl._ui["sub_line"].cget("text")
+    assert sub == BLOCKED_SUBLINE_TEXT
+    assert str(ctrl._ui["send_btn"].cget("state")) == "disabled"
+    ctrl.toggle(open=False)
+
+
+def test_send_disabled_when_chat_saves_blocked(tk_root, monkeypatch):
+    monkeypatch.setattr("assistant_panel.ollama_installed", lambda: True)
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    ctrl = install_assistant_panel(tracker)
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=8)
+    chat_store.mark_chat_load_blocked(tracker.data_path)
+    ctrl._chat_saves_blocked = True
+    ctrl._sync_header_line()
+    assert str(ctrl._ui["send_btn"].cget("state")) == "disabled"
+    started: list[bool] = []
+
+    def fake_start() -> None:
+        started.append(True)
+
+    monkeypatch.setattr(ctrl, "_start_stream_turn", fake_start)
+    ctrl._ui["input"].insert("1.0", "blocked send")
+    ctrl._send_current_input()
+    assert started == []
     ctrl.toggle(open=False)
 
 

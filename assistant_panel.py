@@ -40,12 +40,29 @@ from tk_worker import DeliveryGate, get_bridge, post_to_ui
 DRAWER_BREAKPOINT_PX = 1000
 ASSISTANT_TITLE = "Assistant"
 STREAM_REPLY_MARK = "assistant_stream_reply"
+BLOCKED_SUBLINE_TEXT = "Fix chat recovery before saving."
+_MIN_PANEL_WIDTH_PX = 280
 
 _LOCAL_COACH_SYSTEM = (
     "You are a concise, kind local assistant for Integral holistic life tracking. "
     "Answer based on the conversation and any context the user provides. "
     "Do not invent logged data. Keep replies practical and readable."
 )
+
+
+def _streaming_reply_anchor(transcript: Any) -> str:
+    """Index where the in-progress assistant reply begins (Tk END quirk)."""
+    import tkinter as tk
+
+    end = transcript.index(tk.END)
+    line_s, col_s = end.split(".")
+    line, col = int(line_s), int(col_s)
+    if col == 0 and line > 1:
+        prev = f"{line - 1}.0"
+        tail = transcript.get(prev, end)
+        if tail in ("", "\n"):
+            return prev
+    return end
 
 
 class AssistantPanelController:
@@ -155,6 +172,55 @@ class AssistantPanelController:
         if self.tracker.settings.get("encryption_enabled"):
             return f"Local · {model} · saved encrypted"
         return f"Local · {model} · saved"
+
+    def _panel_text_wraplength(self) -> int:
+        width = int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH))
+        for widget in (self._ui.get("panel_body"), self._shell_slot):
+            if widget is None:
+                continue
+            try:
+                if not widget.winfo_exists():
+                    continue
+                measured = int(widget.winfo_width())
+                if measured > 1:
+                    width = measured
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+        return max(160, width - 36)
+
+    def _chat_saves_are_blocked(self) -> bool:
+        path = getattr(self.tracker, "data_path", "") or ""
+        return bool(
+            getattr(self, "_chat_saves_blocked", False)
+            or (path and chat_store.chat_saves_blocked(path))
+        )
+
+    def _sync_panel_wraplengths(self) -> None:
+        wrap = self._panel_text_wraplength()
+        sub = self._ui.get("sub_line")
+        if sub is not None:
+            try:
+                sub.configure(wraplength=wrap)
+            except Exception:  # noqa: BLE001
+                pass
+        confirm_lbl = self._ui.get("confirm_msg_lbl")
+        if confirm_lbl is not None:
+            try:
+                if confirm_lbl.winfo_exists():
+                    confirm_lbl.configure(wraplength=wrap)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _update_send_available(self) -> None:
+        btn = self._ui.get("send_btn")
+        if btn is None or self._busy:
+            return
+        blocked = self._chat_saves_are_blocked()
+        try:
+            btn.configure(state="disabled" if blocked else "normal")
+        except Exception:  # noqa: BLE001
+            pass
 
     def ensure_mounted(self) -> None:
         if self._panel_frame is not None and self._panel_frame.winfo_exists():
@@ -268,6 +334,7 @@ class AssistantPanelController:
         self._update_layout_mode()
         if prev != self._drawer_mode:
             self._apply_visibility()
+        self._sync_panel_wraplengths()
 
     def _build_panel(self) -> None:
         import tkinter as tk
@@ -339,8 +406,8 @@ class AssistantPanelController:
 
         header = ttk.Frame(panel_body, padding=(10, 8, 8, 4))
         header.pack(fill=tk.X)
-        btn_row = ttk.Frame(header)
-        btn_row.pack(fill=tk.X)
+        header.columnconfigure(0, weight=1)
+        header.columnconfigure(1, weight=0)
 
         def new_chat() -> None:
             chat_store.start_new_conversation(self.store)
@@ -348,6 +415,10 @@ class AssistantPanelController:
             self.persist()
             self._focus_input()
 
+        title_lbl = ttk.Label(header, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold"))
+        title_lbl.grid(row=0, column=0, sticky="w")
+        btn_row = ttk.Frame(header)
+        btn_row.grid(row=0, column=1, sticky="e")
         new_btn = ttk.Button(btn_row, text="New", command=new_chat)
         menu_btn = ttk.Menubutton(btn_row, text="More")
         menu = tk.Menu(menu_btn, tearoff=0)
@@ -359,15 +430,14 @@ class AssistantPanelController:
 
         menu.add_command(label="Delete this conversation", command=_delete_this_conversation)
         close_btn = ttk.Button(btn_row, text="Close", command=lambda: self.toggle(open=False))
-        for button, padx in ((close_btn, 0), (menu_btn, (4, 0)), (new_btn, (4, 0))):
-            button.pack(side=tk.RIGHT, padx=padx)
-
-        ttk.Label(header, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold")).pack(
-            anchor="w", pady=(6, 0)
-        )
+        for button, padx in ((new_btn, (0, 4)), (menu_btn, (0, 4)), (close_btn, 0)):
+            button.pack(side=tk.LEFT, padx=padx)
+        self._ui["new_btn"] = new_btn
+        self._ui["more_btn"] = menu_btn
+        self._ui["close_btn"] = close_btn
 
         sub_line = ttk.Label(header, text=self._encryption_line(), style="Muted.TLabel")
-        sub_line.pack(anchor="w", pady=(4, 0))
+        sub_line.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self._ui["sub_line"] = sub_line
 
         confirm_host = ttk.Frame(panel_body)
@@ -455,6 +525,8 @@ class AssistantPanelController:
         if getattr(self, "_chat_saves_blocked", False):
             self._show_chat_recovery_options(self.tracker.data_path)
             self._sync_header_line()
+        self._sync_panel_wraplengths()
+        self._update_send_available()
 
     def _build_quick_chips(self, parent: Any, theme: dict) -> None:
         import tkinter as tk
@@ -489,12 +561,14 @@ class AssistantPanelController:
         lbl = self._ui.get("sub_line")
         if lbl is not None:
             try:
-                if getattr(self, "_chat_saves_blocked", False):
-                    lbl.configure(text="Chat history needs recovery before saving.")
+                if self._chat_saves_are_blocked():
+                    lbl.configure(text=BLOCKED_SUBLINE_TEXT)
                 else:
                     lbl.configure(text=self._encryption_line())
             except Exception:  # noqa: BLE001
                 pass
+        self._sync_panel_wraplengths()
+        self._update_send_available()
 
     def _set_status(self, message: str) -> None:
         var = self._ui.get("status_var")
@@ -600,6 +674,12 @@ class AssistantPanelController:
     def _begin_user_message(self, text: str) -> None:
         if self._busy:
             return
+        if self._chat_saves_are_blocked():
+            self._set_status(BLOCKED_SUBLINE_TEXT)
+            if self.store.get("panel", {}).get("open"):
+                self._show_chat_recovery_options(self.tracker.data_path)
+            self._update_send_available()
+            return
         if not ollama_installed():
             self._set_status("Install ollama and start the Ollama app to chat.")
             return
@@ -622,6 +702,7 @@ class AssistantPanelController:
         btn = self._ui.get("send_btn")
         if btn is not None:
             btn.configure(text="Send", style="Accent.TButton")
+        self._update_send_available()
 
     def _clear_stream_transcript_mark(self) -> None:
         import tkinter as tk
@@ -635,6 +716,7 @@ class AssistantPanelController:
                 pass
         self._ui.pop("_stream_marker", None)
         self._ui.pop("_stream_mark_active", None)
+        self._ui.pop("_stream_start", None)
 
     def _finish_stream_ui(self, *, status: str | None = "Ready.") -> None:
         self._clear_stream_transcript_mark()
@@ -820,14 +902,14 @@ class AssistantPanelController:
         try:
             transcript.configure(state=tk.NORMAL)
             if not self._ui.get("_stream_mark_active"):
-                start = transcript.index(tk.END)
-                transcript.insert(tk.END, text + "\n", (bot_tag,))
-                transcript.mark_set(STREAM_REPLY_MARK, start)
+                reply_start = _streaming_reply_anchor(transcript)
+                transcript.mark_set(STREAM_REPLY_MARK, reply_start)
                 transcript.mark_gravity(STREAM_REPLY_MARK, "left")
+                self._ui["_stream_start"] = reply_start
                 self._ui["_stream_mark_active"] = True
-            else:
-                transcript.delete(STREAM_REPLY_MARK, tk.END)
-                transcript.insert(STREAM_REPLY_MARK, text + "\n", (bot_tag,))
+            reply_start = str(self._ui["_stream_start"])
+            transcript.delete(reply_start, tk.END)
+            transcript.insert(reply_start, text + "\n", (bot_tag,))
             transcript.configure(state=tk.DISABLED)
             transcript.see(tk.END)
         except tk.TclError:
@@ -838,6 +920,7 @@ class AssistantPanelController:
         if host is not None:
             for child in host.winfo_children():
                 child.destroy()
+        self._ui.pop("confirm_msg_lbl", None)
 
     def _show_chat_recovery_options(self, journal_path: str) -> None:
         import tkinter as tk
@@ -849,11 +932,13 @@ class AssistantPanelController:
             return
         frame = ttk.Frame(host, padding=8)
         frame.pack(fill=tk.X)
-        ttk.Label(
+        msg_lbl = ttk.Label(
             frame,
             text="Chat history could not be loaded. Restore from the backup copy or start fresh.",
-            wraplength=340,
-        ).pack(anchor="w", pady=(0, 6))
+            wraplength=self._panel_text_wraplength(),
+        )
+        msg_lbl.pack(anchor="w", pady=(0, 6))
+        self._ui["confirm_msg_lbl"] = msg_lbl
         row = ttk.Frame(frame)
         row.pack(anchor="w")
         passphrase = getattr(self.tracker, "vault_passphrase", None)
@@ -947,7 +1032,9 @@ class AssistantPanelController:
             "This can't be undone. Copies in backups you exported earlier are not deleted. "
             "Safety copies made before this update may still include chat until they are pruned."
         )
-        ttk.Label(frame, text=msg, wraplength=340).pack(anchor="w", pady=(0, 6))
+        msg_lbl = ttk.Label(frame, text=msg, wraplength=self._panel_text_wraplength())
+        msg_lbl.pack(anchor="w", pady=(0, 6))
+        self._ui["confirm_msg_lbl"] = msg_lbl
         entry = ttk.Entry(frame, width=24)
         entry.pack(anchor="w", pady=(0, 6))
         ttk.Label(frame, text="Type DELETE to confirm").pack(anchor="w")
