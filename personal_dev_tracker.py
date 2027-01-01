@@ -2583,6 +2583,7 @@ class PersonalDevelopmentTracker:
             self._nav_buttons = {}
             self._nav_pack_order = []
             self._nav_frame = None
+            self._assistant_panel = None
             self._ensure_shell()
         else:
             # Shell exists, refresh header chrome (for backup restore, etc.)
@@ -2597,7 +2598,18 @@ class PersonalDevelopmentTracker:
                     child.destroy()
                 mount_sync_pane(self._content_pane, self)
         self._dashboard_ready = True
-    
+        self._ensure_assistant_panel_installed()
+
+    def _ensure_assistant_panel_installed(self) -> None:
+        if not self._journal_load_complete:
+            return
+        if self._assistant_slot is None:
+            return
+        from assistant_panel import install_assistant_panel
+
+        if getattr(self, "_assistant_panel", None) is None:
+            install_assistant_panel(self)
+
     def _restore_content_focus(self) -> None:
         """Restore focus after content rebuild (#128 / #155)."""
         if self._content_pane is None or not self._content_pane.winfo_exists():
@@ -2729,8 +2741,12 @@ class PersonalDevelopmentTracker:
         toggle_assistant_panel(self)
 
     def _reload_assistant_chat_store(self) -> None:
+        from assistant_panel import install_assistant_panel
+
         panel = getattr(self, "_assistant_panel", None)
         if panel is None:
+            if self._assistant_slot is not None:
+                install_assistant_panel(self)
             return
         panel.reload_for_journal(self.data_path)
 

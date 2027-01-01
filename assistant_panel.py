@@ -108,7 +108,7 @@ class AssistantPanelController:
             chat_store.purge_chat_artifacts(path)
 
     def _encryption_line(self) -> str:
-        assistant = normalize_assistant_settings({"assistant": self.tracker.settings})
+        assistant = normalize_assistant_settings(self.tracker.settings)
         model = assistant.get("model") or DEFAULT_MODEL
         if self.tracker.settings.get("encryption_enabled"):
             return f"Local · {model} · saved encrypted"
@@ -203,19 +203,21 @@ class AssistantPanelController:
             w = DRAWER_BREAKPOINT_PX
         self._drawer_mode = w < DRAWER_BREAKPOINT_PX
 
-    def _place_drawer(self) -> None:
-        import tkinter as tk
-
+    def _place_drawer_at(self, *, width: int | None = None) -> None:
         main = getattr(self.tracker, "_shell_main_column", None)
         slot = self._shell_slot
         if main is None or slot is None:
             return
-        width = int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH))
+        if width is None:
+            width = int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH))
         try:
             slot.place(in_=main, relx=1.0, rely=0, anchor="ne", relheight=1.0, width=width)
             slot.lift()
         except tk.TclError:
             pass
+
+    def _place_drawer(self) -> None:
+        self._place_drawer_at()
 
     def on_root_configure(self, _event: Any = None) -> None:
         if not self.store.get("panel", {}).get("open"):
@@ -244,15 +246,66 @@ class AssistantPanelController:
         self._panel_frame = panel
         get_bridge(self.tracker.root)
 
-        header = ttk.Frame(panel, padding=(10, 8, 8, 4))
+        sash = tk.Frame(panel, width=6, bg=theme.get("border", "#D8DEE6"), cursor="sb_h_double_arrow")
+        sash.pack(side=tk.LEFT, fill=tk.Y)
+        self._ui["resize_sash"] = sash
+        panel_body = ttk.Frame(panel)
+        panel_body.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._ui["panel_body"] = panel_body
+
+        drag_state: dict[str, int | None] = {"start_x": None, "start_w": None}
+
+        def on_sash_press(event: tk.Event) -> None:
+            drag_state["start_x"] = event.x_root
+            try:
+                drag_state["start_w"] = int(self._shell_slot.winfo_width()) if self._shell_slot else width_default()
+            except tk.TclError:
+                drag_state["start_w"] = chat_store.DEFAULT_PANEL_WIDTH
+
+        def width_default() -> int:
+            return int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH))
+
+        def on_sash_motion(event: tk.Event) -> None:
+            if drag_state["start_x"] is None or drag_state["start_w"] is None or self._shell_slot is None:
+                return
+            delta = drag_state["start_x"] - event.x_root
+            new_w = max(280, min(720, int(drag_state["start_w"]) + int(delta)))
+            try:
+                if self._drawer_mode:
+                    self._place_drawer_at(width=new_w)
+                else:
+                    self._shell_slot.configure(width=new_w)
+            except tk.TclError:
+                pass
+
+        def on_sash_release(_event: tk.Event) -> None:
+            if self._shell_slot is None:
+                drag_state["start_x"] = None
+                return
+            try:
+                new_w = int(self._shell_slot.winfo_width())
+                if new_w >= 280:
+                    self.store.setdefault("panel", {})["width"] = new_w
+                    self.persist()
+            except tk.TclError:
+                pass
+            drag_state["start_x"] = None
+
+        sash.bind("<ButtonPress-1>", on_sash_press)
+        sash.bind("<B1-Motion>", on_sash_motion)
+        sash.bind("<ButtonRelease-1>", on_sash_release)
+
+        header = ttk.Frame(panel_body, padding=(10, 8, 8, 4))
         header.pack(fill=tk.X)
         title_row = ttk.Frame(header)
         title_row.pack(fill=tk.X)
-        ttk.Label(title_row, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold")).pack(
-            side=tk.LEFT
+        title_row.columnconfigure(0, weight=1)
+        title_row.columnconfigure(1, weight=0)
+        ttk.Label(title_row, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold")).grid(
+            row=0, column=0, sticky="w"
         )
         btn_row = ttk.Frame(title_row)
-        btn_row.pack(side=tk.RIGHT)
+        btn_row.grid(row=0, column=1, sticky="e")
 
         def new_chat() -> None:
             chat_store.start_new_conversation(self.store)
@@ -281,16 +334,16 @@ class AssistantPanelController:
         sub_line.pack(anchor="w", pady=(4, 0))
         self._ui["sub_line"] = sub_line
 
-        confirm_host = ttk.Frame(panel)
+        confirm_host = ttk.Frame(panel_body)
         confirm_host.pack(fill=tk.X, padx=8)
         self._ui["confirm_host"] = confirm_host
 
-        chips_host = ttk.Frame(panel, padding=(8, 4))
+        chips_host = ttk.Frame(panel_body, padding=(8, 4))
         chips_host.pack(fill=tk.X)
         self._ui["chips_host"] = chips_host
         self._build_quick_chips(chips_host, theme)
 
-        transcript_outer = ttk.Frame(panel)
+        transcript_outer = ttk.Frame(panel_body)
         transcript_outer.pack(fill=tk.BOTH, expand=True, padx=8, pady=(4, 4))
         transcript = tk.Text(
             transcript_outer,
@@ -313,20 +366,23 @@ class AssistantPanelController:
         transcript.tag_configure(user_tag, justify="right", rmargin=12, lmargin1=48, lmargin2=48)
         transcript.tag_configure(bot_tag, justify="left", lmargin1=8, lmargin2=8, rmargin=48)
 
-        input_row = ttk.Frame(panel, padding=(8, 4, 8, 8))
+        input_row = ttk.Frame(panel_body, padding=(8, 4, 8, 8))
         input_row.pack(fill=tk.X)
+        input_row.columnconfigure(0, weight=1)
+        input_row.columnconfigure(1, weight=0)
+
+        send_btn = ttk.Button(input_row, text="Send", style="Accent.TButton")
+        send_btn.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self._ui["send_btn"] = send_btn
+
         input_box = scrolledtext.ScrolledText(
-            input_row, height=3, wrap=tk.WORD, font=("Helvetica", 11)
+            input_row, height=3, width=1, wrap=tk.WORD, font=("Helvetica", 11)
         )
-        input_box.pack(fill=tk.X, side=tk.LEFT, expand=True)
+        input_box.grid(row=0, column=0, sticky="nsew")
         style_text_widget(input_box, theme)
         self._ui["input"] = input_box
 
-        send_btn = ttk.Button(input_row, text="Send", style="Accent.TButton")
-        send_btn.pack(side=tk.RIGHT, padx=(8, 0))
-        self._ui["send_btn"] = send_btn
-
-        status_var = tk.StringVar(panel, value="Ready.")
+        status_var = tk.StringVar(panel_body, value="Ready.")
         status_lbl = ttk.Label(panel, textvariable=status_var, style="Muted.TLabel", padding=(8, 0))
         status_lbl.pack(fill=tk.X, pady=(0, 6))
         self._ui["status_var"] = status_var
@@ -436,11 +492,14 @@ class AssistantPanelController:
         transcript = self._ui.get("transcript")
         if transcript is None:
             return
+        if self._busy and not self._ui.get("_stream_frozen"):
+            return
         user_tag, bot_tag = self._ui.get("tags", ("assistant_user", "assistant_bot"))
         conv = chat_store.get_active_conversation(self.store)
         try:
             transcript.configure(state=tk.NORMAL)
             transcript.delete("1.0", tk.END)
+            self._ui.pop("_stream_marker", None)
             for msg in conv.get("messages") or []:
                 tag = user_tag if msg["role"] == "user" else bot_tag
                 body = msg["content"].rstrip() + "\n\n"
@@ -522,10 +581,20 @@ class AssistantPanelController:
         if btn is not None:
             btn.configure(text="Send", style="Accent.TButton")
 
+    def _finish_stream_ui(self, *, status: str | None = "Ready.") -> None:
+        self._ui.pop("_stream_marker", None)
+        self._ui.pop("_stream_frozen", None)
+        self._ui.pop("_stop_partial_saved", None)
+        self._busy = False
+        self._set_send_mode()
+        if status is not None:
+            self._set_status(status)
+
     def _stop_stream(self) -> None:
         if not self._busy:
             return
         self._stopped = True
+        self._ui["_stream_frozen"] = True
         self._stream.request_stop(self.tracker.root)
         self._set_status(INSIGHT_STATUS_STOPPED)
         partial = self._ui.get("_stream_partial", "")
@@ -552,7 +621,7 @@ class AssistantPanelController:
         self._ui.pop("_stop_partial_saved", None)
         self._set_status(INSIGHT_STATUS_WRITING)
         self._set_stop_mode()
-        assistant = normalize_assistant_settings({"assistant": self.tracker.settings})
+        assistant = normalize_assistant_settings(self.tracker.settings)
         conv_id = self.store.get("active_conversation_id")
         history = chat_store.model_messages_for_conversation(self.store, conv_id or "")
         messages = [{"role": "system", "content": _LOCAL_COACH_SYSTEM}] + history
@@ -610,14 +679,15 @@ class AssistantPanelController:
             except OllamaCancelled:
 
                 def on_cancelled() -> None:
-                    self._ui.pop("_stream_marker", None)
-                    self._ui.pop("_stop_partial_saved", None)
-                    self._busy = False
-                    self._set_send_mode()
-                    if not self._stopped:
-                        self._set_status("Ready.")
+                    def ui() -> None:
+                        if self._stopped:
+                            self._finish_stream_ui(status=None)
+                        else:
+                            self._finish_stream_ui(status="Ready.")
 
-                post_to_ui(root, lambda: gate.deliver(on_cancelled))
+                    gate.deliver(ui)
+
+                post_to_ui(root, on_cancelled)
                 return
             except OllamaConnectionLost:
                 text = "".join(partial_holder).strip()
@@ -625,14 +695,12 @@ class AssistantPanelController:
                 err = ollama_failure_message(exc, model=assistant["model"])
 
                 def show_err() -> None:
-                    self._ui.pop("_stream_marker", None)
-                    self._ui.pop("_stop_partial_saved", None)
-                    self._busy = False
-                    self._set_send_mode()
-                    if not self._stopped:
-                        self._set_status(err)
+                    def ui() -> None:
+                        self._finish_stream_ui(status=None if self._stopped else err)
 
-                post_to_ui(root, lambda: gate.deliver(show_err))
+                    gate.deliver(ui)
+
+                post_to_ui(root, show_err)
                 return
             finally:
                 self._stream.active_stream = None
@@ -642,27 +710,31 @@ class AssistantPanelController:
             final = text
 
             def finish() -> None:
-                self._ui.pop("_stream_marker", None)
-                self._ui.pop("_stop_partial_saved", None)
-                if self._stopped:
+                def ui() -> None:
+                    if self._stopped or self._ui.get("_stop_partial_saved"):
+                        self._finish_stream_ui(status=None)
+                        return
+                    self._ui.pop("_stream_marker", None)
+                    self._ui.pop("_stream_frozen", None)
                     self._busy = False
                     self._set_send_mode()
-                    return
-                self._busy = False
-                self._set_send_mode()
-                if final.strip():
-                    chat_store.append_message(self.store, role="assistant", content=final)
-                    self.persist()
-                self._refresh_conversation_view()
-                self._set_status("Ready.")
+                    if final.strip():
+                        chat_store.append_message(self.store, role="assistant", content=final)
+                        self.persist()
+                    self._refresh_conversation_view()
+                    self._set_status("Ready.")
 
-            post_to_ui(root, lambda: gate.deliver(finish))
+                gate.deliver(ui)
+
+            post_to_ui(root, finish)
 
         start_ollama_daemon(worker, name="ollama-assistant-chat")
 
     def _append_streaming_assistant(self, text: str) -> None:
         import tkinter as tk
 
+        if self._ui.get("_stream_frozen"):
+            return
         transcript = self._ui.get("transcript")
         if transcript is None:
             return
