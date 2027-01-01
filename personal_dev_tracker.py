@@ -920,6 +920,9 @@ class PersonalDevelopmentTracker:
         from creative_ui import flush_open_document_windows
 
         flush_open_document_windows()
+        panel = getattr(self, "_assistant_panel", None)
+        if panel is not None:
+            panel.flush_before_quit()
         if not self.wait_for_save_idle():
             save_result = (False, TimeoutError("Journal save did not finish before quit"))
         else:

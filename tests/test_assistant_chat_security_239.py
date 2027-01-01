@@ -202,6 +202,39 @@ def test_symlink_chat_path_refused_on_save_and_export(tmp_path):
         )
 
 
+def test_assistant_chats_restore_passphrase_uses_backup_when_vault_off(tmp_path):
+    from backup_dialog_ui import _assistant_chats_restore_passphrase
+
+    tracker = MagicMock()
+    tracker.settings = {"encryption_enabled": False}
+    tracker.vault_passphrase = None
+    assert _assistant_chats_restore_passphrase(tracker, "twelve-char-backup") == "twelve-char-backup"
+
+
+def test_encrypted_chat_backup_install_with_backup_passphrase_encrypted_journal(tmp_path):
+    journal = str(tmp_path / "data.json")
+    save_data_file(
+        journal,
+        {"entries": {}, "settings": {}},
+        encrypted=True,
+        passphrase=_PASS,
+    )
+    marker = "restore-chat-marker"
+    backup_store = chat_store.empty_store()
+    chat_store.append_message(backup_store, role="user", content=marker)
+    staged = tmp_path / "assistant_chats.json"
+    save_data_file(str(staged), backup_store, encrypted=True, passphrase=_PASS)
+    chat_store.install_chats_from_backup(
+        str(staged),
+        journal,
+        _PASS,
+        encrypted=True,
+    )
+    loaded = chat_store.load_store(journal, _PASS)
+    conv = chat_store.get_active_conversation(loaded)
+    assert any(marker in m.get("content", "") for m in conv.get("messages") or [])
+
+
 def test_panel_persist_surfaces_save_errors(tmp_path):
     import assistant_panel
 

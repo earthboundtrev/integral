@@ -98,3 +98,131 @@ def test_header_menu_buttons_exist_when_open(tk_root):
     assert ctrl._ui["confirm_host"].winfo_children()
     ctrl._clear_confirm()
     ctrl.toggle(open=False)
+
+
+def test_header_controls_use_plain_labels(tk_root):
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    ctrl = install_assistant_panel(tracker)
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=8)
+    header = ctrl._ui["panel_body"].winfo_children()[0]
+    texts = []
+    for widget in header.winfo_children():
+        if hasattr(widget, "winfo_children"):
+            for child in widget.winfo_children():
+                try:
+                    texts.append(str(child.cget("text")))
+                except Exception:  # noqa: BLE001
+                    pass
+    assert "New" in texts
+    assert "More" in texts
+    assert "Close" in texts
+    assert "×" not in texts
+    assert "⋯" not in texts
+    ctrl.toggle(open=False)
+
+
+def test_streaming_reply_replaces_wrapped_chunk_without_duplicate(tk_root):
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    ctrl = install_assistant_panel(tracker)
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=6)
+    import tkinter as tk
+
+    from assistant_panel import STREAM_REPLY_MARK
+
+    transcript = ctrl._ui["transcript"]
+    transcript.configure(state=tk.NORMAL, width=12, wrap=tk.WORD)
+    chunk_a = "alpha " * 30
+    chunk_b = "beta " * 30
+    ctrl._append_streaming_assistant(chunk_a)
+    ctrl._append_streaming_assistant(chunk_b)
+    segment = transcript.get(STREAM_REPLY_MARK, tk.END)
+    assert "beta" in segment
+    assert "alpha" not in segment
+    assert STREAM_REPLY_MARK in transcript.mark_names()
+    ctrl.toggle(open=False)
+
+
+def test_stop_then_escape_closes_panel_and_enter_can_send(tk_root, monkeypatch):
+    monkeypatch.setattr("assistant_panel.ollama_installed", lambda: True)
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    ctrl = install_assistant_panel(tracker)
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=8)
+    send = ctrl._ui["send_btn"]
+    ctrl._busy = True
+    ctrl._set_stop_mode()
+    ctrl._ui["_stream_partial"] = "stopped text"
+    ctrl._stop_stream()
+    pump_tk(tk_root, steps=4)
+    assert send.cget("text") == "Send"
+    assert not ctrl._busy
+    ctrl.store.setdefault("panel", {})["open"] = True
+    ctrl._on_escape()
+    pump_tk(tk_root, steps=4)
+    assert not ctrl.store.get("panel", {}).get("open")
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=4)
+    started: list[bool] = []
+
+    def fake_start() -> None:
+        started.append(True)
+
+    monkeypatch.setattr(ctrl, "_start_stream_turn", fake_start)
+    inp = ctrl._ui["input"]
+    inp.insert("1.0", "hello again")
+    ctrl._send_current_input()
+    assert started == [True]
+    assert not ctrl._busy
+
+
+def test_corrupt_chat_shows_recovery_ui_and_recovery_subline(tk_root, monkeypatch):
+    import paths
+    from vault import save_data_file
+
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    journal = tracker.data_path
+    save_data_file(journal, {"entries": {}, "settings": {}}, encrypted=False, passphrase=None)
+    chat = paths.assistant_chats_path_for_journal(journal)
+    with open(chat, "w", encoding="utf-8") as handle:
+        handle.write("{corrupt-chat")
+    with open(f"{chat}.bak", "w", encoding="utf-8") as handle:
+        handle.write("{bad-bak")
+    monkeypatch.setattr(
+        "tkinter.messagebox.askyesno",
+        lambda *a, **k: False,
+    )
+    tracker._assistant_panel = None
+    ctrl = install_assistant_panel(tracker)
+    assert ctrl._chat_saves_blocked
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=10)
+    assert ctrl._ui["confirm_host"].winfo_children()
+    sub = ctrl._ui["sub_line"].cget("text").lower()
+    assert "recovery" in sub
+    assert "saved" not in sub or "recovery" in sub
+    ctrl.toggle(open=False)
+
+
+def test_flush_before_quit_persists_partial_reply(tk_root):
+    from vault import save_data_file
+
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    save_data_file(
+        tracker.data_path,
+        {"entries": {}, "settings": {}},
+        encrypted=False,
+        passphrase=None,
+    )
+    ctrl = install_assistant_panel(tracker)
+    chat_store.append_message(ctrl.store, role="user", content="user-on-quit")
+    ctrl.persist()
+    ctrl._busy = True
+    ctrl._ui["_stream_partial"] = "partial-on-quit"
+    ctrl.flush_before_quit()
+    reloaded = chat_store.load_store(tracker.data_path, None)
+    conv = chat_store.get_active_conversation(reloaded)
+    bodies = [m.get("content", "") for m in conv.get("messages") or []]
+    assert "user-on-quit" in bodies
+    assert any("partial-on-quit" in b for b in bodies)

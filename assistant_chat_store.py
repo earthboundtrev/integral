@@ -15,7 +15,7 @@ from paths import assistant_chats_path_for_journal
 
 CHAT_STORE_SCHEMA_VERSION = 1
 MAX_MODEL_MESSAGES = 20
-DEFAULT_PANEL_WIDTH = 380
+DEFAULT_PANEL_WIDTH = 400
 
 _ROLE_USER = "user"
 _ROLE_ASSISTANT = "assistant"

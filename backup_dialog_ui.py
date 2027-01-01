@@ -105,7 +105,8 @@ def _generic_error(exc: BaseException | None, *, context: str) -> str:
     if isinstance(exc, WrongPassphraseError):
         return str(exc)
     if isinstance(exc, PassphraseRequiredError):
-        return "Passphrase required for encrypted backup."
+        text = str(exc).strip()
+        return text if text else "Passphrase required for encrypted backup."
     if exc is not None:
         text = _redact_banner_message(str(exc))
         if MARKER_LOG_SCAN in text or text:
@@ -1283,6 +1284,16 @@ def _journal_encrypted_on_disk(tracker: PersonalDevelopmentTracker) -> bool:
         return is_encrypted_file(tracker.data_path)
     except OSError:
         return False
+
+
+def _assistant_chats_restore_passphrase(
+    tracker: PersonalDevelopmentTracker,
+    backup_passphrase: str | None,
+) -> str | None:
+    """Passphrase for assistant chat install during backup restore (#239)."""
+    if _vault_unlocked(tracker) and getattr(tracker, "vault_passphrase", None):
+        return tracker.vault_passphrase
+    return backup_passphrase
 
 
 def _vault_active(tracker: PersonalDevelopmentTracker) -> bool:
@@ -2500,7 +2511,9 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                         path,
                         merge_profiles=True,
                         creative_root=creative_projects_dir(),
-                        vault_passphrase=tracker.vault_passphrase,
+                        vault_passphrase=_assistant_chats_restore_passphrase(
+                            tracker, restore_state.get("passphrase")
+                        ),
                     )
 
                 _begin_restored_apply(path=path, backup_passphrase=None, run_import=run_import)
@@ -2515,7 +2528,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                     merge_profiles=True,
                     creative_root=creative_projects_dir(),
                     passphrase=passphrase,
-                    vault_passphrase=tracker.vault_passphrase,
+                    vault_passphrase=_assistant_chats_restore_passphrase(tracker, passphrase),
                 )
 
             _begin_restored_apply(

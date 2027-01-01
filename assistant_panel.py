@@ -39,6 +39,7 @@ from tk_worker import DeliveryGate, get_bridge, post_to_ui
 
 DRAWER_BREAKPOINT_PX = 1000
 ASSISTANT_TITLE = "Assistant"
+STREAM_REPLY_MARK = "assistant_stream_reply"
 
 _LOCAL_COACH_SYSTEM = (
     "You are a concise, kind local assistant for Integral holistic life tracking. "
@@ -69,7 +70,12 @@ class AssistantPanelController:
         passphrase = getattr(self.tracker, "vault_passphrase", None)
         self._chat_saves_blocked = False
         try:
-            self.store = chat_store.load_store(journal_path, passphrase)
+            self.store = chat_store.load_store(
+                journal_path,
+                passphrase,
+                on_recovery_prompt=self._prompt_restore_chat_from_backup,
+                on_both_corrupt_prompt=lambda: False,
+            )
         except chat_store.ChatLoadBlockedError:
             self._chat_saves_blocked = True
             self.store = chat_store.empty_store()
@@ -82,6 +88,36 @@ class AssistantPanelController:
         if self._panel_frame is not None and self._panel_frame.winfo_exists():
             self._refresh_conversation_view()
             self._sync_header_line()
+
+    def _prompt_restore_chat_from_backup(self, bak_path: str, bak_timestamp: str) -> bool:
+        from tkinter import messagebox
+
+        return messagebox.askyesno(
+            "Restore chat backup?",
+            (
+                "Assistant chat history could not be loaded from the main file.\n\n"
+                f"A backup from {bak_timestamp} is available.\n\n"
+                "Restore chat history from that backup?"
+            ),
+            icon="warning",
+            parent=self.tracker.root,
+        )
+
+    def flush_before_quit(self) -> None:
+        if not self._busy:
+            try:
+                self.persist()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        partial = self._ui.get("_stream_partial", "")
+        if partial.strip() and not self._ui.get("_stop_partial_saved"):
+            chat_store.append_message(self.store, role="assistant", content=partial)
+        self._stream.request_stop(self.tracker.root)
+        try:
+            self.persist()
+        except Exception:  # noqa: BLE001
+            pass
 
     def persist(self, *, purge_after_delete_all: bool = False, rotate_bak: bool = False) -> None:
         encrypted = bool(self.tracker.settings.get("encryption_enabled"))
@@ -299,15 +335,8 @@ class AssistantPanelController:
 
         header = ttk.Frame(panel_body, padding=(10, 8, 8, 4))
         header.pack(fill=tk.X)
-        title_row = ttk.Frame(header)
-        title_row.pack(fill=tk.X)
-        title_row.columnconfigure(0, weight=1)
-        title_row.columnconfigure(1, weight=0)
-        ttk.Label(title_row, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold")).grid(
-            row=0, column=0, sticky="w"
-        )
-        btn_row = ttk.Frame(title_row)
-        btn_row.grid(row=0, column=1, sticky="e")
+        btn_row = ttk.Frame(header)
+        btn_row.pack(fill=tk.X)
 
         def new_chat() -> None:
             chat_store.start_new_conversation(self.store)
@@ -315,10 +344,10 @@ class AssistantPanelController:
             self.persist()
             self._focus_input()
 
-        new_btn = ttk.Button(btn_row, text="New chat", command=new_chat)
-        new_btn.pack(side=tk.LEFT, padx=(0, 4))
+        new_btn = ttk.Button(btn_row, text="New", command=new_chat)
+        new_btn.pack(side=tk.RIGHT, padx=(4, 0))
 
-        menu_btn = ttk.Menubutton(btn_row, text="⋯")
+        menu_btn = ttk.Menubutton(btn_row, text="More")
         menu = tk.Menu(menu_btn, tearoff=0)
         menu_btn["menu"] = menu
         menu.add_command(label="Delete chat history…", command=self._show_delete_all_confirm)
@@ -327,10 +356,14 @@ class AssistantPanelController:
             self._show_delete_conversation_confirm()
 
         menu.add_command(label="Delete this conversation", command=_delete_this_conversation)
-        menu_btn.pack(side=tk.LEFT, padx=(0, 4))
+        menu_btn.pack(side=tk.RIGHT, padx=(4, 0))
 
-        close_btn = ttk.Button(btn_row, text="×", width=3, command=lambda: self.toggle(open=False))
-        close_btn.pack(side=tk.LEFT)
+        close_btn = ttk.Button(btn_row, text="Close", command=lambda: self.toggle(open=False))
+        close_btn.pack(side=tk.RIGHT)
+
+        ttk.Label(header, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold")).pack(
+            anchor="w", pady=(6, 0)
+        )
 
         sub_line = ttk.Label(header, text=self._encryption_line(), style="Muted.TLabel")
         sub_line.pack(anchor="w", pady=(4, 0))
@@ -418,6 +451,9 @@ class AssistantPanelController:
         self._refresh_conversation_view()
         self.tracker.root.bind("<Configure>", self.on_root_configure, add="+")
         self._apply_visibility()
+        if getattr(self, "_chat_saves_blocked", False):
+            self._show_chat_recovery_options(self.tracker.data_path)
+            self._sync_header_line()
 
     def _build_quick_chips(self, parent: Any, theme: dict) -> None:
         import tkinter as tk
@@ -452,7 +488,10 @@ class AssistantPanelController:
         lbl = self._ui.get("sub_line")
         if lbl is not None:
             try:
-                lbl.configure(text=self._encryption_line())
+                if getattr(self, "_chat_saves_blocked", False):
+                    lbl.configure(text="Chat history needs recovery before saving.")
+                else:
+                    lbl.configure(text=self._encryption_line())
             except Exception:  # noqa: BLE001
                 pass
 
@@ -501,7 +540,7 @@ class AssistantPanelController:
         try:
             transcript.configure(state=tk.NORMAL)
             transcript.delete("1.0", tk.END)
-            self._ui.pop("_stream_marker", None)
+            self._clear_stream_transcript_mark()
             for msg in conv.get("messages") or []:
                 tag = user_tag if msg["role"] == "user" else bot_tag
                 body = msg["content"].rstrip() + "\n\n"
@@ -583,14 +622,36 @@ class AssistantPanelController:
         if btn is not None:
             btn.configure(text="Send", style="Accent.TButton")
 
-    def _finish_stream_ui(self, *, status: str | None = "Ready.") -> None:
+    def _clear_stream_transcript_mark(self) -> None:
+        import tkinter as tk
+
+        transcript = self._ui.get("transcript")
+        if transcript is not None:
+            try:
+                if STREAM_REPLY_MARK in transcript.mark_names():
+                    transcript.mark_unset(STREAM_REPLY_MARK)
+            except tk.TclError:
+                pass
         self._ui.pop("_stream_marker", None)
+        self._ui.pop("_stream_mark_active", None)
+
+    def _finish_stream_ui(self, *, status: str | None = "Ready.") -> None:
+        self._clear_stream_transcript_mark()
         self._ui.pop("_stream_frozen", None)
         self._ui.pop("_stop_partial_saved", None)
+        self._ui.pop("_stop_controls_released", None)
         self._busy = False
         self._set_send_mode()
         if status is not None:
             self._set_status(status)
+
+    def _release_stream_controls_after_stop(self) -> None:
+        if self._ui.get("_stop_controls_released"):
+            return
+        self._ui["_stop_controls_released"] = True
+        self._busy = False
+        self._set_send_mode()
+        self._set_status(INSIGHT_STATUS_STOPPED)
 
     def _stop_stream(self) -> None:
         if not self._busy:
@@ -598,13 +659,13 @@ class AssistantPanelController:
         self._stopped = True
         self._ui["_stream_frozen"] = True
         self._stream.request_stop(self.tracker.root)
-        self._set_status(INSIGHT_STATUS_STOPPED)
         partial = self._ui.get("_stream_partial", "")
         if partial.strip() and not self._ui.get("_stop_partial_saved"):
             chat_store.append_message(self.store, role="assistant", content=partial)
             self.persist()
             self._refresh_conversation_view()
             self._ui["_stop_partial_saved"] = True
+        self._release_stream_controls_after_stop()
 
     def _on_escape(self, _event: Any = None) -> str | None:
         if self._busy:
@@ -621,6 +682,8 @@ class AssistantPanelController:
         self._stream.reset()
         self._ui["_stream_partial"] = ""
         self._ui.pop("_stop_partial_saved", None)
+        self._ui.pop("_stream_mark_active", None)
+        self._clear_stream_transcript_mark()
         self._set_status(INSIGHT_STATUS_WRITING)
         self._set_stop_mode()
         assistant = normalize_assistant_settings(self.tracker.settings)
@@ -682,6 +745,10 @@ class AssistantPanelController:
 
                 def on_cancelled() -> None:
                     def ui() -> None:
+                        if self._stopped and self._ui.get("_stop_controls_released"):
+                            self._clear_stream_transcript_mark()
+                            self._ui.pop("_stream_frozen", None)
+                            return
                         if self._stopped:
                             self._finish_stream_ui(status=None)
                         else:
@@ -714,9 +781,15 @@ class AssistantPanelController:
             def finish() -> None:
                 def ui() -> None:
                     if self._stopped or self._ui.get("_stop_partial_saved"):
+                        if self._ui.get("_stop_controls_released"):
+                            self._clear_stream_transcript_mark()
+                            self._ui.pop("_stream_frozen", None)
+                            self._ui.pop("_stop_partial_saved", None)
+                            self._ui.pop("_stop_controls_released", None)
+                            return
                         self._finish_stream_ui(status=None)
                         return
-                    self._ui.pop("_stream_marker", None)
+                    self._clear_stream_transcript_mark()
                     self._ui.pop("_stream_frozen", None)
                     self._busy = False
                     self._set_send_mode()
@@ -741,15 +814,17 @@ class AssistantPanelController:
         if transcript is None:
             return
         _, bot_tag = self._ui.get("tags", ("assistant_user", "assistant_bot"))
-        marker = self._ui.get("_stream_marker")
         try:
             transcript.configure(state=tk.NORMAL)
-            if marker is None:
+            if not self._ui.get("_stream_mark_active"):
+                start = transcript.index(tk.END)
                 transcript.insert(tk.END, text + "\n", (bot_tag,))
-                self._ui["_stream_marker"] = transcript.index("end-2l linestart")
+                transcript.mark_set(STREAM_REPLY_MARK, start)
+                transcript.mark_gravity(STREAM_REPLY_MARK, "left")
+                self._ui["_stream_mark_active"] = True
             else:
-                transcript.delete(marker, tk.END)
-                transcript.insert(marker, text + "\n", (bot_tag,))
+                transcript.delete(STREAM_REPLY_MARK, tk.END)
+                transcript.insert(STREAM_REPLY_MARK, text + "\n", (bot_tag,))
             transcript.configure(state=tk.DISABLED)
             transcript.see(tk.END)
         except tk.TclError:
