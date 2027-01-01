@@ -20,11 +20,10 @@ from integral_io import (
     restore_backup_file,
     write_full_backup,
 )
-from paths import creative_projects_dir
+from paths import APP_NAME, creative_projects_dir, data_file
 import domain_templates
 from milestones import current_quarter_label, merge_milestones, milestone_summary
 from notifications import normalize_notification_settings, show_windows_notification
-from paths import APP_NAME
 from theme import FONTS, style_listbox, style_text_widget
 from vault import (
     CRYPTO_AVAILABLE,
@@ -355,26 +354,29 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         prev_enabled = bool(tracker.settings.get("encryption_enabled"))
         prev_passphrase = tracker.vault_passphrase
         try:
-            tracker.vault_passphrase = passphrase
-            tracker.settings["encryption_enabled"] = True
-            save_err = _save_security_settings()
-            if save_err is not None:
-                tracker.settings["encryption_enabled"] = prev_enabled
-                tracker.vault_passphrase = prev_passphrase
-                from progression.fitness_store_io import configure_fitness_vault
-
-                configure_fitness_vault(
-                    encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
-                    passphrase=tracker.vault_passphrase,
-                )
-                messagebox.showerror("Failed", str(save_err))
-                return
             import profiles as profiles_module
 
-            profiles_module.set_journal_vault_marker(
-                profiles_module.get_active_profile_id(),
-                on=True,
+            from assistant_chat_store import atomic_enable_vault_encryption_pair
+            from progression.fitness_store_io import configure_fitness_vault
+
+            def _commit_journal_encrypted() -> None:
+                tracker.vault_passphrase = passphrase
+                tracker.settings["encryption_enabled"] = True
+                save_err = _save_security_settings()
+                if save_err is not None:
+                    raise save_err
+                profiles_module.set_journal_vault_marker(
+                    profiles_module.get_active_profile_id(),
+                    on=True,
+                )
+                configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+
+            atomic_enable_vault_encryption_pair(
+                data_file(), passphrase, _commit_journal_encrypted
             )
+            panel = getattr(tracker, "_assistant_panel", None)
+            if panel is not None:
+                panel.reload_for_journal(data_file())
             window.destroy()
             messagebox.showinfo("Enabled", "Vault encryption is now enabled for your journal and workout store.")
         except Exception as exc:  # noqa: BLE001
@@ -411,32 +413,29 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         import profiles as profiles_module
 
         try:
-            profiles_module.set_journal_vault_marker(
-                profiles_module.get_active_profile_id(),
-                on=False,
-            )
-            tracker.settings["encryption_enabled"] = False
-            save_err = _save_security_settings(allow_plaintext_downgrade=True)
-            if save_err is not None:
-                tracker.settings["encryption_enabled"] = prev_enabled
-                tracker.vault_passphrase = prev_passphrase
-                if prev_enabled:
-                    profiles_module.set_journal_vault_marker(
-                        profiles_module.get_active_profile_id(),
-                        on=True,
-                    )
-                from progression.fitness_store_io import configure_fitness_vault
-
-                configure_fitness_vault(
-                    encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
-                    passphrase=tracker.vault_passphrase,
-                )
-                messagebox.showerror("Failed", str(save_err))
-                return
-            tracker.vault_passphrase = None
+            from assistant_chat_store import atomic_disable_vault_encryption_pair
             from progression.fitness_store_io import configure_fitness_vault
 
-            configure_fitness_vault(encryption_enabled=False, passphrase=None)
+            unlock = passphrase if encrypted else None
+
+            def _commit_journal_plaintext() -> None:
+                profiles_module.set_journal_vault_marker(
+                    profiles_module.get_active_profile_id(),
+                    on=False,
+                )
+                tracker.settings["encryption_enabled"] = False
+                save_err = _save_security_settings(allow_plaintext_downgrade=True)
+                if save_err is not None:
+                    raise save_err
+                tracker.vault_passphrase = None
+                configure_fitness_vault(encryption_enabled=False, passphrase=None)
+
+            atomic_disable_vault_encryption_pair(
+                data_file(), unlock, _commit_journal_plaintext
+            )
+            panel = getattr(tracker, "_assistant_panel", None)
+            if panel is not None:
+                panel.reload_for_journal(data_file())
             window.destroy()
             messagebox.showinfo("Disabled", "Vault is off. Journal and workout store saved without encryption.")
         except Exception as exc:  # noqa: BLE001
@@ -531,22 +530,22 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                     new_passphrase=new,
                 )
                 fitness_rewrapped = True
-            tracker.vault_passphrase = new
-            configure_fitness_vault(encryption_enabled=True, passphrase=new)
-            _security_passphrase_change_order_probe("journal_save")
-            save_err = _save_security_settings()
-            if save_err is not None:
-                rollback_err = _restore_passphrase_after_failed_change()
-                detail = str(save_err)
-                if rollback_err is not None:
-                    detail = (
-                        f"{detail}\n\n"
-                        "Workout data could not be restored to the previous passphrase. "
-                        "Your journal still uses the old passphrase; contact support if "
-                        f"workouts fail to open.\n({rollback_err})"
-                    )
-                messagebox.showerror("Failed", detail)
-                return
+            from assistant_chat_store import atomic_rewrap_vault_passphrase_pair
+
+            def _commit_journal_rewrapped() -> None:
+                tracker.vault_passphrase = new
+                configure_fitness_vault(encryption_enabled=True, passphrase=new)
+                _security_passphrase_change_order_probe("journal_save")
+                save_err = _save_security_settings()
+                if save_err is not None:
+                    raise save_err
+
+            atomic_rewrap_vault_passphrase_pair(
+                data_file(), unlock or "", new, _commit_journal_rewrapped
+            )
+            panel = getattr(tracker, "_assistant_panel", None)
+            if panel is not None:
+                panel.reload_for_journal(data_file())
             messagebox.showinfo("Updated", "Passphrase changed.")
         except Exception as exc:  # noqa: BLE001
             rollback_err = _restore_passphrase_after_failed_change()
@@ -588,6 +587,41 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
             )
         )
         enc_action_buttons[-1].pack(side=tk.LEFT, padx=4)
+
+    ttk.Separator(inner, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=15, pady=8)
+    ttk.Label(inner, text="Assistant", font=("Helvetica", 13, "bold")).pack(
+        anchor="w", padx=15, pady=(4, 4)
+    )
+    ttk.Label(
+        inner,
+        text="Chat history is saved per profile on this device. Deleting chat history does not "
+        "remove copies in backups you exported earlier. Safety copies made before this update "
+        "may still include chat until they are pruned.",
+        wraplength=500,
+        style="Muted.TLabel",
+    ).pack(anchor="w", padx=15, pady=(0, 6))
+
+    def open_assistant_delete_history() -> None:
+        from assistant_panel import open_delete_all_confirm
+
+        window.withdraw()
+        open_delete_all_confirm(tracker)
+
+        def restore_settings() -> None:
+            try:
+                if window.winfo_exists():
+                    window.deiconify()
+                    window.lift()
+            except tk.TclError:
+                pass
+
+        tracker.root.after(200, restore_settings)
+
+    ttk.Button(
+        inner,
+        text="Delete chat history…",
+        command=open_assistant_delete_history,
+    ).pack(anchor="w", padx=15, pady=(0, 8))
 
     ttk.Separator(inner, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=15, pady=8)
     ttk.Label(inner, text="Life-area logging", font=("Helvetica", 13, "bold")).pack(

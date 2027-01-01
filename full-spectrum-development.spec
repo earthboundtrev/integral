@@ -159,6 +159,8 @@ a = Analysis(
         "day_plans",
         "day_plans_ui",
         "ai_insights",
+        "assistant_chat_store",
+        "assistant_panel",
         "ollama_client",
         "ollama_failures",
     ],

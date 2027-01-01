@@ -117,6 +117,8 @@ def join_named_daemon_threads(*, prefix: str = "ollama-", timeout: float = 2.0) 
     import threading
     import time
 
+    if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
+        timeout = max(timeout, 8.0)
     deadline = time.monotonic() + timeout
     for thread in list(threading.enumerate()):
         if thread is threading.current_thread():
@@ -133,6 +135,8 @@ def join_ollama_stream_reader_threads(*, timeout: float = 3.0) -> None:
     import threading
     import time
 
+    if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
+        timeout = max(timeout, 8.0)
     deadline = time.monotonic() + timeout
     for thread in list(threading.enumerate()):
         if thread.name != "ollama-stream-read" or not thread.is_alive():
@@ -148,6 +152,10 @@ def _drain_ollama_reader_threads_after_test() -> Iterator[None]:
     yield
     join_ollama_stream_reader_threads()
     join_named_daemon_threads()
+    if os.environ.get("INTEGRAL_WINDOWS_EXE_CI") == "1":
+        import gc
+
+        gc.collect()
 
 
 @pytest.fixture(autouse=True)

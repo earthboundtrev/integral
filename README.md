@@ -188,6 +188,7 @@ Prerelease tags (for example `v0.0.0-test`) are marked as GitHub **prerelease** 
 | **Android companion (v1)** | Sideload Kotlin APK from [`android/`](android/) — Capture, Workout, Today, Sync, and Settings (Reminders) tabs; encrypted local vault; export/import `.integral-sync.enc`; optional pairing via the desktop pairing code and **Sync now (Wi-Fi)** after entering the desktop IP/port (#387); default-on local logging reminders with an easy off switch—remaining slots skip after the first log that day (no cloud push) |
 | **YouTube Takeout** | Import watch history from a free Google Takeout JSON/zip (Data & Security); merge/dedupe locally; optional day notes for Content / Art — no API keys, no account connect |
 | **Reminders** | Windows toasts while Integral is running; optional Start with Windows + minimize-on-close so reminders keep working |
+| **Assistant (optional)** | Docked chat panel (sidebar or **Ctrl+Shift+A**) with saved history, streaming replies, quick insight prompts, and vault-aligned encrypted storage alongside your journal |
 | **AI Insight (optional)** | Local Ollama review of recent logs — see below |
 
 Tests: `python -m pytest tests/ -q --timeout=60`

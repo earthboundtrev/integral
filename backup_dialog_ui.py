@@ -28,7 +28,7 @@ from inline_validation import (
     set_field_error,
     wire_focusout_validation,
 )
-from paths import APP_VERSION, creative_projects_dir
+from paths import APP_VERSION, assistant_chats_file, creative_projects_dir
 import ui_scroll
 from ui_scroll import refresh_scroll_region
 from vault import (
@@ -105,7 +105,8 @@ def _generic_error(exc: BaseException | None, *, context: str) -> str:
     if isinstance(exc, WrongPassphraseError):
         return str(exc)
     if isinstance(exc, PassphraseRequiredError):
-        return "Passphrase required for encrypted backup."
+        text = str(exc).strip()
+        return text if text else "Passphrase required for encrypted backup."
     if exc is not None:
         text = _redact_banner_message(str(exc))
         if MARKER_LOG_SCAN in text or text:
@@ -1029,6 +1030,12 @@ def reencrypt_restored_journal_from_disk(tracker: PersonalDevelopmentTracker) ->
             return False, GENERIC_REENCRYPT_ERROR
         if journal_has_plaintext_artifacts(path):
             return False, GENERIC_REENCRYPT_ERROR
+    from assistant_chat_store import assistant_has_plaintext_artifacts, reencrypt_plaintext_chats
+
+    for path in paths:
+        if assistant_has_plaintext_artifacts(path):
+            if not reencrypt_plaintext_chats(path, passphrase):
+                return False, GENERIC_REENCRYPT_ERROR
     return True, None
 
 
@@ -1189,6 +1196,7 @@ def apply_undo_from_safety_backup(
                 replace_app_state=True,
                 creative_root=creative_projects_dir(),
                 passphrase=passphrase,
+                vault_passphrase=tracker.vault_passphrase,
             )
             replace_ledger = manifest.get(backup.REPLACE_LEDGER_MANIFEST_KEY)
             profile_journal_sync.sync_active_profile_journal_to_tracker(tracker.data_path)
@@ -1276,6 +1284,16 @@ def _journal_encrypted_on_disk(tracker: PersonalDevelopmentTracker) -> bool:
         return is_encrypted_file(tracker.data_path)
     except OSError:
         return False
+
+
+def _assistant_chats_restore_passphrase(
+    tracker: PersonalDevelopmentTracker,
+    backup_passphrase: str | None,
+) -> str | None:
+    """Passphrase for assistant chat install during backup restore (#239)."""
+    if _vault_unlocked(tracker) and getattr(tracker, "vault_passphrase", None):
+        return tracker.vault_passphrase
+    return backup_passphrase
 
 
 def _vault_active(tracker: PersonalDevelopmentTracker) -> bool:
@@ -1420,6 +1438,14 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
     options = ttk.Frame(content)
     options.pack(fill=tk.X, padx=15, pady=(8, 4))
+
+    exclude_assistant_var = tk.BooleanVar(value=False)
+    exclude_assistant_chk = ttk.Checkbutton(
+        options,
+        text="Exclude assistant chats",
+        variable=exclude_assistant_var,
+    )
+    exclude_assistant_chk.pack(anchor="w", pady=(0, 4))
 
     encrypt_var = tk.BooleanVar(value=_vault_active(tracker) and CRYPTO_AVAILABLE)
     encrypt_chk = ttk.Checkbutton(options, text="&Encrypt with passphrase", variable=encrypt_var)
@@ -1758,6 +1784,8 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 path,
                 creative_root=creative_projects_dir(),
                 fitness_db_path=_active_fitness_db_path(tracker),
+                assistant_chats_path=assistant_chats_file(),
+                include_assistant_chats=not exclude_assistant_var.get(),
             )
             fitness_note = "with fitness DB" if manifest.get("has_fitness") else "no fitness DB"
             tracker.ensure_status_banner().show_success(
@@ -1831,6 +1859,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                     dest,
                     creative_root=creative_projects_dir(),
                     passphrase=passphrase,
+                    include_assistant_chats=not exclude_assistant_var.get(),
                 )
                 tracker.root.after(0, lambda m=manifest, d=dest: on_export_done(None, m, d))
             except BaseException as exc:  # noqa: BLE001
@@ -2465,6 +2494,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                         creative_root=creative_projects_dir(),
                         fitness_db_path=_active_fitness_db_path(tracker, require_exists=False),
                         make_copy=False,
+                        vault_passphrase=tracker.vault_passphrase,
                     )
 
                 _begin_restored_apply(
@@ -2481,6 +2511,9 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                         path,
                         merge_profiles=True,
                         creative_root=creative_projects_dir(),
+                        vault_passphrase=_assistant_chats_restore_passphrase(
+                            tracker, restore_state.get("passphrase")
+                        ),
                     )
 
                 _begin_restored_apply(path=path, backup_passphrase=None, run_import=run_import)
@@ -2495,6 +2528,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                     merge_profiles=True,
                     creative_root=creative_projects_dir(),
                     passphrase=passphrase,
+                    vault_passphrase=_assistant_chats_restore_passphrase(tracker, passphrase),
                 )
 
             _begin_restored_apply(

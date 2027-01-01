@@ -112,6 +112,7 @@ import creative_projects
 from creative_ui import show_writing_projects_window
 import deep_work
 from deep_work_ui import open_writing_pair, show_deep_work_start_dialog
+import assistant_chat_store as chat_store
 import nav_items
 import quick_capture
 from quick_capture_ui import (
@@ -411,6 +412,10 @@ class PersonalDevelopmentTracker:
         self._shell_footer: ttk.Frame | None = None
         self._banner_host: ttk.Frame | None = None
         self._sidebar_slot: ttk.Frame | None = None
+        self._shell_body: ttk.Frame | None = None
+        self._shell_main_column: ttk.Frame | None = None
+        self._assistant_slot: ttk.Frame | None = None
+        self._assistant_panel: Any | None = None
         self._theme_reopen_banner: ttk.Frame | None = None
         self._open_windows: dict[str, tk.Toplevel] = {}  # Track windows for raise-if-open
         self._more_menu_popup: Any | None = None
@@ -915,6 +920,9 @@ class PersonalDevelopmentTracker:
         from creative_ui import flush_open_document_windows
 
         flush_open_document_windows()
+        panel = getattr(self, "_assistant_panel", None)
+        if panel is not None:
+            panel.flush_before_quit()
         if not self.wait_for_save_idle():
             save_result = (False, TimeoutError("Journal save did not finish before quit"))
         else:
@@ -1226,6 +1234,7 @@ class PersonalDevelopmentTracker:
             self._show_workout_store_startup_messages(profile_dir)
             self._prepare_fitness_store_after_journal_load()
             self._journal_load_complete = True
+            self._reload_assistant_chat_store()
             if both_corrupt_start_empty:
                 self.save_data(
                     flush=True,
@@ -1275,6 +1284,7 @@ class PersonalDevelopmentTracker:
             profile_dir = self._sweep_profile_fitness_at_startup()
             self._show_workout_store_startup_messages(profile_dir)
             self._journal_load_complete = True
+            self._reload_assistant_chat_store()
             self.save_data(flush=True, sync_journal=True)
 
     def _payload(self, *, recompute_fitness: bool = False) -> dict:
@@ -2576,6 +2586,7 @@ class PersonalDevelopmentTracker:
             self._nav_buttons = {}
             self._nav_pack_order = []
             self._nav_frame = None
+            self._assistant_panel = None
             self._ensure_shell()
         else:
             # Shell exists, refresh header chrome (for backup restore, etc.)
@@ -2590,7 +2601,18 @@ class PersonalDevelopmentTracker:
                     child.destroy()
                 mount_sync_pane(self._content_pane, self)
         self._dashboard_ready = True
-    
+        self._ensure_assistant_panel_installed()
+
+    def _ensure_assistant_panel_installed(self) -> None:
+        if not self._journal_load_complete:
+            return
+        if self._assistant_slot is None:
+            return
+        from assistant_panel import install_assistant_panel
+
+        if getattr(self, "_assistant_panel", None) is None:
+            install_assistant_panel(self)
+
     def _restore_content_focus(self) -> None:
         """Restore focus after content rebuild (#128 / #155)."""
         if self._content_pane is None or not self._content_pane.winfo_exists():
@@ -2668,21 +2690,33 @@ class PersonalDevelopmentTracker:
         )
         self._date_label.pack(side=tk.RIGHT)
         
-        # Sidebar (#131) - pack before content
-        self._sidebar_slot = ttk.Frame(self._shell_frame)
+        # Body row: sidebar | main column | assistant dock (#239)
+        self._shell_body = ttk.Frame(self._shell_frame)
+        self._shell_body.pack(fill=tk.BOTH, expand=True)
+
+        self._sidebar_slot = ttk.Frame(self._shell_body)
         self._sidebar_slot.pack(side=tk.LEFT, fill=tk.Y)
         self._build_sidebar()
-        
+
+        self._shell_main_column = ttk.Frame(self._shell_body)
+        self._shell_main_column.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self._assistant_slot = ttk.Frame(self._shell_body, width=chat_store.DEFAULT_PANEL_WIDTH)
+        try:
+            self._assistant_slot.pack_propagate(False)
+        except tk.TclError:
+            pass
+
         # Banner host (persistent, for Deep Work and future banners)
-        self._banner_host = ttk.Frame(self._shell_frame)
+        self._banner_host = ttk.Frame(self._shell_main_column)
         self._banner_host.pack(fill=tk.X, padx=16, pady=(0, 0))
-        
+
         # Footer (persistent) - pack before content to avoid clipping at minsize/high DPI
-        self._shell_footer = ttk.Frame(self._shell_frame)
+        self._shell_footer = ttk.Frame(self._shell_main_column)
         self._shell_footer.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
-        
+
         # Content pane (persistent frame, children rebuilt) - pack after footer
-        self._content_pane = ttk.Frame(self._shell_frame)
+        self._content_pane = ttk.Frame(self._shell_main_column)
         self._content_pane.pack(fill=tk.BOTH, expand=True)
         ttk.Separator(self._shell_footer, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 10))
         footer_actions = ttk.Frame(self._shell_footer)
@@ -2703,6 +2737,21 @@ class PersonalDevelopmentTracker:
         if not getattr(self, "_keyboard_shortcuts_bound", False):
             install_global_shortcuts(self)
         apply_sidebar_shortcut_tooltips(self)
+
+    def toggle_assistant_panel(self) -> None:
+        from assistant_panel import toggle_assistant_panel
+
+        toggle_assistant_panel(self)
+
+    def _reload_assistant_chat_store(self) -> None:
+        from assistant_panel import install_assistant_panel
+
+        panel = getattr(self, "_assistant_panel", None)
+        if panel is None:
+            if self._assistant_slot is not None:
+                install_assistant_panel(self)
+            return
+        panel.reload_for_journal(self.data_path)
 
     def _build_sidebar(self) -> None:
         """Build the left sidebar navigation (#131)."""
@@ -2757,6 +2806,7 @@ class PersonalDevelopmentTracker:
             "fitness_hub": lambda: self._raise_or_open("fitness"),
             "reflect": self.show_reflect,
             "journal": lambda: self._raise_or_open("journal"),
+            "assistant": self.toggle_assistant_panel,
             "graphs": lambda: self._raise_or_open("graphs"),
             "weekly_summary": self.show_weekly_summary,
         }

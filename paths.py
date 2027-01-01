@@ -82,6 +82,34 @@ def data_file() -> str:
     return os.path.join(user_data_dir(), "data.json")
 
 
+ASSISTANT_CHATS_FILE_NAME = "assistant_chats.json"
+
+
+def assistant_chats_path_for_journal(journal_path: str | None = None) -> str:
+    """Sidecar chat history path beside the resolved journal storage file (#239)."""
+    from vault import journal_storage_path
+
+    journal_path = journal_path or data_file()
+    storage = journal_storage_path(journal_path)
+    return os.path.join(os.path.dirname(storage) or ".", ASSISTANT_CHATS_FILE_NAME)
+
+
+def assistant_chats_file() -> str:
+    return assistant_chats_path_for_journal(data_file())
+
+
+def guard_assistant_chats_write_path(path: str) -> None:
+    """Refuse writes/exports when the live assistant chat file is a symlink/junction."""
+    if os.path.basename(path) != ASSISTANT_CHATS_FILE_NAME:
+        return
+    if os.path.islink(path):
+        raise OSError("Assistant chat storage path cannot be a symbolic link.")
+    if sys.platform == "win32":
+        is_junction = getattr(os.path, "isjunction", None)
+        if is_junction is not None and is_junction(path):
+            raise OSError("Assistant chat storage path cannot be a symbolic link.")
+
+
 def running_under_pytest() -> bool:
     """True when the pytest session has marked the process as a test run (#361)."""
     return _env_flag(INTEGRAL_PYTEST_ACTIVE_ENV)

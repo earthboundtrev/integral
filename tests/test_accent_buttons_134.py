@@ -115,6 +115,7 @@ def test_goto_destinations_each_toplevel_at_most_one_accent(tracker):
         "Dark Mode",
         "Light Mode",
         "Refresh",
+        "Assistant",
     }
 
     for dest in destinations:

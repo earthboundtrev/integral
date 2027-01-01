@@ -262,7 +262,14 @@ class VaultOffStartupPanel:
         self.root.after(1, lambda: self._run_encrypt(passphrase))
 
     def _run_encrypt(self, passphrase: str) -> None:
-        ok, message = reenable_journal_encryption(self.tracker.data_path, passphrase)
+        from assistant_chat_store import atomic_reenable_vault_encryption_pair
+        from vault import reenable_journal_encryption
+
+        ok, message = atomic_reenable_vault_encryption_pair(
+            self.tracker.data_path,
+            passphrase,
+            reenable_journal_encryption,
+        )
         if not ok:
             self._set_busy(False)
             self._inline_error.configure(text=message)
