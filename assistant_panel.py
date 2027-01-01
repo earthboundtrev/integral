@@ -488,7 +488,7 @@ class AssistantPanelController:
         box = self._ui.get("input")
         if box is not None:
             try:
-                box.delete("1.0", tk.END)
+                box.delete("1.0", "end")
             except Exception:  # noqa: BLE001
                 pass
         self._start_stream_turn()
@@ -606,6 +606,10 @@ class AssistantPanelController:
                 err = ollama_failure_message(exc, model=assistant["model"])
 
                 def show_err() -> None:
+                    self._ui.pop("_stream_marker", None)
+                    self._ui.pop("_stop_partial_saved", None)
+                    self._busy = False
+                    self._set_send_mode()
                     if not self._stopped:
                         self._set_status(err)
 
