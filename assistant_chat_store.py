@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import os
 import shutil
-import tempfile
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -50,12 +49,13 @@ def assert_chat_save_allowed(journal_path: str) -> None:
         )
 
 
-_VAULT_FAULT_ENV = "INTEGRAL_ASSISTANT_VAULT_FAULT"
+_vault_fault_inject: Callable[[str], None] | None = None
 
 
 def _vault_fault(stage: str) -> None:
-    if os.environ.get(_VAULT_FAULT_ENV) == stage:
-        raise OSError(f"Vault pair operation aborted ({stage}).")
+    hook = _vault_fault_inject
+    if hook is not None:
+        hook(stage)
 
 
 def iter_journal_artifact_paths(journal_path: str) -> list[str]:
@@ -82,31 +82,29 @@ def iter_pair_artifact_paths(journal_path: str) -> list[str]:
 
 @dataclass
 class VaultSidecarSnapshot:
-    root: str
-    live_paths: dict[str, str] = field(default_factory=dict)
+    file_bytes: dict[str, bytes] = field(default_factory=dict)
 
 
 def capture_vault_sidecar_snapshot(journal_path: str) -> VaultSidecarSnapshot:
-    root = tempfile.mkdtemp(prefix="integral-vault-pair-")
-    live_paths: dict[str, str] = {}
+    file_bytes: dict[str, bytes] = {}
     for live in iter_pair_artifact_paths(journal_path):
         if not os.path.isfile(live):
             continue
-        snap_path = os.path.join(root, _artifact_snapshot_name(live))
-        shutil.copy2(live, snap_path)
-        live_paths[live] = snap_path
-    return VaultSidecarSnapshot(root=root, live_paths=live_paths)
+        with open(live, "rb") as handle:
+            file_bytes[live] = handle.read()
+    return VaultSidecarSnapshot(file_bytes=file_bytes)
 
 
 def discard_vault_sidecar_snapshot(snap: VaultSidecarSnapshot) -> None:
-    shutil.rmtree(snap.root, ignore_errors=True)
+    snap.file_bytes.clear()
 
 
 def restore_vault_sidecar_snapshot(journal_path: str, snap: VaultSidecarSnapshot) -> None:
-    snap_keys = set(snap.live_paths)
-    for live, src in snap.live_paths.items():
+    snap_keys = set(snap.file_bytes)
+    for live, payload in snap.file_bytes.items():
         os.makedirs(os.path.dirname(live) or ".", exist_ok=True)
-        shutil.copy2(src, live)
+        with open(live, "wb") as handle:
+            handle.write(payload)
     for live in iter_pair_artifact_paths(journal_path):
         if live not in snap_keys and os.path.lexists(live):
             try:
@@ -191,6 +189,7 @@ def atomic_reenable_vault_encryption_pair(
     try:
         ok, message = reenable_journal(journal_path, passphrase)
         if not ok:
+            restore_vault_sidecar_snapshot(journal_path, snap)
             return False, message
         enable_vault_encryption_for_assistant_chats(journal_path, passphrase)
         return True, ""
@@ -202,10 +201,6 @@ def atomic_reenable_vault_encryption_pair(
         )
     finally:
         discard_vault_sidecar_snapshot(snap)
-
-
-def _artifact_snapshot_name(path: str) -> str:
-    return path.replace(os.sep, "__").replace(":", "_")
 
 
 def iter_chat_artifact_paths(journal_path: str) -> list[str]:
@@ -766,8 +761,15 @@ def recover_chat_from_backup(journal_path: str, passphrase: str | None) -> dict[
     raw = load_data_file(bak, passphrase)
     store = normalize_store(raw)
     clear_chat_load_blocked(journal_path)
-    encrypted = bool(passphrase)
-    save_store(journal_path, store, encrypted=encrypted, passphrase=passphrase)
+    from vault import confirmed_live_journal_encrypted
+
+    encrypted = confirmed_live_journal_encrypted(journal_path)
+    save_store(
+        journal_path,
+        store,
+        encrypted=encrypted,
+        passphrase=passphrase if encrypted else None,
+    )
     return store
 
 

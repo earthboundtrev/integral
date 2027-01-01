@@ -65,6 +65,7 @@ class AssistantPanelController:
         self._drawer_mode = False
         self._destroyed = False
         self._chat_saves_blocked = False
+        self._store_hydrated_from_disk = False
 
     def reload_for_journal(self, journal_path: str) -> None:
         passphrase = getattr(self.tracker, "vault_passphrase", None)
@@ -85,6 +86,7 @@ class AssistantPanelController:
             self._show_chat_recovery_options(journal_path)
         except Exception:  # noqa: BLE001
             self.store = chat_store.empty_store()
+        self._store_hydrated_from_disk = True
         if self._panel_frame is not None and self._panel_frame.winfo_exists():
             self._refresh_conversation_view()
             self._sync_header_line()
@@ -104,6 +106,8 @@ class AssistantPanelController:
         )
 
     def flush_before_quit(self) -> None:
+        if not self._store_hydrated_from_disk:
+            return
         if not self._busy:
             try:
                 self.persist()

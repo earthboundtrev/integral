@@ -14,7 +14,30 @@ _OLD = "old-pair-pass-239"
 _NEW = "new-pair-pass-239"
 _JMARK = "journal-pair-marker-239"
 _CMARK = "chat-pair-marker-239"
-_FAULT_ENV = chat_store._VAULT_FAULT_ENV
+
+
+def _fault_at_stage(stage: str):
+    def _inject(trigger: str) -> None:
+        if trigger == stage:
+            raise OSError(f"Vault pair operation aborted ({stage}).")
+
+    return _inject
+
+
+def _capture_pair_bytes(journal: str) -> dict[str, bytes]:
+    captured: dict[str, bytes] = {}
+    for path in chat_store.iter_pair_artifact_paths(journal):
+        if os.path.isfile(path):
+            with open(path, "rb") as handle:
+                captured[path] = handle.read()
+    return captured
+
+
+def _assert_pair_bytes_unchanged(journal: str, before: dict[str, bytes]) -> None:
+    after = _capture_pair_bytes(journal)
+    assert set(after.keys()) == set(before.keys())
+    for path, payload in before.items():
+        assert after[path] == payload
 
 
 def _journal(tmp_path) -> str:
@@ -113,7 +136,7 @@ def _commit_journal_plain(journal: str) -> None:
 def test_atomic_enable_rolls_back_on_chat_fault(tmp_path, fault, monkeypatch):
     journal = _journal(tmp_path)
     _seed_plain_pair(journal)
-    monkeypatch.setenv(_FAULT_ENV, fault)
+    monkeypatch.setattr(chat_store, "_vault_fault_inject", _fault_at_stage(fault))
     with open(f"{_chat(journal)}.bak", "w", encoding="utf-8") as handle:
         handle.write(json.dumps(chat_store.empty_store()))
     with pytest.raises(OSError, match="aborted"):
@@ -132,7 +155,7 @@ def test_atomic_enable_rolls_back_on_chat_fault(tmp_path, fault, monkeypatch):
 def test_atomic_rewrap_rolls_back_on_chat_fault(tmp_path, fault, monkeypatch):
     journal = _journal(tmp_path)
     _seed_encrypted_pair(journal, _OLD)
-    monkeypatch.setenv(_FAULT_ENV, fault)
+    monkeypatch.setattr(chat_store, "_vault_fault_inject", _fault_at_stage(fault))
     with pytest.raises(OSError, match="aborted"):
         chat_store.atomic_rewrap_vault_passphrase_pair(
             journal,
@@ -146,7 +169,7 @@ def test_atomic_rewrap_rolls_back_on_chat_fault(tmp_path, fault, monkeypatch):
 def test_atomic_disable_rolls_back_on_chat_fault(tmp_path, monkeypatch):
     journal = _journal(tmp_path)
     _seed_encrypted_pair(journal, _OLD)
-    monkeypatch.setenv(_FAULT_ENV, "disable_chat")
+    monkeypatch.setattr(chat_store, "_vault_fault_inject", _fault_at_stage("disable_chat"))
     with pytest.raises(OSError, match="aborted"):
         chat_store.atomic_disable_vault_encryption_pair(
             journal,
@@ -161,13 +184,60 @@ def test_atomic_reenable_rolls_back_on_chat_fault(tmp_path, monkeypatch):
 
     journal = _journal(tmp_path)
     _seed_plain_pair(journal)
-    monkeypatch.setenv(_FAULT_ENV, "enable_chat_live")
+    monkeypatch.setattr(chat_store, "_vault_fault_inject", _fault_at_stage("enable_chat_live"))
     ok, _message = chat_store.atomic_reenable_vault_encryption_pair(
         journal,
         _OLD,
         reenable_journal_encryption,
     )
     assert not ok
+    _assert_pair_plaintext_readable(journal)
+
+
+def test_atomic_reenable_rolls_back_on_journal_finalize_failure(tmp_path, monkeypatch):
+    import vault
+
+    journal = _journal(tmp_path)
+    _seed_plain_pair(journal)
+    before = _capture_pair_bytes(journal)
+    monkeypatch.setattr(
+        vault,
+        "_finalize_reenable_after_live_encrypted",
+        lambda *_a, **_k: (_ for _ in ()).throw(OSError("finalize failed")),
+    )
+    ok, _message = chat_store.atomic_reenable_vault_encryption_pair(
+        journal,
+        _OLD,
+        vault.reenable_journal_encryption,
+    )
+    assert not ok
+    _assert_pair_bytes_unchanged(journal, before)
+    _assert_pair_plaintext_readable(journal)
+
+
+def test_atomic_reenable_rolls_back_after_encrypted_journal_write(tmp_path, monkeypatch):
+    import vault
+
+    journal = _journal(tmp_path)
+    _seed_plain_pair(journal)
+    before = _capture_pair_bytes(journal)
+    original_finalize = vault._finalize_reenable_after_live_encrypted
+    calls = {"n": 0}
+
+    def flaky_finalize(data_path: str, passphrase: str) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("post-write finalize failed")
+        original_finalize(data_path, passphrase)
+
+    monkeypatch.setattr(vault, "_finalize_reenable_after_live_encrypted", flaky_finalize)
+    ok, _message = chat_store.atomic_reenable_vault_encryption_pair(
+        journal,
+        _OLD,
+        vault.reenable_journal_encryption,
+    )
+    assert not ok
+    _assert_pair_bytes_unchanged(journal, before)
     _assert_pair_plaintext_readable(journal)
 
 
