@@ -404,10 +404,9 @@ class AssistantPanelController:
         sash.bind("<B1-Motion>", on_sash_motion)
         sash.bind("<ButtonRelease-1>", on_sash_release)
 
-        header = ttk.Frame(panel_body, padding=(10, 8, 8, 4))
+        header = ttk.Frame(panel_body, padding=(8, 6, 6, 4))
         header.pack(fill=tk.X)
         header.columnconfigure(0, weight=1)
-        header.columnconfigure(1, weight=0)
 
         def new_chat() -> None:
             chat_store.start_new_conversation(self.store)
@@ -415,10 +414,10 @@ class AssistantPanelController:
             self.persist()
             self._focus_input()
 
-        title_lbl = ttk.Label(header, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold"))
-        title_lbl.grid(row=0, column=0, sticky="w")
         btn_row = ttk.Frame(header)
-        btn_row.grid(row=0, column=1, sticky="e")
+        btn_row.grid(row=0, column=0, sticky="e")
+        title_lbl = ttk.Label(header, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold"))
+        title_lbl.grid(row=1, column=0, sticky="w", pady=(2, 0))
         new_btn = ttk.Button(btn_row, text="New", command=new_chat)
         menu_btn = ttk.Menubutton(btn_row, text="More")
         menu = tk.Menu(menu_btn, tearoff=0)
@@ -437,7 +436,7 @@ class AssistantPanelController:
         self._ui["close_btn"] = close_btn
 
         sub_line = ttk.Label(header, text=self._encryption_line(), style="Muted.TLabel")
-        sub_line.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        sub_line.grid(row=2, column=0, sticky="w", pady=(4, 0))
         self._ui["sub_line"] = sub_line
 
         confirm_host = ttk.Frame(panel_body)

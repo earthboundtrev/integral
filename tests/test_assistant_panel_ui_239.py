@@ -126,16 +126,16 @@ def test_header_buttons_fully_visible_at_minimum_panel_width(tk_root):
         ctrl._shell_slot.configure(width=min_w)
     pump_tk(tk_root, steps=24)
     tk_root.update_idletasks()
-    panel = ctrl._ui["panel_body"]
-    panel_left = panel.winfo_rootx()
-    panel_right = panel_left + panel.winfo_width()
+    header = ctrl._ui["panel_body"].winfo_children()[0]
+    header_left = header.winfo_rootx()
+    header_right = header_left + header.winfo_width()
     for key in ("new_btn", "more_btn", "close_btn"):
         btn = ctrl._ui[key]
         assert btn.winfo_width() > 0, f"{key} has zero width"
         left = btn.winfo_rootx()
         right = left + btn.winfo_width()
-        assert left >= panel_left - 2, f"{key} clipped left"
-        assert right <= panel_right + 2, f"{key} clipped right"
+        assert left >= header_left - 2, f"{key} clipped left"
+        assert right <= header_right + 2, f"{key} clipped right"
     ctrl.toggle(open=False)
 
 
