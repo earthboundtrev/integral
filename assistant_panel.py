@@ -962,6 +962,17 @@ class AssistantPanelController:
                 self._stream.stream_client = None
                 self._stream.stream_handle = None
 
+            if self._stopped or self._ui.get("_stop_partial_saved") or self._stream.cancel_event.is_set():
+
+                def finish_aborted() -> None:
+                    def ui() -> None:
+                        self._finish_stream_ui(status=None if self._stopped else "Ready.")
+
+                    gate.deliver(ui)
+
+                post_to_ui(root, finish_aborted)
+                return
+
             final = text
 
             def finish() -> None:
