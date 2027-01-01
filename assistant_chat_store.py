@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import copy
 import os
+import shutil
+import tempfile
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable
 
@@ -47,6 +50,164 @@ def assert_chat_save_allowed(journal_path: str) -> None:
         )
 
 
+_VAULT_FAULT_ENV = "INTEGRAL_ASSISTANT_VAULT_FAULT"
+
+
+def _vault_fault(stage: str) -> None:
+    if os.environ.get(_VAULT_FAULT_ENV) == stage:
+        raise OSError(f"Vault pair operation aborted ({stage}).")
+
+
+def iter_journal_artifact_paths(journal_path: str) -> list[str]:
+    parent = os.path.dirname(journal_path) or "."
+    base = os.path.basename(journal_path)
+    found: list[str] = []
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        names = []
+    for name in names:
+        if name == base or name.startswith(f"{base}."):
+            found.append(os.path.join(parent, name))
+    if os.path.lexists(journal_path) and journal_path not in found:
+        found.append(journal_path)
+    return found
+
+
+def iter_pair_artifact_paths(journal_path: str) -> list[str]:
+    merged = {os.path.normpath(p) for p in iter_journal_artifact_paths(journal_path)}
+    merged.update(os.path.normpath(p) for p in iter_chat_artifact_paths(journal_path))
+    return sorted(merged)
+
+
+@dataclass
+class VaultSidecarSnapshot:
+    root: str
+    live_paths: dict[str, str] = field(default_factory=dict)
+
+
+def capture_vault_sidecar_snapshot(journal_path: str) -> VaultSidecarSnapshot:
+    root = tempfile.mkdtemp(prefix="integral-vault-pair-")
+    live_paths: dict[str, str] = {}
+    for live in iter_pair_artifact_paths(journal_path):
+        if not os.path.isfile(live):
+            continue
+        snap_path = os.path.join(root, _artifact_snapshot_name(live))
+        shutil.copy2(live, snap_path)
+        live_paths[live] = snap_path
+    return VaultSidecarSnapshot(root=root, live_paths=live_paths)
+
+
+def discard_vault_sidecar_snapshot(snap: VaultSidecarSnapshot) -> None:
+    shutil.rmtree(snap.root, ignore_errors=True)
+
+
+def restore_vault_sidecar_snapshot(journal_path: str, snap: VaultSidecarSnapshot) -> None:
+    snap_keys = set(snap.live_paths)
+    for live, src in snap.live_paths.items():
+        os.makedirs(os.path.dirname(live) or ".", exist_ok=True)
+        shutil.copy2(src, live)
+    for live in iter_pair_artifact_paths(journal_path):
+        if live not in snap_keys and os.path.lexists(live):
+            try:
+                os.remove(live)
+            except OSError:
+                pass
+
+
+def journal_and_chat_vault_states_match(journal_path: str) -> bool:
+    from vault import confirmed_live_journal_encrypted, is_encrypted_file
+
+    journal_enc = confirmed_live_journal_encrypted(journal_path)
+    chat_path = assistant_chats_path_for_journal(journal_path)
+    if journal_enc:
+        if not os.path.isfile(chat_path):
+            return True
+        if not is_encrypted_file(chat_path):
+            return False
+        return not assistant_has_plaintext_artifacts(journal_path)
+    if os.path.isfile(chat_path) and is_encrypted_file(chat_path):
+        return False
+    return True
+
+
+def atomic_enable_vault_encryption_pair(
+    journal_path: str,
+    passphrase: str,
+    apply_journal_encrypted: Callable[[], None],
+) -> None:
+    """Encrypt assistant chat first, then commit the journal; rollback both on failure."""
+    snap = capture_vault_sidecar_snapshot(journal_path)
+    try:
+        enable_vault_encryption_for_assistant_chats(journal_path, passphrase)
+        apply_journal_encrypted()
+    except Exception:
+        restore_vault_sidecar_snapshot(journal_path, snap)
+        raise
+    finally:
+        discard_vault_sidecar_snapshot(snap)
+
+
+def atomic_disable_vault_encryption_pair(
+    journal_path: str,
+    passphrase: str | None,
+    apply_journal_plaintext: Callable[[], None],
+) -> None:
+    snap = capture_vault_sidecar_snapshot(journal_path)
+    try:
+        disable_vault_encryption_for_assistant_chats(journal_path, passphrase)
+        apply_journal_plaintext()
+    except Exception:
+        restore_vault_sidecar_snapshot(journal_path, snap)
+        raise
+    finally:
+        discard_vault_sidecar_snapshot(snap)
+
+
+def atomic_rewrap_vault_passphrase_pair(
+    journal_path: str,
+    old_passphrase: str,
+    new_passphrase: str,
+    apply_journal_rewrapped: Callable[[], None],
+) -> None:
+    snap = capture_vault_sidecar_snapshot(journal_path)
+    try:
+        rewrap_assistant_chats_vault_passphrase(journal_path, old_passphrase, new_passphrase)
+        apply_journal_rewrapped()
+    except Exception:
+        restore_vault_sidecar_snapshot(journal_path, snap)
+        raise
+    finally:
+        discard_vault_sidecar_snapshot(snap)
+
+
+def atomic_reenable_vault_encryption_pair(
+    journal_path: str,
+    passphrase: str,
+    reenable_journal: Callable[[str, str], tuple[bool, str]],
+) -> tuple[bool, str]:
+    """Journal re-enable then assistant chat, restoring both if chat encryption fails."""
+    snap = capture_vault_sidecar_snapshot(journal_path)
+    try:
+        ok, message = reenable_journal(journal_path, passphrase)
+        if not ok:
+            return False, message
+        enable_vault_encryption_for_assistant_chats(journal_path, passphrase)
+        return True, ""
+    except Exception:
+        restore_vault_sidecar_snapshot(journal_path, snap)
+        return False, (
+            "Encryption is only partly applied. Your files were rolled back to their prior state. "
+            "Try again from Data & Security."
+        )
+    finally:
+        discard_vault_sidecar_snapshot(snap)
+
+
+def _artifact_snapshot_name(path: str) -> str:
+    return path.replace(os.sep, "__").replace(":", "_")
+
+
 def iter_chat_artifact_paths(journal_path: str) -> list[str]:
     """All on-disk paths for one profile's assistant chat sidecar (live, bak, held, tmp)."""
     path = assistant_chats_path_for_journal(journal_path)
@@ -76,6 +237,7 @@ def _finalize_chat_vault_encryption(journal_path: str, passphrase: str) -> None:
     path = assistant_chats_path_for_journal(journal_path)
     if not os.path.isfile(path):
         return
+    _vault_fault("enable_chat_bak")
     _encrypt_plaintext_bak_if_present(path, passphrase)
     try_remove_leftover_save_temp(path)
     for extra in (f"{path}.bak.plain", save_temp_path(path)):
@@ -113,6 +275,7 @@ def enable_vault_encryption_for_assistant_chats(journal_path: str, passphrase: s
         return
     store = load_store(journal_path, None)
     save_store(journal_path, store, encrypted=True, passphrase=passphrase)
+    _vault_fault("enable_chat_live")
     _finalize_chat_vault_encryption(journal_path, passphrase)
     if assistant_has_plaintext_artifacts(journal_path):
         raise OSError("Assistant chat encryption did not finish.")
@@ -129,6 +292,7 @@ def disable_vault_encryption_for_assistant_chats(
 
     if not is_encrypted_file(path):
         return
+    _vault_fault("disable_chat")
     store = load_store(journal_path, passphrase)
     save_store(
         journal_path,
@@ -148,6 +312,7 @@ def rewrap_assistant_chats_vault_passphrase(
     if not os.path.isfile(path):
         return
     store = load_store(journal_path, old_passphrase)
+    _vault_fault("rewrap_chat_live")
     save_store(
         journal_path,
         store,
@@ -478,6 +643,7 @@ def save_store(
     with ctx:
         save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
         if rotate_bak:
+            _vault_fault("rewrap_chat_bak")
             save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
 
 
@@ -577,6 +743,60 @@ def reencrypt_plaintext_chats(journal_path: str, passphrase: str | None) -> bool
     except Exception:  # noqa: BLE001
         return False
     return is_encrypted_file(path)
+
+
+def chat_backup_is_readable(journal_path: str, passphrase: str | None) -> bool:
+    from vault import load_data_file
+
+    bak = f"{assistant_chats_path_for_journal(journal_path)}.bak"
+    if not os.path.isfile(bak):
+        return False
+    try:
+        load_data_file(bak, passphrase)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def recover_chat_from_backup(journal_path: str, passphrase: str | None) -> dict[str, Any]:
+    from vault import load_data_file
+
+    path = assistant_chats_path_for_journal(journal_path)
+    bak = f"{path}.bak"
+    raw = load_data_file(bak, passphrase)
+    store = normalize_store(raw)
+    clear_chat_load_blocked(journal_path)
+    encrypted = bool(passphrase)
+    save_store(journal_path, store, encrypted=encrypted, passphrase=passphrase)
+    return store
+
+
+def start_fresh_chat_preserving_corrupt(
+    journal_path: str,
+    *,
+    encrypted: bool,
+    passphrase: str | None,
+) -> dict[str, Any]:
+    path = assistant_chats_path_for_journal(journal_path)
+    if os.path.isfile(path):
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        corrupt_path = _next_nonexistent_sibling(f"{path}.corrupt-{stamp}")
+        os.replace(path, corrupt_path)
+    clear_chat_load_blocked(journal_path)
+    store = empty_store()
+    save_store(journal_path, store, encrypted=encrypted, passphrase=passphrase)
+    return store
+
+
+def _next_nonexistent_sibling(base_path: str) -> str:
+    if not os.path.exists(base_path):
+        return base_path
+    suffix = 1
+    while True:
+        candidate = f"{base_path}-{suffix}"
+        if not os.path.exists(candidate):
+            return candidate
+        suffix += 1
 
 
 def assistant_has_plaintext_artifacts(journal_path: str) -> bool:

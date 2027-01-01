@@ -72,9 +72,11 @@ class AssistantPanelController:
             self.store = chat_store.load_store(journal_path, passphrase)
         except chat_store.ChatLoadBlockedError:
             self._chat_saves_blocked = True
+            self.store = chat_store.empty_store()
             self._set_status(
-                "Chat history is damaged. Fix recovery before saving new messages."
+                "Chat history is damaged. Choose a recovery option before saving new messages."
             )
+            self._show_chat_recovery_options(journal_path)
         except Exception:  # noqa: BLE001
             self.store = chat_store.empty_store()
         if self._panel_frame is not None and self._panel_frame.winfo_exists():
@@ -759,6 +761,63 @@ class AssistantPanelController:
             for child in host.winfo_children():
                 child.destroy()
 
+    def _show_chat_recovery_options(self, journal_path: str) -> None:
+        import tkinter as tk
+        from tkinter import messagebox, ttk
+
+        self._clear_confirm()
+        host = self._ui.get("confirm_host")
+        if host is None:
+            return
+        frame = ttk.Frame(host, padding=8)
+        frame.pack(fill=tk.X)
+        ttk.Label(
+            frame,
+            text="Chat history could not be loaded. Restore from the backup copy or start fresh.",
+            wraplength=340,
+        ).pack(anchor="w", pady=(0, 6))
+        row = ttk.Frame(frame)
+        row.pack(anchor="w")
+        passphrase = getattr(self.tracker, "vault_passphrase", None)
+        encrypted = bool(self.tracker.settings.get("encryption_enabled"))
+
+        def do_restore() -> None:
+            try:
+                self.store = chat_store.recover_chat_from_backup(journal_path, passphrase)
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("Recovery failed", str(exc), parent=self.tracker.root)
+                return
+            self._chat_saves_blocked = False
+            self._clear_confirm()
+            self._refresh_conversation_view()
+            self._set_status("Chat history restored from backup.")
+
+        def do_start_fresh() -> None:
+            if not messagebox.askyesno(
+                "Start fresh?",
+                "The damaged chat file will be kept as a .corrupt copy and a new empty history will be created.",
+                icon="warning",
+                parent=self.tracker.root,
+            ):
+                return
+            try:
+                self.store = chat_store.start_fresh_chat_preserving_corrupt(
+                    journal_path,
+                    encrypted=encrypted,
+                    passphrase=passphrase,
+                )
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("Recovery failed", str(exc), parent=self.tracker.root)
+                return
+            self._chat_saves_blocked = False
+            self._clear_confirm()
+            self._refresh_conversation_view()
+            self._set_status("Started a fresh chat history.")
+
+        if chat_store.chat_backup_is_readable(journal_path, passphrase):
+            ttk.Button(row, text="Restore from backup", command=do_restore).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(row, text="Start fresh…", command=do_start_fresh).pack(side=tk.LEFT)
+
     def _show_delete_conversation_confirm(self) -> None:
         import tkinter as tk
         from tkinter import ttk
@@ -806,7 +865,7 @@ class AssistantPanelController:
         msg = (
             f"Delete {n} conversation{'s' if n != 1 else ''} since {date_part}? "
             "This can't be undone. Copies in backups you exported earlier are not deleted. "
-            "Automatic safety copies before restore or sync do not include chat."
+            "Safety copies made before this update may still include chat until they are pruned."
         )
         ttk.Label(frame, text=msg, wraplength=340).pack(anchor="w", pady=(0, 6))
         entry = ttk.Entry(frame, width=24)

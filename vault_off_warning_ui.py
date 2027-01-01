@@ -262,23 +262,17 @@ class VaultOffStartupPanel:
         self.root.after(1, lambda: self._run_encrypt(passphrase))
 
     def _run_encrypt(self, passphrase: str) -> None:
-        ok, message = reenable_journal_encryption(self.tracker.data_path, passphrase)
+        from assistant_chat_store import atomic_reenable_vault_encryption_pair
+        from vault import reenable_journal_encryption
+
+        ok, message = atomic_reenable_vault_encryption_pair(
+            self.tracker.data_path,
+            passphrase,
+            reenable_journal_encryption,
+        )
         if not ok:
             self._set_busy(False)
             self._inline_error.configure(text=message)
-            return
-        try:
-            from assistant_chat_store import enable_vault_encryption_for_assistant_chats
-
-            enable_vault_encryption_for_assistant_chats(self.tracker.data_path, passphrase)
-        except Exception:
-            self._set_busy(False)
-            self._inline_error.configure(
-                text=(
-                    "Your journal is encrypted, but assistant chat encryption did not finish. "
-                    "Try Turn encryption back on again or use Data & Security."
-                )
-            )
             return
         has_bak = _journal_has_backup_file(self.tracker.data_path)
         success = "Encryption is on. Your journal and its backup were encrypted."
