@@ -38,7 +38,6 @@ from theme import style_text_widget
 from tk_worker import DeliveryGate, get_bridge, post_to_ui
 
 DRAWER_BREAKPOINT_PX = 1000
-MIN_MAIN_COLUMN_FOR_DOCK_PX = 640
 ASSISTANT_TITLE = "Assistant"
 STREAM_REPLY_MARK = "assistant_stream_reply"
 BLOCKED_SUBLINE_TEXT = "Fix chat recovery before saving."
@@ -220,7 +219,7 @@ class AssistantPanelController:
         state: dict[str, tk.Toplevel | None] = {"win": None}
 
         def show(_event: tk.Event) -> None:
-            if state["win"] is not None:
+            if state.get("win") is not None:
                 return
             tip = tk.Toplevel(widget)
             tip.wm_overrideredirect(True)
@@ -245,12 +244,14 @@ class AssistantPanelController:
             state["win"] = tip
 
         def hide(_event: tk.Event) -> None:
-            win = state.pop("win", None)
-            if win is not None:
-                try:
-                    win.destroy()
-                except tk.TclError:
-                    pass
+            win = state.get("win")
+            if win is None:
+                return
+            state["win"] = None
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
 
         widget.bind("<Enter>", show, add="+")
         widget.bind("<Leave>", hide, add="+")
@@ -312,19 +313,27 @@ class AssistantPanelController:
         except Exception:  # noqa: BLE001
             pass
 
+    def _hide_panel_shell(self) -> None:
+        slot = self._shell_slot
+        if slot is not None:
+            try:
+                slot.pack_forget()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                slot.place_forget()
+            except Exception:  # noqa: BLE001
+                pass
+        if self._overlay is not None:
+            try:
+                self._overlay.place_forget()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _apply_visibility(self) -> None:
         open_panel = bool(self.store.get("panel", {}).get("open"))
         if not open_panel:
-            if self._shell_slot is not None:
-                try:
-                    self._shell_slot.pack_forget()
-                except Exception:  # noqa: BLE001
-                    pass
-            if self._overlay is not None:
-                try:
-                    self._overlay.place_forget()
-                except Exception:  # noqa: BLE001
-                    pass
+            self._hide_panel_shell()
             return
         self._update_layout_mode()
         if self._drawer_mode:
@@ -372,24 +381,6 @@ class AssistantPanelController:
                 except Exception:  # noqa: BLE001
                     pass
 
-    def _dock_has_room(self) -> bool:
-        try:
-            root_w = int(self.tracker.root.winfo_width())
-        except Exception:  # noqa: BLE001
-            return False
-        panel_w = max(
-            _MIN_PANEL_WIDTH_PX,
-            int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH)),
-        )
-        sidebar = getattr(self.tracker, "_sidebar_slot", None)
-        try:
-            sidebar_w = int(sidebar.winfo_width()) if sidebar is not None else 240
-        except Exception:  # noqa: BLE001
-            sidebar_w = 240
-        if sidebar_w < 1:
-            sidebar_w = 240
-        return root_w >= sidebar_w + panel_w + MIN_MAIN_COLUMN_FOR_DOCK_PX
-
     def _repack_main_column_full_width(self) -> None:
         main = getattr(self.tracker, "_shell_main_column", None)
         if main is None:
@@ -405,13 +396,7 @@ class AssistantPanelController:
             w = int(self.tracker.root.winfo_width())
         except Exception:  # noqa: BLE001
             w = DRAWER_BREAKPOINT_PX
-        open_panel = bool(self.store.get("panel", {}).get("open"))
-        if w < DRAWER_BREAKPOINT_PX:
-            self._drawer_mode = True
-        elif open_panel and not self._dock_has_room():
-            self._drawer_mode = True
-        else:
-            self._drawer_mode = False
+        self._drawer_mode = w < DRAWER_BREAKPOINT_PX
 
     def _place_drawer_at(self, *, width: int | None = None) -> None:
         main = getattr(self.tracker, "_shell_main_column", None)
@@ -625,8 +610,12 @@ class AssistantPanelController:
         input_box.bind("<Return>", on_input_return)
         input_box.bind("<Shift-Return>", lambda _e: None)
         input_box.bind("<Escape>", self._on_escape, add="+")
+        send_btn.bind("<Escape>", self._on_escape, add="+")
 
         panel.bind("<Escape>", self._on_escape, add="+")
+        slot = self._shell_slot
+        if slot is not None:
+            slot.bind("<Escape>", self._on_escape, add="+")
         overlay_inner = ttk.Frame(self._overlay, style="Card.TFrame")
         overlay_inner.place(relx=1.0, rely=0, relwidth=0.92, relheight=1, anchor="ne")
         overlay_inner.bind("<Button-1>", lambda _e: "break")
@@ -846,6 +835,7 @@ class AssistantPanelController:
         self._busy = False
         self._set_send_mode()
         self._set_status(INSIGHT_STATUS_STOPPED)
+        self._focus_input()
 
     def _stop_stream(self) -> None:
         if not self._busy:

@@ -116,8 +116,6 @@ def test_header_controls_use_compact_labels(tk_root):
 
 
 def test_panel_width_and_main_column_at_1200x800(tk_root):
-    from assistant_panel import MIN_MAIN_COLUMN_FOR_DOCK_PX
-
     tk_root.deiconify()
     tk_root.geometry("1200x800")
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
@@ -130,14 +128,50 @@ def test_panel_width_and_main_column_at_1200x800(tk_root):
     slot = ctrl._shell_slot
     main = tracker._shell_main_column
     assert slot is not None and main is not None
+    assert not ctrl._drawer_mode
     assert int(slot.winfo_width()) == stored_w
-    if ctrl._drawer_mode:
-        assert main.winfo_width() >= MIN_MAIN_COLUMN_FOR_DOCK_PX - 40
-    else:
-        main_right = main.winfo_rootx() + main.winfo_width()
-        slot_left = slot.winfo_rootx()
-        assert main_right <= slot_left + 2
+    main_right = main.winfo_rootx() + main.winfo_width()
+    slot_left = slot.winfo_rootx()
+    assert main_right <= slot_left + 2
     ctrl.toggle(open=False)
+
+
+def test_drawer_unmapped_when_closed_via_escape_close_and_toggle(tk_root):
+    from assistant_panel import toggle_assistant_panel
+
+    tk_root.deiconify()
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    tk_root.geometry("900x700")
+    ctrl = install_assistant_panel(tracker)
+    pump_tk(tk_root, steps=16)
+    tk_root.update_idletasks()
+
+    def assert_slot_hidden() -> None:
+        pump_tk(tk_root, steps=6)
+        slot = ctrl._shell_slot
+        assert slot is not None
+        assert not slot.winfo_ismapped()
+
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=12)
+    assert ctrl._drawer_mode
+    assert ctrl._shell_slot.winfo_ismapped()
+
+    ctrl._ui["close_btn"].invoke()
+    assert not ctrl.store.get("panel", {}).get("open")
+    assert_slot_hidden()
+
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=8)
+    ctrl._on_escape()
+    assert not ctrl.store.get("panel", {}).get("open")
+    assert_slot_hidden()
+
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=8)
+    toggle_assistant_panel(tracker)
+    assert not ctrl.store.get("panel", {}).get("open")
+    assert_slot_hidden()
 
 
 def test_header_buttons_inside_panel_at_280px_width(tk_root):
@@ -225,6 +259,8 @@ def test_stop_then_escape_closes_panel_and_enter_can_send(tk_root, monkeypatch):
     assert send.cget("text") == "Send"
     assert not ctrl._busy
     ctrl.store.setdefault("panel", {})["open"] = True
+    send.focus_set()
+    pump_tk(tk_root, steps=2)
     ctrl._on_escape()
     pump_tk(tk_root, steps=4)
     assert not ctrl.store.get("panel", {}).get("open")
