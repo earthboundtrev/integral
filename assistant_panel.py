@@ -38,10 +38,14 @@ from theme import style_text_widget
 from tk_worker import DeliveryGate, get_bridge, post_to_ui
 
 DRAWER_BREAKPOINT_PX = 1000
+MIN_MAIN_COLUMN_FOR_DOCK_PX = 640
 ASSISTANT_TITLE = "Assistant"
 STREAM_REPLY_MARK = "assistant_stream_reply"
 BLOCKED_SUBLINE_TEXT = "Fix chat recovery before saving."
 _MIN_PANEL_WIDTH_PX = 280
+
+_HEADER_BTN_WIDTH = 2
+_HEADER_BTN_PADX = (0, 2)
 
 _LOCAL_COACH_SYSTEM = (
     "You are a concise, kind local assistant for Integral holistic life tracking. "
@@ -207,6 +211,61 @@ class AssistantPanelController:
         except Exception:  # noqa: BLE001
             pass
 
+    def _attach_header_tooltip(self, widget: Any, label: str) -> None:
+        import tkinter as tk
+
+        theme = self.tracker.theme
+        tip_bg = theme.get("surface_alt", theme.get("bg", "#f5f5f5"))
+        tip_fg = theme.get("fg", "#222")
+        state: dict[str, tk.Toplevel | None] = {"win": None}
+
+        def show(_event: tk.Event) -> None:
+            if state["win"] is not None:
+                return
+            tip = tk.Toplevel(widget)
+            tip.wm_overrideredirect(True)
+            try:
+                tip.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            tk.Label(
+                tip,
+                text=label,
+                bg=tip_bg,
+                fg=tip_fg,
+                relief=tk.SOLID,
+                borderwidth=1,
+                padx=6,
+                pady=3,
+            ).pack()
+            tip.update_idletasks()
+            x = widget.winfo_rootx() + 8
+            y = widget.winfo_rooty() + widget.winfo_height() + 4
+            tip.geometry(f"+{x}+{y}")
+            state["win"] = tip
+
+        def hide(_event: tk.Event) -> None:
+            win = state.pop("win", None)
+            if win is not None:
+                try:
+                    win.destroy()
+                except tk.TclError:
+                    pass
+
+        widget.bind("<Enter>", show, add="+")
+        widget.bind("<Leave>", hide, add="+")
+
+    def _merge_panel_ui_state(self, prior_store: dict[str, Any]) -> None:
+        prior_panel = prior_store.get("panel") or {}
+        self.store.setdefault("panel", {})
+        self.store["panel"]["open"] = bool(prior_panel.get("open"))
+        width = prior_panel.get("width")
+        if width is not None:
+            try:
+                self.store["panel"]["width"] = int(width)
+            except (TypeError, ValueError):
+                pass
+
     def ensure_mounted(self) -> None:
         if self._panel_frame is not None and self._panel_frame.winfo_exists():
             return
@@ -274,14 +333,23 @@ class AssistantPanelController:
                     self._shell_slot.pack_forget()
                 except Exception:  # noqa: BLE001
                     pass
+            self._repack_main_column_full_width()
             self._place_drawer()
         else:
+            if self._overlay is not None:
+                try:
+                    self._overlay.place_forget()
+                except Exception:  # noqa: BLE001
+                    pass
             if self._shell_slot is not None:
                 try:
                     self._shell_slot.place_forget()
                 except Exception:  # noqa: BLE001
                     pass
-            width = max(280, int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH)))
+            width = max(
+                _MIN_PANEL_WIDTH_PX,
+                int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH)),
+            )
             main = getattr(self.tracker, "_shell_main_column", None)
             slot = self._shell_slot
             if slot is not None and main is not None:
@@ -304,12 +372,46 @@ class AssistantPanelController:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def _dock_has_room(self) -> bool:
+        try:
+            root_w = int(self.tracker.root.winfo_width())
+        except Exception:  # noqa: BLE001
+            return False
+        panel_w = max(
+            _MIN_PANEL_WIDTH_PX,
+            int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH)),
+        )
+        sidebar = getattr(self.tracker, "_sidebar_slot", None)
+        try:
+            sidebar_w = int(sidebar.winfo_width()) if sidebar is not None else 240
+        except Exception:  # noqa: BLE001
+            sidebar_w = 240
+        if sidebar_w < 1:
+            sidebar_w = 240
+        return root_w >= sidebar_w + panel_w + MIN_MAIN_COLUMN_FOR_DOCK_PX
+
+    def _repack_main_column_full_width(self) -> None:
+        main = getattr(self.tracker, "_shell_main_column", None)
+        if main is None:
+            return
+        try:
+            main.pack_forget()
+            main.pack(side="left", fill="both", expand=True)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _update_layout_mode(self) -> None:
         try:
             w = int(self.tracker.root.winfo_width())
         except Exception:  # noqa: BLE001
             w = DRAWER_BREAKPOINT_PX
-        self._drawer_mode = w < DRAWER_BREAKPOINT_PX
+        open_panel = bool(self.store.get("panel", {}).get("open"))
+        if w < DRAWER_BREAKPOINT_PX:
+            self._drawer_mode = True
+        elif open_panel and not self._dock_has_room():
+            self._drawer_mode = True
+        else:
+            self._drawer_mode = False
 
     def _place_drawer_at(self, *, width: int | None = None) -> None:
         main = getattr(self.tracker, "_shell_main_column", None)
@@ -393,9 +495,13 @@ class AssistantPanelController:
                 return
             try:
                 new_w = int(self._shell_slot.winfo_width())
-                if new_w >= 280:
+                if new_w >= _MIN_PANEL_WIDTH_PX:
                     self.store.setdefault("panel", {})["width"] = new_w
                     self.persist()
+                    prev_mode = self._drawer_mode
+                    self._update_layout_mode()
+                    if prev_mode != self._drawer_mode:
+                        self._apply_visibility()
             except tk.TclError:
                 pass
             drag_state["start_x"] = None
@@ -418,8 +524,8 @@ class AssistantPanelController:
         btn_row.grid(row=0, column=0, sticky="e")
         title_lbl = ttk.Label(header, text=ASSISTANT_TITLE, font=("Helvetica", 12, "bold"))
         title_lbl.grid(row=1, column=0, sticky="w", pady=(2, 0))
-        new_btn = ttk.Button(btn_row, text="New", command=new_chat)
-        menu_btn = ttk.Menubutton(btn_row, text="More")
+        new_btn = ttk.Button(btn_row, text="+", width=_HEADER_BTN_WIDTH, command=new_chat)
+        menu_btn = ttk.Menubutton(btn_row, text="…", width=_HEADER_BTN_WIDTH)
         menu = tk.Menu(menu_btn, tearoff=0)
         menu_btn["menu"] = menu
         menu.add_command(label="Delete chat history…", command=self._show_delete_all_confirm)
@@ -428,9 +534,17 @@ class AssistantPanelController:
             self._show_delete_conversation_confirm()
 
         menu.add_command(label="Delete this conversation", command=_delete_this_conversation)
-        close_btn = ttk.Button(btn_row, text="Close", command=lambda: self.toggle(open=False))
-        for button, padx in ((new_btn, (0, 4)), (menu_btn, (0, 4)), (close_btn, 0)):
-            button.pack(side=tk.LEFT, padx=padx)
+        close_btn = ttk.Button(
+            btn_row,
+            text="×",
+            width=_HEADER_BTN_WIDTH,
+            command=lambda: self.toggle(open=False),
+        )
+        for button in (new_btn, menu_btn, close_btn):
+            button.pack(side=tk.LEFT, padx=_HEADER_BTN_PADX)
+        self._attach_header_tooltip(new_btn, "New chat")
+        self._attach_header_tooltip(menu_btn, "More")
+        self._attach_header_tooltip(close_btn, "Close")
         self._ui["new_btn"] = new_btn
         self._ui["more_btn"] = menu_btn
         self._ui["close_btn"] = close_btn
@@ -939,16 +1053,19 @@ class AssistantPanelController:
         encrypted = bool(self.tracker.settings.get("encryption_enabled"))
 
         def do_restore() -> None:
+            prior = copy.deepcopy(self.store)
             try:
                 self.store = chat_store.recover_chat_from_backup(journal_path, passphrase)
             except Exception as exc:  # noqa: BLE001
                 messagebox.showerror("Recovery failed", str(exc), parent=self.tracker.root)
                 return
+            self._merge_panel_ui_state(prior)
             self._chat_saves_blocked = False
             self._clear_confirm()
             self._refresh_conversation_view()
             self._sync_header_line()
             self._set_status("Chat history restored from backup.")
+            self.persist()
 
         def do_start_fresh() -> None:
             if not messagebox.askyesno(
@@ -958,6 +1075,7 @@ class AssistantPanelController:
                 parent=self.tracker.root,
             ):
                 return
+            prior = copy.deepcopy(self.store)
             try:
                 self.store = chat_store.start_fresh_chat_preserving_corrupt(
                     journal_path,
@@ -967,11 +1085,13 @@ class AssistantPanelController:
             except Exception as exc:  # noqa: BLE001
                 messagebox.showerror("Recovery failed", str(exc), parent=self.tracker.root)
                 return
+            self._merge_panel_ui_state(prior)
             self._chat_saves_blocked = False
             self._clear_confirm()
             self._refresh_conversation_view()
             self._sync_header_line()
             self._set_status("Started a fresh chat history.")
+            self.persist()
 
         if chat_store.chat_backup_is_readable(journal_path, passphrase):
             ttk.Button(btn_col, text="Restore from backup", command=do_restore).pack(

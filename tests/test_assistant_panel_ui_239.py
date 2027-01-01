@@ -104,18 +104,20 @@ def test_header_menu_buttons_exist_when_open(tk_root):
     ctrl.toggle(open=False)
 
 
-def test_header_controls_use_plain_labels(tk_root):
+def test_header_controls_use_compact_labels(tk_root):
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     ctrl = install_assistant_panel(tracker)
     ctrl.toggle(open=True)
     pump_tk(tk_root, steps=8)
-    assert ctrl._ui["new_btn"].cget("text") == "New"
-    assert ctrl._ui["more_btn"].cget("text") == "More"
-    assert ctrl._ui["close_btn"].cget("text") == "Close"
+    assert ctrl._ui["new_btn"].cget("text") == "+"
+    assert ctrl._ui["more_btn"].cget("text") == "…"
+    assert ctrl._ui["close_btn"].cget("text") == "×"
     ctrl.toggle(open=False)
 
 
-def test_docked_panel_width_and_header_buttons_visible_at_1200x800(tk_root):
+def test_panel_width_and_main_column_at_1200x800(tk_root):
+    from assistant_panel import MIN_MAIN_COLUMN_FOR_DOCK_PX
+
     tk_root.deiconify()
     tk_root.geometry("1200x800")
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
@@ -126,16 +128,39 @@ def test_docked_panel_width_and_header_buttons_visible_at_1200x800(tk_root):
     pump_tk(tk_root, steps=30)
     tk_root.update_idletasks()
     slot = ctrl._shell_slot
+    main = tracker._shell_main_column
+    assert slot is not None and main is not None
+    assert int(slot.winfo_width()) == stored_w
+    if ctrl._drawer_mode:
+        assert main.winfo_width() >= MIN_MAIN_COLUMN_FOR_DOCK_PX - 40
+    else:
+        main_right = main.winfo_rootx() + main.winfo_width()
+        slot_left = slot.winfo_rootx()
+        assert main_right <= slot_left + 2
+    ctrl.toggle(open=False)
+
+
+def test_header_buttons_inside_panel_at_280px_width(tk_root):
+    tk_root.deiconify()
+    tk_root.geometry("1200x800")
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    ctrl = install_assistant_panel(tracker)
+    min_w = 280
+    ctrl.store.setdefault("panel", {})["width"] = min_w
+    ctrl.toggle(open=True)
+    if ctrl._shell_slot is not None:
+        ctrl._shell_slot.configure(width=min_w)
+    ctrl._apply_visibility()
+    pump_tk(tk_root, steps=28)
+    tk_root.update_idletasks()
+    slot = ctrl._shell_slot
     assert slot is not None
-    measured = int(slot.winfo_width())
-    assert measured == stored_w, f"panel width {measured} != stored {stored_w}"
-    top_right = tk_root.winfo_rootx() + tk_root.winfo_width()
+    panel_right = slot.winfo_rootx() + slot.winfo_width()
     for key in ("new_btn", "more_btn", "close_btn"):
         btn = ctrl._ui[key]
-        assert btn.winfo_width() > 20, f"{key} width {btn.winfo_width()}"
+        assert btn.winfo_width() >= 8, f"{key} width {btn.winfo_width()}"
         btn_right = btn.winfo_rootx() + btn.winfo_width()
-        assert btn_right <= top_right + 1, f"{key} clipped past window ({btn_right} > {top_right})"
-    assert ctrl._ui["close_btn"].cget("text") == "Close"
+        assert btn_right <= panel_right + 2, f"{key} past panel edge"
     ctrl.toggle(open=False)
 
 
@@ -234,6 +259,35 @@ def test_second_stop_after_new_send_releases_busy(tk_root, monkeypatch):
     assert not ctrl._ui.get("_stop_controls_released")
     ctrl._stop_stream()
     assert not ctrl._busy
+    ctrl.toggle(open=False)
+
+
+def test_start_fresh_keeps_panel_open_in_store(tk_root, monkeypatch):
+    from vault import save_data_file
+
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    save_data_file(
+        tracker.data_path,
+        {"entries": {}, "settings": {}},
+        encrypted=False,
+        passphrase=None,
+    )
+    ctrl = install_assistant_panel(tracker)
+    ctrl.store.setdefault("panel", {})["open"] = True
+    ctrl.store["panel"]["width"] = chat_store.DEFAULT_PANEL_WIDTH
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=8)
+    monkeypatch.setattr("tkinter.messagebox.askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(
+        chat_store,
+        "start_fresh_chat_preserving_corrupt",
+        lambda *a, **k: chat_store.empty_store(),
+    )
+    ctrl._show_chat_recovery_options(tracker.data_path)
+    fresh = ctrl._ui["recovery_start_fresh_btn"]
+    fresh.invoke()
+    pump_tk(tk_root, steps=6)
+    assert ctrl.store.get("panel", {}).get("open") is True
     ctrl.toggle(open=False)
 
 
