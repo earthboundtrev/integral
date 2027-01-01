@@ -374,13 +374,12 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 profiles_module.get_active_profile_id(),
                 on=True,
             )
+            from assistant_chat_store import enable_vault_encryption_for_assistant_chats
+
+            enable_vault_encryption_for_assistant_chats(data_file(), passphrase)
             panel = getattr(tracker, "_assistant_panel", None)
             if panel is not None:
-                panel.persist()
-            else:
-                from assistant_chat_store import reencrypt_plaintext_chats
-
-                reencrypt_plaintext_chats(data_file(), passphrase)
+                panel.reload_for_journal(data_file())
             window.destroy()
             messagebox.showinfo("Enabled", "Vault encryption is now enabled for your journal and workout store.")
         except Exception as exc:  # noqa: BLE001
@@ -439,10 +438,17 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                 )
                 messagebox.showerror("Failed", str(save_err))
                 return
+            from assistant_chat_store import disable_vault_encryption_for_assistant_chats
+
+            unlock = passphrase if encrypted else None
+            disable_vault_encryption_for_assistant_chats(data_file(), unlock)
             tracker.vault_passphrase = None
             from progression.fitness_store_io import configure_fitness_vault
 
             configure_fitness_vault(encryption_enabled=False, passphrase=None)
+            panel = getattr(tracker, "_assistant_panel", None)
+            if panel is not None:
+                panel.reload_for_journal(data_file())
             window.destroy()
             messagebox.showinfo("Disabled", "Vault is off. Journal and workout store saved without encryption.")
         except Exception as exc:  # noqa: BLE001
@@ -553,6 +559,22 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
                     )
                 messagebox.showerror("Failed", detail)
                 return
+            from assistant_chat_store import rewrap_assistant_chats_vault_passphrase
+
+            try:
+                rewrap_assistant_chats_vault_passphrase(data_file(), unlock, new)
+            except Exception as chat_exc:  # noqa: BLE001
+                tracker.vault_passphrase = unlock
+                configure_fitness_vault(encryption_enabled=True, passphrase=unlock)
+                save_err = _save_security_settings()
+                detail = str(chat_exc)
+                if save_err is not None:
+                    detail = f"{detail}\n\nJournal could not be restored to the previous passphrase."
+                messagebox.showerror("Failed", detail)
+                return
+            panel = getattr(tracker, "_assistant_panel", None)
+            if panel is not None:
+                panel.reload_for_journal(data_file())
             messagebox.showinfo("Updated", "Passphrase changed.")
         except Exception as exc:  # noqa: BLE001
             rollback_err = _restore_passphrase_after_failed_change()
@@ -602,7 +624,8 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
     ttk.Label(
         inner,
         text="Chat history is saved per profile on this device. Deleting chat history does not "
-        "remove copies in backups you exported earlier.",
+        "remove copies in backups you exported earlier. Automatic safety copies taken before "
+        "restore or sync do not include chat history.",
         wraplength=500,
         style="Muted.TLabel",
     ).pack(anchor="w", padx=15, pady=(0, 6))

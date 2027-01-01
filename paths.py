@@ -98,6 +98,18 @@ def assistant_chats_file() -> str:
     return assistant_chats_path_for_journal(data_file())
 
 
+def guard_assistant_chats_write_path(path: str) -> None:
+    """Refuse writes/exports when the live assistant chat file is a symlink/junction."""
+    if os.path.basename(path) != ASSISTANT_CHATS_FILE_NAME:
+        return
+    if os.path.islink(path):
+        raise OSError("Assistant chat storage path cannot be a symbolic link.")
+    if sys.platform == "win32":
+        is_junction = getattr(os.path, "isjunction", None)
+        if is_junction is not None and is_junction(path):
+            raise OSError("Assistant chat storage path cannot be a symbolic link.")
+
+
 def running_under_pytest() -> bool:
     """True when the pytest session has marked the process as a test run (#361)."""
     return _env_flag(INTEGRAL_PYTEST_ACTIVE_ENV)

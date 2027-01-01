@@ -63,11 +63,18 @@ class AssistantPanelController:
         self._focus_before: Any = None
         self._drawer_mode = False
         self._destroyed = False
+        self._chat_saves_blocked = False
 
     def reload_for_journal(self, journal_path: str) -> None:
         passphrase = getattr(self.tracker, "vault_passphrase", None)
+        self._chat_saves_blocked = False
         try:
             self.store = chat_store.load_store(journal_path, passphrase)
+        except chat_store.ChatLoadBlockedError:
+            self._chat_saves_blocked = True
+            self._set_status(
+                "Chat history is damaged. Fix recovery before saving new messages."
+            )
         except Exception:  # noqa: BLE001
             self.store = chat_store.empty_store()
         if self._panel_frame is not None and self._panel_frame.winfo_exists():
@@ -78,13 +85,25 @@ class AssistantPanelController:
         encrypted = bool(self.tracker.settings.get("encryption_enabled"))
         passphrase = self.tracker.vault_passphrase
         path = self.tracker.data_path
-        chat_store.save_store(
-            path,
-            self.store,
-            encrypted=encrypted,
-            passphrase=passphrase,
-            rotate_bak=rotate_bak,
-        )
+        if getattr(self, "_chat_saves_blocked", False) or chat_store.chat_saves_blocked(path):
+            self._set_status(
+                "Chat history is damaged. Fix recovery before saving new messages."
+            )
+            return
+        try:
+            chat_store.save_store(
+                path,
+                self.store,
+                encrypted=encrypted,
+                passphrase=passphrase,
+                rotate_bak=rotate_bak,
+            )
+        except (OSError, chat_store.ChatLoadBlockedError, ValueError) as exc:
+            self._set_status(f"Could not save chat history: {exc}")
+            return
+        except Exception:  # noqa: BLE001
+            self._set_status("Could not save chat history.")
+            return
         if purge_after_delete_all:
             chat_store.purge_chat_artifacts(path)
 
@@ -714,7 +733,8 @@ class AssistantPanelController:
         date_part = earliest or "unknown date"
         msg = (
             f"Delete {n} conversation{'s' if n != 1 else ''} since {date_part}? "
-            "This can't be undone. Copies in backups you exported earlier are not deleted."
+            "This can't be undone. Copies in backups you exported earlier are not deleted. "
+            "Automatic safety copies before restore or sync do not include chat."
         )
         ttk.Label(frame, text=msg, wraplength=340).pack(anchor="w", pady=(0, 6))
         entry = ttk.Entry(frame, width=24)

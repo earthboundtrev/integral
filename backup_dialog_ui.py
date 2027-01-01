@@ -2483,6 +2483,7 @@ def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
                         creative_root=creative_projects_dir(),
                         fitness_db_path=_active_fitness_db_path(tracker, require_exists=False),
                         make_copy=False,
+                        vault_passphrase=tracker.vault_passphrase,
                     )
 
                 _begin_restored_apply(

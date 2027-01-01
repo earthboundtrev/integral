@@ -129,6 +129,11 @@ def _import_artifact_path(
 ) -> str | None:
     if filename == storage.DATA_FILE_NAME:
         return _import_journal_path(profile_id, journal_owner_id)
+    if filename == paths.ASSISTANT_CHATS_FILE_NAME:
+        journal = _import_journal_path(profile_id, journal_owner_id)
+        if journal is None:
+            return None
+        return paths.assistant_chats_path_for_journal(journal)
     if filename == "fitness.db":
         return _live_fitness_db_path(profile_id)
     return None
@@ -539,6 +544,7 @@ def _write_profile_files(
         chats_path = paths.assistant_chats_path_for_journal(live_journal)
         arc_chats = f"profiles/{profile_id}/{paths.ASSISTANT_CHATS_FILE_NAME}"
         if os.path.isfile(chats_path):
+            paths.guard_assistant_chats_write_path(chats_path)
             zf.write(chats_path, arc_chats)
             included.append(arc_chats)
     return included

@@ -346,6 +346,7 @@ def write_full_backup(
         if has_fitness:
             zf.write(fitness_db_path, "fitness.db")
         if include_assistant_chats and assistant_chats_path and os.path.isfile(assistant_chats_path):
+            paths.guard_assistant_chats_write_path(assistant_chats_path)
             zf.write(assistant_chats_path, paths.ASSISTANT_CHATS_FILE_NAME)
         zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
     return manifest
@@ -403,6 +404,7 @@ def restore_full_backup(
     creative_root: str | None = None,
     fitness_db_path: str | None = None,
     make_copy: bool = True,
+    vault_passphrase: str | None = None,
 ) -> dict[str, Any]:
     """Restore a full zip backup (data.json + creative/ + optional fitness.db)."""
     import zipfile
@@ -461,34 +463,74 @@ def restore_full_backup(
             if not isinstance(payload, dict):
                 raise ValueError("Backup data.json is not a valid object.")
 
-            restore_backup_to_path(payload, target_data_path, make_copy=make_copy)
+            chats_path = paths.assistant_chats_path_for_journal(target_data_path)
+            journal_rollback: str | None = None
+            chats_rollback: str | None = None
+            if os.path.isfile(target_data_path):
+                journal_rollback = tempfile.mkstemp(suffix=".journal-rollback")[1]
+                shutil.copy2(target_data_path, journal_rollback)
+            if os.path.isfile(chats_path):
+                chats_rollback = tempfile.mkstemp(suffix=".chats-rollback")[1]
+                shutil.copy2(chats_path, chats_rollback)
 
-            os.makedirs(creative_root, exist_ok=True)
-            restored_docs = _install_tree_from_staging(staging_creative, creative_root)
+            try:
+                restore_backup_to_path(payload, target_data_path, make_copy=make_copy)
 
-            fitness_restored = False
-            if staging_fitness and fitness_db_path:
-                os.makedirs(os.path.dirname(fitness_db_path) or ".", exist_ok=True)
-                if make_copy and os.path.exists(fitness_db_path):
-                    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                    shutil.copy2(fitness_db_path, f"{fitness_db_path}.bak-{stamp}")
-                shutil.copy2(staging_fitness, fitness_db_path)
-                fitness_restored = True
+                os.makedirs(creative_root, exist_ok=True)
+                restored_docs = _install_tree_from_staging(staging_creative, creative_root)
 
-            chats_restored = False
-            if staging_chats:
-                from vault import confirmed_live_journal_encrypted
+                fitness_restored = False
+                if staging_fitness and fitness_db_path:
+                    os.makedirs(os.path.dirname(fitness_db_path) or ".", exist_ok=True)
+                    if make_copy and os.path.exists(fitness_db_path):
+                        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                        shutil.copy2(fitness_db_path, f"{fitness_db_path}.bak-{stamp}")
+                    shutil.copy2(staging_fitness, fitness_db_path)
+                    fitness_restored = True
 
-                from assistant_chat_store import install_chats_from_backup
+                chats_restored = False
+                if staging_chats:
+                    from vault import confirmed_live_journal_encrypted
 
-                journal_encrypted = confirmed_live_journal_encrypted(target_data_path)
-                install_chats_from_backup(
-                    staging_chats,
-                    target_data_path,
-                    None,
-                    encrypted=bool(journal_encrypted),
-                )
-                chats_restored = True
+                    from assistant_chat_store import install_chats_from_backup
+
+                    journal_encrypted = confirmed_live_journal_encrypted(target_data_path)
+                    install_chats_from_backup(
+                        staging_chats,
+                        target_data_path,
+                        vault_passphrase,
+                        encrypted=bool(journal_encrypted),
+                    )
+                    chats_restored = True
+            except Exception:
+                if journal_rollback and os.path.isfile(journal_rollback):
+                    if os.path.isfile(target_data_path):
+                        atomic_copy_file(journal_rollback, target_data_path)
+                    else:
+                        shutil.copy2(journal_rollback, target_data_path)
+                elif journal_rollback is None and os.path.isfile(target_data_path):
+                    try:
+                        os.remove(target_data_path)
+                    except OSError:
+                        pass
+                if chats_rollback and os.path.isfile(chats_rollback):
+                    if os.path.isfile(chats_path):
+                        atomic_copy_file(chats_rollback, chats_path)
+                    else:
+                        shutil.copy2(chats_rollback, chats_path)
+                elif chats_rollback is None and os.path.isfile(chats_path):
+                    try:
+                        os.remove(chats_path)
+                    except OSError:
+                        pass
+                raise
+            finally:
+                for snap in (journal_rollback, chats_rollback):
+                    if snap and os.path.isfile(snap):
+                        try:
+                            os.remove(snap)
+                        except OSError:
+                            pass
 
         manifest["restored_creative_files"] = restored_docs
         manifest["restored_fitness"] = fitness_restored
@@ -503,6 +545,7 @@ def restore_backup_file(
     creative_root: str | None = None,
     fitness_db_path: str | None = None,
     make_copy: bool = True,
+    vault_passphrase: str | None = None,
 ) -> dict[str, Any]:
     """Restore from full zip or legacy JSON. Returns a small result dict."""
     if is_full_backup_zip(path):
@@ -512,6 +555,7 @@ def restore_backup_file(
             creative_root=creative_root,
             fitness_db_path=fitness_db_path,
             make_copy=make_copy,
+            vault_passphrase=vault_passphrase,
         )
     backup = load_backup(path)
     restore_backup_to_path(backup, target_data_path, make_copy=make_copy)

@@ -304,6 +304,7 @@ def write_pre_sync_safety_backup(
                 creative_root=creative_root,
                 passphrase=enc_passphrase,
                 app_data_dir=app_data_dir,
+                include_assistant_chats=False,
             )
         except Exception as exc:  # noqa: BLE001
             raise SafetyBackupError(_user_friendly_write_error(exc)) from exc
@@ -416,6 +417,7 @@ def write_pre_restore_safety_backup(
                 creative_root=creative_root,
                 passphrase=enc_passphrase,
                 app_data_dir=app_data_dir,
+                include_assistant_chats=False,
             )
         except Exception as exc:  # noqa: BLE001
             raise SafetyBackupError(_user_friendly_write_error(exc)) from exc

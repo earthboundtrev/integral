@@ -18,6 +18,146 @@ _ROLE_USER = "user"
 _ROLE_ASSISTANT = "assistant"
 
 
+class ChatLoadBlockedError(ValueError):
+    """Chat history must be recovered before new saves are allowed."""
+
+_BLOCKED_CHAT_LOADS: set[str] = set()
+
+
+def _journal_key(journal_path: str) -> str:
+    return os.path.normcase(os.path.normpath(journal_path))
+
+
+def mark_chat_load_blocked(journal_path: str) -> None:
+    _BLOCKED_CHAT_LOADS.add(_journal_key(journal_path))
+
+
+def clear_chat_load_blocked(journal_path: str) -> None:
+    _BLOCKED_CHAT_LOADS.discard(_journal_key(journal_path))
+
+
+def chat_saves_blocked(journal_path: str) -> bool:
+    return _journal_key(journal_path) in _BLOCKED_CHAT_LOADS
+
+
+def assert_chat_save_allowed(journal_path: str) -> None:
+    if chat_saves_blocked(journal_path):
+        raise ChatLoadBlockedError(
+            "Assistant chat history is damaged. Choose a recovery option before saving."
+        )
+
+
+def iter_chat_artifact_paths(journal_path: str) -> list[str]:
+    """All on-disk paths for one profile's assistant chat sidecar (live, bak, held, tmp)."""
+    path = assistant_chats_path_for_journal(journal_path)
+    parent = os.path.dirname(path) or "."
+    base = os.path.basename(path)
+    found: list[str] = []
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        names = []
+    for name in names:
+        if name == base or name.startswith(f"{base}."):
+            found.append(os.path.join(parent, name))
+    if os.path.lexists(path) and path not in found:
+        found.append(path)
+    return found
+
+
+def _finalize_chat_vault_encryption(journal_path: str, passphrase: str) -> None:
+    from vault import (
+        _encrypt_plaintext_bak_if_present,
+        is_encrypted_file,
+        save_temp_path,
+        try_remove_leftover_save_temp,
+    )
+
+    path = assistant_chats_path_for_journal(journal_path)
+    if not os.path.isfile(path):
+        return
+    _encrypt_plaintext_bak_if_present(path, passphrase)
+    try_remove_leftover_save_temp(path)
+    for extra in (f"{path}.bak.plain", save_temp_path(path)):
+        if os.path.lexists(extra):
+            try:
+                os.remove(extra)
+            except OSError:
+                pass
+    if not is_encrypted_file(path):
+        return
+    for artifact in iter_chat_artifact_paths(journal_path):
+        if artifact == path:
+            continue
+        if not os.path.isfile(artifact):
+            continue
+        if not is_encrypted_file(artifact):
+            try:
+                os.remove(artifact)
+            except OSError:
+                pass
+
+
+def enable_vault_encryption_for_assistant_chats(journal_path: str, passphrase: str) -> None:
+    """Encrypt assistant chat history when the vault is enabled (shared entry point)."""
+    from vault import is_encrypted_file, load_data_file
+
+    if not passphrase:
+        raise ValueError("Passphrase required to encrypt assistant chat history.")
+    path = assistant_chats_path_for_journal(journal_path)
+    if not os.path.isfile(path):
+        return
+    if is_encrypted_file(path):
+        load_data_file(path, passphrase)
+        _finalize_chat_vault_encryption(journal_path, passphrase)
+        return
+    store = load_store(journal_path, None)
+    save_store(journal_path, store, encrypted=True, passphrase=passphrase)
+    _finalize_chat_vault_encryption(journal_path, passphrase)
+    if assistant_has_plaintext_artifacts(journal_path):
+        raise OSError("Assistant chat encryption did not finish.")
+
+
+def disable_vault_encryption_for_assistant_chats(
+    journal_path: str, passphrase: str | None
+) -> None:
+    """Decrypt assistant chat history when the vault is turned off."""
+    path = assistant_chats_path_for_journal(journal_path)
+    if not os.path.isfile(path):
+        return
+    from vault import is_encrypted_file
+
+    if not is_encrypted_file(path):
+        return
+    store = load_store(journal_path, passphrase)
+    save_store(
+        journal_path,
+        store,
+        encrypted=False,
+        passphrase=None,
+        allow_plaintext_downgrade=True,
+    )
+    purge_chat_artifacts(journal_path)
+
+
+def rewrap_assistant_chats_vault_passphrase(
+    journal_path: str, old_passphrase: str, new_passphrase: str
+) -> None:
+    """Re-encrypt assistant chat bytes (live + backup) with a new vault passphrase."""
+    path = assistant_chats_path_for_journal(journal_path)
+    if not os.path.isfile(path):
+        return
+    store = load_store(journal_path, old_passphrase)
+    save_store(
+        journal_path,
+        store,
+        encrypted=True,
+        passphrase=new_passphrase,
+        rotate_bak=True,
+    )
+    _finalize_chat_vault_encryption(journal_path, new_passphrase)
+
+
 def empty_store() -> dict[str, Any]:
     return {
         "schema_version": CHAT_STORE_SCHEMA_VERSION,
@@ -285,6 +425,7 @@ def load_store(
     passphrase: str | None,
     *,
     on_recovery_prompt: Callable[[str, str], bool] | None = None,
+    on_both_corrupt_prompt: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     from vault import (
         VaultPassphraseError,
@@ -293,18 +434,23 @@ def load_store(
 
     path = assistant_chats_path_for_journal(journal_path)
     if not os.path.isfile(path):
+        clear_chat_load_blocked(journal_path)
         return empty_store()
     try:
         raw = load_data_file_with_recovery(
             path,
             passphrase,
             on_recovery_prompt=_recovery_prompt_factory(on_recovery_prompt),
-            on_both_corrupt_prompt=lambda: False,
+            on_both_corrupt_prompt=on_both_corrupt_prompt
+            if on_both_corrupt_prompt is not None
+            else (lambda: False),
         )
     except VaultPassphraseError:
         raise
-    except ValueError:
-        return empty_store()
+    except ValueError as exc:
+        mark_chat_load_blocked(journal_path)
+        raise ChatLoadBlockedError(str(exc)) from exc
+    clear_chat_load_blocked(journal_path)
     return normalize_store(raw)
 
 
@@ -317,9 +463,12 @@ def save_store(
     allow_plaintext_downgrade: bool = False,
     rotate_bak: bool = False,
 ) -> None:
+    import paths
     from vault import allow_plaintext_journal_downgrade, save_data_file
 
+    assert_chat_save_allowed(journal_path)
     path = assistant_chats_path_for_journal(journal_path)
+    paths.guard_assistant_chats_write_path(path)
     payload = normalize_store(store)
     ctx = (
         allow_plaintext_journal_downgrade()
@@ -333,7 +482,7 @@ def save_store(
 
 
 def purge_chat_artifacts(journal_path: str) -> None:
-    """Remove assistant chat ``.tmp`` / mismatched ``.bak`` after delete-all (#239)."""
+    """Remove assistant chat backup/temp/held copies after delete-all (#239)."""
     from vault import (
         confirmed_live_journal_encrypted,
         is_encrypted_file,
@@ -345,22 +494,29 @@ def purge_chat_artifacts(journal_path: str) -> None:
     retry_journal_save_artifact_cleanup(path)
     try_remove_leftover_save_temp(path)
     live_encrypted = confirmed_live_journal_encrypted(path)
-    if live_encrypted is None:
-        return
-    for suffix in (".bak",):
-        bak = f"{path}{suffix}"
-        if not os.path.isfile(bak):
+    for artifact in iter_chat_artifact_paths(journal_path):
+        if artifact == path:
             continue
-        if live_encrypted and not is_encrypted_file(bak):
-            try:
-                os.remove(bak)
-            except OSError:
-                pass
-        if not live_encrypted and is_encrypted_file(bak):
-            try:
-                os.remove(bak)
-            except OSError:
-                pass
+        if not os.path.lexists(artifact):
+            continue
+        if live_encrypted is not None:
+            enc = is_encrypted_file(artifact)
+            if live_encrypted and not enc:
+                try:
+                    os.remove(artifact)
+                except OSError:
+                    pass
+                continue
+            if not live_encrypted and enc:
+                try:
+                    os.remove(artifact)
+                except OSError:
+                    pass
+                continue
+        try:
+            os.remove(artifact)
+        except OSError:
+            pass
 
 
 def install_chats_from_backup(
@@ -372,23 +528,31 @@ def install_chats_from_backup(
     current_store: dict[str, Any] | None = None,
 ) -> None:
     """Merge restored chat data with live tombstones (#239)."""
-    from vault import load_data_file
+    from vault import PassphraseRequiredError, is_encrypted_file, load_data_file
+
+    staged_encrypted = is_encrypted_file(staged_path)
+    if staged_encrypted and not encrypted:
+        raise ValueError("Encrypted assistant chat backup requires the vault to be on.")
+    if staged_encrypted and not passphrase:
+        raise PassphraseRequiredError("Passphrase required to restore encrypted assistant chats.")
 
     if current_store is None:
         chats_path = assistant_chats_path_for_journal(journal_path)
         if os.path.isfile(chats_path):
             try:
                 current_store = load_store(journal_path, passphrase)
+            except ChatLoadBlockedError:
+                current_store = empty_store()
             except Exception:  # noqa: BLE001
                 current_store = empty_store()
         else:
             current_store = empty_store()
-    try:
+    if staged_encrypted:
         restored_raw = load_data_file(staged_path, passphrase)
-    except Exception:  # noqa: BLE001
-        with open(staged_path, encoding="utf-8") as handle:
-            import json
+    else:
+        import json
 
+        with open(staged_path, encoding="utf-8") as handle:
             restored_raw = json.load(handle)
     merged = merge_store_after_restore(current_store, normalize_store(restored_raw))
     save_store(
@@ -409,8 +573,7 @@ def reencrypt_plaintext_chats(journal_path: str, passphrase: str | None) -> bool
     if not os.path.isfile(path) or is_encrypted_file(path):
         return True
     try:
-        store = load_store(journal_path, None)
-        save_store(journal_path, store, encrypted=True, passphrase=passphrase)
+        enable_vault_encryption_for_assistant_chats(journal_path, passphrase)
     except Exception:  # noqa: BLE001
         return False
     return is_encrypted_file(path)
