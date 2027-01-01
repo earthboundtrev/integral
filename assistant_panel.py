@@ -50,21 +50,6 @@ _LOCAL_COACH_SYSTEM = (
 )
 
 
-def _streaming_reply_anchor(transcript: Any) -> str:
-    """Index where the in-progress assistant reply begins (Tk END quirk)."""
-    import tkinter as tk
-
-    end = transcript.index(tk.END)
-    line_s, col_s = end.split(".")
-    line, col = int(line_s), int(col_s)
-    if col == 0 and line > 1:
-        prev = f"{line - 1}.0"
-        tail = transcript.get(prev, end)
-        if tail in ("", "\n"):
-            return prev
-    return end
-
-
 class AssistantPanelController:
     """Manages docked panel state, persistence hooks, and streaming."""
 
@@ -296,11 +281,26 @@ class AssistantPanelController:
                     self._shell_slot.place_forget()
                 except Exception:  # noqa: BLE001
                     pass
-            width = int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH))
-            if self._shell_slot is not None:
-                self._shell_slot.pack(side="right", fill="y")
+            width = max(280, int(self.store.get("panel", {}).get("width", chat_store.DEFAULT_PANEL_WIDTH)))
+            main = getattr(self.tracker, "_shell_main_column", None)
+            slot = self._shell_slot
+            if slot is not None and main is not None:
                 try:
-                    self._shell_slot.configure(width=width)
+                    main.pack_forget()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    slot.pack(side="right", fill="y", expand=False)
+                    slot.pack_propagate(False)
+                    slot.configure(width=width)
+                    main.pack(side="left", fill="both", expand=True)
+                except Exception:  # noqa: BLE001
+                    pass
+            elif slot is not None:
+                try:
+                    slot.pack(side="right", fill="y", expand=False)
+                    slot.pack_propagate(False)
+                    slot.configure(width=width)
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -713,9 +713,7 @@ class AssistantPanelController:
                     transcript.mark_unset(STREAM_REPLY_MARK)
             except tk.TclError:
                 pass
-        self._ui.pop("_stream_marker", None)
         self._ui.pop("_stream_mark_active", None)
-        self._ui.pop("_stream_start", None)
 
     def _finish_stream_ui(self, *, status: str | None = "Ready.") -> None:
         self._clear_stream_transcript_mark()
@@ -901,14 +899,11 @@ class AssistantPanelController:
         try:
             transcript.configure(state=tk.NORMAL)
             if not self._ui.get("_stream_mark_active"):
-                reply_start = _streaming_reply_anchor(transcript)
-                transcript.mark_set(STREAM_REPLY_MARK, reply_start)
+                transcript.mark_set(STREAM_REPLY_MARK, "end-1c")
                 transcript.mark_gravity(STREAM_REPLY_MARK, "left")
-                self._ui["_stream_start"] = reply_start
                 self._ui["_stream_mark_active"] = True
-            reply_start = str(self._ui["_stream_start"])
-            transcript.delete(reply_start, tk.END)
-            transcript.insert(reply_start, text + "\n", (bot_tag,))
+            transcript.delete(STREAM_REPLY_MARK, "end-1c")
+            transcript.insert("end-1c", text + "\n", (bot_tag,))
             transcript.configure(state=tk.DISABLED)
             transcript.see(tk.END)
         except tk.TclError:
@@ -938,8 +933,8 @@ class AssistantPanelController:
         )
         msg_lbl.pack(anchor="w", pady=(0, 6))
         self._ui["confirm_msg_lbl"] = msg_lbl
-        row = ttk.Frame(frame)
-        row.pack(anchor="w")
+        btn_col = ttk.Frame(frame)
+        btn_col.pack(anchor="w", fill=tk.X)
         passphrase = getattr(self.tracker, "vault_passphrase", None)
         encrypted = bool(self.tracker.settings.get("encryption_enabled"))
 
@@ -979,8 +974,12 @@ class AssistantPanelController:
             self._set_status("Started a fresh chat history.")
 
         if chat_store.chat_backup_is_readable(journal_path, passphrase):
-            ttk.Button(row, text="Restore from backup", command=do_restore).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(row, text="Start fresh…", command=do_start_fresh).pack(side=tk.LEFT)
+            ttk.Button(btn_col, text="Restore from backup", command=do_restore).pack(
+                anchor="w", pady=(0, 4)
+            )
+        fresh_btn = ttk.Button(btn_col, text="Start fresh…", command=do_start_fresh)
+        fresh_btn.pack(anchor="w")
+        self._ui["recovery_start_fresh_btn"] = fresh_btn
 
     def _show_delete_conversation_confirm(self) -> None:
         import tkinter as tk

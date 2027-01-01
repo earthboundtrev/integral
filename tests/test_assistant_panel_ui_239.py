@@ -115,52 +115,73 @@ def test_header_controls_use_plain_labels(tk_root):
     ctrl.toggle(open=False)
 
 
-def test_header_buttons_fully_visible_at_minimum_panel_width(tk_root):
+def test_docked_panel_width_and_header_buttons_visible_at_1200x800(tk_root):
+    tk_root.deiconify()
     tk_root.geometry("1200x800")
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     ctrl = install_assistant_panel(tracker)
-    min_w = chat_store.DEFAULT_PANEL_WIDTH
-    ctrl.store.setdefault("panel", {})["width"] = min_w
+    stored_w = chat_store.DEFAULT_PANEL_WIDTH
+    ctrl.store.setdefault("panel", {})["width"] = stored_w
     ctrl.toggle(open=True)
-    if ctrl._shell_slot is not None:
-        ctrl._shell_slot.configure(width=min_w)
-    pump_tk(tk_root, steps=24)
+    pump_tk(tk_root, steps=30)
     tk_root.update_idletasks()
-    header = ctrl._ui["panel_body"].winfo_children()[0]
-    header_left = header.winfo_rootx()
-    header_right = header_left + header.winfo_width()
+    slot = ctrl._shell_slot
+    assert slot is not None
+    measured = int(slot.winfo_width())
+    assert measured == stored_w, f"panel width {measured} != stored {stored_w}"
+    top_right = tk_root.winfo_rootx() + tk_root.winfo_width()
     for key in ("new_btn", "more_btn", "close_btn"):
         btn = ctrl._ui[key]
-        assert btn.winfo_width() > 0, f"{key} has zero width"
-        left = btn.winfo_rootx()
-        right = left + btn.winfo_width()
-        assert left >= header_left - 2, f"{key} clipped left"
-        assert right <= header_right + 2, f"{key} clipped right"
+        assert btn.winfo_width() > 20, f"{key} width {btn.winfo_width()}"
+        btn_right = btn.winfo_rootx() + btn.winfo_width()
+        assert btn_right <= top_right + 1, f"{key} clipped past window ({btn_right} > {top_right})"
+    assert ctrl._ui["close_btn"].cget("text") == "Close"
     ctrl.toggle(open=False)
 
 
-def test_streaming_reply_replaces_wrapped_chunks_exactly_once(tk_root):
+def test_recovery_start_fresh_button_shows_full_label(tk_root):
+    tk_root.deiconify()
+    tk_root.geometry("1200x800")
     tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
     ctrl = install_assistant_panel(tracker)
+    ctrl.store.setdefault("panel", {})["width"] = chat_store.DEFAULT_PANEL_WIDTH
     ctrl.toggle(open=True)
-    pump_tk(tk_root, steps=6)
+    ctrl._show_chat_recovery_options(tracker.data_path)
+    pump_tk(tk_root, steps=24)
+    tk_root.update_idletasks()
+    fresh = ctrl._ui.get("recovery_start_fresh_btn")
+    assert fresh is not None
+    assert fresh.cget("text") == "Start fresh…"
+    assert fresh.winfo_reqwidth() > 60
+    ctrl.toggle(open=False)
+
+
+def test_streaming_reply_token_count_one_after_each_chunk(tk_root):
     import tkinter as tk
 
     from assistant_panel import STREAM_REPLY_MARK
 
+    tracker = personal_dev_tracker.PersonalDevelopmentTracker(tk_root)
+    ctrl = install_assistant_panel(tracker)
+    ctrl.toggle(open=True)
+    pump_tk(tk_root, steps=6)
     transcript = ctrl._ui["transcript"]
     transcript.configure(state=tk.NORMAL, width=12, wrap=tk.WORD)
-    chunks = ["alpha " * 20, "alpha beta " * 25, "alpha beta gamma " * 28]
-    for chunk in chunks:
-        ctrl._append_streaming_assistant(chunk)
-    final = chunks[-1].strip()
-    start = ctrl._ui.get("_stream_start", STREAM_REPLY_MARK)
-    segment = transcript.get(start, "end-1c").strip()
-    assert segment == final
-    body = transcript.get("1.0", "end-1c").strip()
-    assert body == final
-    assert body.count("alpha") == final.count("alpha")
-    assert STREAM_REPLY_MARK in transcript.mark_names()
+    user_tag, _ = ctrl._ui.get("tags", ("assistant_user", "assistant_bot"))
+    transcript.insert("1.0", "user line\n", (user_tag,))
+    transcript.configure(state=tk.DISABLED)
+    chunks = [
+        "ALPHA",
+        "ALPHA BRAVO",
+        "ALPHA BRAVO CHARLIE",
+        "ALPHA BRAVO CHARLIE DELTA",
+    ]
+    wrapped = ["ALPHA " * 15, "ALPHA BRAVO " * 15, "ALPHA BRAVO CHARLIE " * 15, "ALPHA BRAVO CHARLIE DELTA " * 15]
+    for chunk, wrapped_chunk in zip(chunks, wrapped):
+        ctrl._append_streaming_assistant(wrapped_chunk.strip())
+        reply = transcript.get(STREAM_REPLY_MARK, "end-1c").strip()
+        assert reply == wrapped_chunk.strip()
+        assert reply.count("ALPHA") == 15, f"step {chunk!r}: got {reply.count('ALPHA')} ALPHAs"
     ctrl.toggle(open=False)
 
 
