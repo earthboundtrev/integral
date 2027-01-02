@@ -1,0 +1,18 @@
+{
+  "vector_id": "crypto_roundtrip_001",
+  "passphrase": "sync-vector-passphrase",
+  "salt_hex": "00112233445566778899aabbccddeeff",
+  "inner_sync_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "88888888-8888-8888-8888-888888888888",
+    "exported_at": "2026-06-08T12:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected_outer_magic": "INTGRBAK",
+  "expected_kdf_iterations": 600000
+}

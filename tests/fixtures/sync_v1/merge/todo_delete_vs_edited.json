@@ -1,0 +1,73 @@
+{
+  "case_id": "todo_delete_vs_edited",
+  "description": "Todo removed on incoming but edited locally vs base; keep edited copy.",
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": [
+        {
+          "id": "cc22dd",
+          "text": "task",
+          "done": false,
+          "work_date": "2026-06-09",
+          "category": "Money/Freedom",
+          "completed_at": ""
+        }
+      ]
+    }
+  },
+  "base_record_hashes": {
+    "todo:cc22dd": "402205ad716fdb033f625f1b2fe3814ddc2258b68743cf3796b4c69acbecd416"
+  },
+  "local": {
+    "entries": {},
+    "todos": {
+      "items": [
+        {
+          "id": "cc22dd",
+          "text": "edited task",
+          "done": false,
+          "work_date": "2026-06-09",
+          "category": "Money/Freedom",
+          "completed_at": ""
+        }
+      ]
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "99999999-9999-9999-9999-999999999999",
+    "exported_at": "2026-06-09T12:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": [
+      {
+        "id": "ex0001",
+        "name": "Phone filler",
+        "source_book": "custom",
+        "family": "push",
+        "mastery_criteria": {},
+        "metadata": {}
+      }
+    ]
+  },
+  "expected": {
+    "result": "merged",
+    "todos": {
+      "items": [
+        {
+          "id": "cc22dd",
+          "text": "edited task",
+          "done": false,
+          "work_date": "2026-06-09",
+          "category": "Money/Freedom",
+          "completed_at": ""
+        }
+      ]
+    },
+    "sync_conflicts_new": 0
+  }
+}

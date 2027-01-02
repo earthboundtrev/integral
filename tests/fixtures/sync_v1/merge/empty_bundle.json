@@ -1,0 +1,63 @@
+{
+  "case_id": "empty_bundle",
+  "description": "No records in bundle; must no-op.",
+  "base": {
+    "entries": {
+      "2026-06-05": {
+        "Body & Presence": {
+          "rating": 4,
+          "checklist": {},
+          "metrics": {},
+          "notes": "keep"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
+  "base_record_hashes": {
+    "day:2026-06-05:Body & Presence": "884d7777b34a233ccaae9128348947e22409f38ccabf55871aabdfe338a2409c"
+  },
+  "local": {
+    "entries": {
+      "2026-06-05": {
+        "Body & Presence": {
+          "rating": 4,
+          "checklist": {},
+          "metrics": {},
+          "notes": "keep"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "55555555-5555-5555-5555-555555555555",
+    "exported_at": "2026-06-05T12:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {
+      "2026-06-05": {
+        "Body & Presence": {
+          "rating": 4,
+          "checklist": {},
+          "metrics": {},
+          "notes": "keep"
+        }
+      }
+    },
+    "sync_conflicts_new": 0,
+    "noop": true
+  }
+}

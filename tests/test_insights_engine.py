@@ -120,7 +120,7 @@ class TestInsights(unittest.TestCase):
                 "metrics": defaults["Body & Presence"]["metrics"],
             }
         }
-        merged = PersonalDevelopmentTracker.merge_categories_with_defaults(tracker, stored)
+        merged, _changed = PersonalDevelopmentTracker.merge_categories_with_defaults(tracker, stored)
         body_checklist = merged["Body & Presence"]["checklist"]
         self.assertIn("Completed movement/exercise", body_checklist)
         self.assertIn("Prioritized sleep or recovery", body_checklist)
@@ -131,7 +131,7 @@ class TestInsights(unittest.TestCase):
         defaults = PersonalDevelopmentTracker.get_default_categories(tracker)
         tracker.get_default_categories.return_value = defaults
         stored = {"Body & Presence": defaults["Body & Presence"]}
-        merged = PersonalDevelopmentTracker.merge_categories_with_defaults(tracker, stored)
+        merged, _changed = PersonalDevelopmentTracker.merge_categories_with_defaults(tracker, stored)
         self.assertIn("What You Have Eaten", merged)
         self.assertEqual(len(merged), len(defaults))
 

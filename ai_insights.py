@@ -3,13 +3,51 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 import journal
+from ollama_failures import (
+    OllamaCancelled,
+    OllamaConnectionLost,
+    OllamaEmptyResponse,
+    OllamaFailureKind,
+    is_connect_failure,
+    ollama_failure_message,
+    ollama_failure_runtime_error,
+    user_message_for_failure,
+)
+from ollama_client import (
+    DEFAULT_KEEP_ALIVE,
+    DEFAULT_MODEL,
+    DEFAULT_OLLAMA_HOST,
+    abort_ollama_chat_stream,
+    apply_assistant_settings,
+    ensure_remote_host_confirmed,
+    get_ollama_client,
+    insight_header_lines,
+    list_installed_models,
+    normalize_assistant_settings,
+    ollama_chat,
+    remote_confirmation_message,
+    remote_host_requires_confirmation,
+    start_ollama_daemon,
+)
 from theme import style_text_widget
+from tk_worker import DeliveryGate, get_bridge, post_to_ui
 
-DEFAULT_MODEL = "llama3.2:3b"
+INSIGHT_STREAM_THINKING_DELAY_MS = 180
+INSIGHT_STATUS_WRITING = "Writing insight… (Esc or Stop to end)"
+INSIGHT_STATUS_STOPPED = "Stopped. Partial answer kept."
+INSIGHT_STOP_BTN_TEXT = "Stop"
+INSIGHT_THINKING_LINE = "Thinking…"
+INSIGHT_JUMP_LATEST_LABEL = "Jump to latest ↓"
+INSIGHT_CONNECTION_BANNER = (
+    "Connection to Ollama lost. The partial answer is kept below."
+)
+INSIGHT_THINKING_TAG = "thinking"
+
 MAX_NOTE_CHARS = 140
 MAX_JOURNAL_EXCERPTS = 4
 MAX_JOURNAL_CHARS = 200
@@ -190,6 +228,102 @@ INSIGHT_KINDS: dict[str, dict[str, str | int]] = {
 
 INSIGHT_KIND_ORDER = list(INSIGHT_KINDS.keys())
 PERIOD_DAY_OPTIONS = ("1", "7", "30")
+
+_warmup_session_started = False
+_warmup_session_lock = threading.Lock()
+
+
+@dataclass
+class InsightStreamControl:
+    """Per-request cancel gate for streaming insight (#237)."""
+
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    gate: DeliveryGate = field(default_factory=DeliveryGate)
+    active_stream: Any | None = None
+    stream_client: Any | None = None
+    stream_handle: Any | None = None
+
+    def reset(self) -> None:
+        # New event so an in-flight worker keeps its stopped flag; follow-up gets a fresh gate.
+        self.cancel_event = threading.Event()
+        self.gate = DeliveryGate()
+        self.active_stream = None
+        self.stream_client = None
+        self.stream_handle = None
+
+    def request_stop(self, _root: tk.Misc | None = None) -> None:
+        self.cancel_event.set()
+        self.gate.cancel()
+        abort_ollama_chat_stream(
+            self.active_stream,
+            self.stream_client,
+            stream_handle=self.stream_handle,
+        )
+
+
+def reset_assistant_warmup_for_tests() -> None:
+    """Allow warm-up to run again (tests only)."""
+    global _warmup_session_started
+    with _warmup_session_lock:
+        _warmup_session_started = False
+
+
+def notify_assistant_panel_visible(
+    root,
+    *,
+    settings: dict[str, Any],
+    set_status: Callable[[str], None],
+    may_update_status: Callable[[], bool] | None = None,
+) -> None:
+    """Start at most one background Ollama warm-up per app session when the panel is shown."""
+    global _warmup_session_started
+    if not ollama_installed():
+        return
+    assistant = normalize_assistant_settings({"assistant": settings})
+    if remote_host_requires_confirmation(
+        assistant["host"],
+        assistant.get("confirmed_remote_hosts"),
+    ):
+        return
+
+    with _warmup_session_lock:
+        if _warmup_session_started:
+            return
+        _warmup_session_started = True
+
+    get_bridge(root)
+
+    host = assistant["host"]
+    model = assistant["model"]
+    keep_alive = assistant["keep_alive"]
+    confirmed = assistant.get("confirmed_remote_hosts")
+
+    def worker() -> None:
+        status_message = "Ready."
+        try:
+            ensure_remote_host_confirmed(host, confirmed)
+            client = get_ollama_client(host)
+            ollama_chat(
+                client,
+                model=model,
+                messages=[{"role": "user", "content": "."}],
+                keep_alive=keep_alive,
+                host=host,
+            )
+        except Exception as exc:  # noqa: BLE001
+            status_message = ollama_failure_message(exc, model=model)
+
+        def apply() -> None:
+            if may_update_status is not None and not may_update_status():
+                return
+            try:
+                set_status(status_message)
+            except Exception:  # noqa: BLE001 — Tcl if widget destroyed
+                pass
+
+        post_to_ui(root, apply)
+
+    start_ollama_daemon(worker, name="ollama-warmup")
 
 
 def ollama_installed() -> bool:
@@ -425,46 +559,72 @@ def fetch_insight(
     kind: str = "weekly_review",
     days: int = 7,
     model: str = DEFAULT_MODEL,
+    host: str = DEFAULT_OLLAMA_HOST,
+    keep_alive: str = DEFAULT_KEEP_ALIVE,
+    confirmed_remote_hosts: list[str] | None = None,
+    on_chunk: Callable[[str], None] | None = None,
+    stream_control: InsightStreamControl | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> str:
     """Blocking Ollama call. Run off the UI thread."""
-    if not ollama_installed():
-        raise RuntimeError(
-            "The ollama package is not installed.\n\n"
-            "Install with: pip install ollama\n"
-            "Then install Ollama from https://ollama.com and run:\n"
-            f"  ollama pull {model}"
-        )
+    resolved_model = (model or "").strip() or DEFAULT_MODEL
 
-    from ollama import chat
+    if not ollama_installed():
+        raise ollama_failure_runtime_error(ImportError("ollama"), model=resolved_model)
+
+    ensure_remote_host_confirmed(host, confirmed_remote_hosts)
 
     try:
-        response = chat(model=model, messages=build_chat_messages(context, kind=kind, days=days))
+        client = get_ollama_client(host)
+
+        opened_stream: Any | None = None
+        opened_client: Any | None = None
+        opened_handle: Any | None = None
+
+        def _on_stream_open(stream: Any, dedicated_client: Any, handle: Any) -> None:
+            nonlocal opened_stream, opened_client, opened_handle
+            opened_stream = stream
+            opened_client = dedicated_client
+            opened_handle = handle
+            if stream_control is not None:
+                stream_control.active_stream = stream
+                stream_control.stream_client = dedicated_client
+                stream_control.stream_handle = handle
+
+        resolved_cancel = cancel_event
+        if resolved_cancel is None and stream_control is not None:
+            resolved_cancel = stream_control.cancel_event
+        try:
+            response = ollama_chat(
+                client,
+                model=resolved_model,
+                messages=build_chat_messages(context, kind=kind, days=days),
+                host=host,
+                keep_alive=keep_alive,
+                on_chunk=on_chunk,
+                cancel_event=resolved_cancel,
+                on_stream_open=_on_stream_open if stream_control is not None else None,
+            )
+        finally:
+            if stream_control is not None:
+                if stream_control.active_stream is opened_stream:
+                    stream_control.active_stream = None
+                if stream_control.stream_client is opened_client:
+                    stream_control.stream_client = None
+                if stream_control.stream_handle is opened_handle:
+                    stream_control.stream_handle = None
+    except OllamaCancelled:
+        raise
+    except OllamaConnectionLost:
+        raise
     except Exception as exc:  # noqa: BLE001
-        raise _friendly_ollama_error(exc, model) from exc
+        raise ollama_failure_runtime_error(exc, model=resolved_model) from exc
 
     message = response.get("message") or {}
     content = (message.get("content") or "").strip()
     if not content:
-        raise RuntimeError("Ollama returned an empty response. Try again or choose a different model.")
+        raise ollama_failure_runtime_error(OllamaEmptyResponse(), model=resolved_model)
     return content
-
-
-def _friendly_ollama_error(exc: Exception, model: str) -> RuntimeError:
-    text = str(exc).lower()
-    if "connection" in text or "refused" in text or "connect" in text:
-        return RuntimeError(
-            "Cannot reach Ollama on localhost.\n\n"
-            "1. Start the Ollama app (or run `ollama serve`)\n"
-            f"2. Pull a small model: ollama pull {model}\n"
-            "3. Try again"
-        )
-    if "not found" in text and "model" in text:
-        return RuntimeError(
-            f"Model '{model}' is not available.\n\n"
-            f"Run: ollama pull {model}\n"
-            "Then try again."
-        )
-    return RuntimeError(f"Ollama error: {exc}")
 
 
 def run_insight_async(
@@ -477,13 +637,33 @@ def run_insight_async(
     days: int,
     kind: str,
     model: str,
+    host: str = DEFAULT_OLLAMA_HOST,
+    keep_alive: str = DEFAULT_KEEP_ALIVE,
+    confirmed_remote_hosts: list[str] | None = None,
     on_start: Callable[[], None] | None = None,
+    on_chunk: Callable[[str], None] | None = None,
+    on_connection_lost: Callable[[str], None] | None = None,
     on_success: Callable[[str], None],
     on_error: Callable[[str], None],
+    stream_control: InsightStreamControl | None = None,
 ) -> None:
     """Gather context and call Ollama on a background thread."""
 
     def worker() -> None:
+        gate = stream_control.gate if stream_control is not None else DeliveryGate()
+        cancel_event = (
+            stream_control.cancel_event if stream_control is not None else None
+        )
+
+        def chunk_from_worker(text: str) -> None:
+            if on_chunk is None:
+                return
+
+            def deliver() -> None:
+                gate.deliver(lambda chunk=text: on_chunk(chunk))
+
+            post_to_ui(root, deliver)
+
         try:
             context = collect_recent_context(
                 entries,
@@ -492,17 +672,56 @@ def run_insight_async(
                 fitness_settings=fitness_settings,
                 days=days,
             )
+            if cancel_event is not None and cancel_event.is_set():
+                return
             if not context.strip():
                 raise RuntimeError("No recent data to analyze. Log a few days first.")
-            result = fetch_insight(context, kind=kind, days=days, model=model)
-            root.after(0, lambda: on_success(result))
-        except Exception as exc:  # noqa: BLE001
-            message = str(exc)
-            root.after(0, lambda: on_error(message))
+            text = fetch_insight(
+                context,
+                kind=kind,
+                days=days,
+                model=model,
+                host=host,
+                keep_alive=keep_alive,
+                confirmed_remote_hosts=confirmed_remote_hosts,
+                on_chunk=chunk_from_worker if on_chunk is not None else None,
+                stream_control=stream_control,
+                cancel_event=cancel_event,
+            )
+        except OllamaCancelled:
+            return
+        except OllamaConnectionLost as exc:
+            partial = exc.partial_text
 
+            def deliver_lost() -> None:
+                gate.deliver(lambda: on_connection_lost(partial) if on_connection_lost else None)
+
+            post_to_ui(root, deliver_lost)
+            return
+        except BaseException as exc:
+            captured = exc
+
+            def deliver_err() -> None:
+                gate.deliver(
+                    lambda: (
+                        on_error(str(captured.args[0]))
+                        if isinstance(captured, RuntimeError) and captured.args
+                        else on_error(ollama_failure_message(captured, model=model))
+                    )
+                )
+
+            post_to_ui(root, deliver_err)
+            return
+
+        def deliver_ok() -> None:
+            gate.deliver(lambda: on_success(text))
+
+        post_to_ui(root, deliver_ok)
+
+    get_bridge(root)
     if on_start:
         on_start()
-    threading.Thread(target=worker, daemon=True).start()
+    start_ollama_daemon(worker, name="ollama-insight")
 
 
 def mount_insight_panel(
@@ -514,28 +733,54 @@ def mount_insight_panel(
     journal_data: dict | None = None,
     fitness_settings: dict | None = None,
     default_days: int = 7,
+    app_settings: dict | None = None,
+    on_assistant_settings_changed: Callable[[dict], None] | None = None,
+    visibility_warmup: Literal["off", "signal"] = "off",
 ):
     """Classic Tkinter panel: options, status, scrollable result. Returns primary action button."""
     import tkinter as tk
     from tkinter import scrolledtext, ttk
 
+    assistant_state = {"settings": normalize_assistant_settings(app_settings)}
+
+    host = assistant_state["settings"]["host"]
+    subtitle, remote_warning = insight_header_lines(
+        host,
+        saved_model=assistant_state["settings"]["model"],
+    )
+
     header = ttk.Frame(parent, padding=(12, 10, 12, 6))
     header.pack(fill=tk.X)
     ttk.Label(header, text="Local AI Insight", font=("Helvetica", 13, "bold")).pack(anchor="w")
-    ttk.Label(
+    ttk.Label(header, text=subtitle, style="Muted.TLabel", wraplength=900).pack(anchor="w", pady=(4, 0))
+    remote_warn_lbl = ttk.Label(
         header,
-        text="Private coaching-style review via Ollama on this machine. No cloud, no embeddings.",
-        style="Muted.TLabel",
+        text=remote_warning or "",
+        foreground=theme.get("streak", "#D97706"),
         wraplength=900,
-    ).pack(anchor="w", pady=(4, 0))
+    )
+    if remote_warning:
+        remote_warn_lbl.pack(anchor="w", pady=(4, 0))
 
     controls = ttk.Frame(parent, padding=(12, 0, 12, 8))
     controls.pack(fill=tk.X)
 
-    days_var = tk.StringVar(value=str(default_days))
+    confirm_holder = ttk.Frame(parent, padding=(12, 0, 12, 6))
+    confirm_bar: tk.Frame | None = None
+
+    def persist_assistant(patch: dict) -> None:
+        base_settings = dict(app_settings or {})
+        base_settings["assistant"] = assistant_state["settings"]
+        merged = apply_assistant_settings(base_settings, patch)
+        assistant_state["settings"] = merged["assistant"]
+        if on_assistant_settings_changed is not None:
+            on_assistant_settings_changed({"assistant": assistant_state["settings"]})
+
+    days_var = tk.StringVar(parent, value=str(default_days))
     default_kind = "day_scanner" if default_days == 1 else "weekly_review"
-    kind_var = tk.StringVar(value=str(INSIGHT_KINDS[default_kind]["label"]))
-    model_var = tk.StringVar(value=DEFAULT_MODEL)
+    kind_var = tk.StringVar(parent, value=str(INSIGHT_KINDS[default_kind]["label"]))
+    saved_model = assistant_state["settings"]["model"]
+    model_var = tk.StringVar(parent, value=saved_model)
 
     ttk.Label(controls, text="Period").pack(side=tk.LEFT)
     days_combo = ttk.Combobox(
@@ -546,6 +791,7 @@ def mount_insight_panel(
         state="readonly",
     )
     days_combo.pack(side=tk.LEFT, padx=(6, 14))
+    setattr(days_combo, "_days_var", days_var)
 
     ttk.Label(controls, text="Insight type").pack(side=tk.LEFT)
     kind_labels = [str(INSIGHT_KINDS[key]["label"]) for key in INSIGHT_KIND_ORDER]
@@ -557,6 +803,7 @@ def mount_insight_panel(
         width=22,
     )
     kind_combo.pack(side=tk.LEFT, padx=(6, 14))
+    setattr(kind_combo, "_kind_var", kind_var)
 
     def _resolve_kind() -> str:
         label = kind_var.get()
@@ -573,19 +820,299 @@ def mount_insight_panel(
     kind_var.trace_add("write", _apply_kind_defaults)
 
     ttk.Label(controls, text="Model").pack(side=tk.LEFT)
-    ttk.Entry(controls, textvariable=model_var, width=16).pack(side=tk.LEFT, padx=(6, 14))
+    model_combo = ttk.Combobox(controls, textvariable=model_var, width=16, values=[])
+    model_combo.pack(side=tk.LEFT, padx=(6, 14))
+    setattr(model_combo, "_model_var", model_var)
 
     status_var = tk.StringVar(
+        parent,
         value="Ready."
         if ollama_installed()
-        else "Optional: pip install ollama, start Ollama, then pull a small model."
+        else "Optional: pip install ollama, start Ollama, then pull a small model.",
     )
-    status = ttk.Label(parent, textvariable=status_var, style="Muted.TLabel", padding=(12, 0))
+    status_row = ttk.Frame(parent, padding=(12, 0))
+    status_row.pack(fill=tk.X)
+    status = ttk.Label(
+        status_row,
+        textvariable=status_var,
+        style="Muted.TLabel",
+    )
     status.pack(fill=tk.X)
+    setattr(status, "_status_var", status_var)
+    setattr(parent, "_insight_status_var", status_var)
+    connection_banner: tk.Frame | None = None
+    # Windows Tk drops unattached Tcl variables; tie vars to the panel (#540, #501).
+    panel_string_vars = (days_var, kind_var, model_var, status_var)
+    parent._integral_insight_panel_vars = panel_string_vars  # type: ignore[attr-defined]
+    status._status_var = status_var  # type: ignore[attr-defined]
+    days_combo._text_var = days_var  # type: ignore[attr-defined]
+    kind_combo._text_var = kind_var  # type: ignore[attr-defined]
+    model_combo._text_var = model_var  # type: ignore[attr-defined]
 
-    result = scrolledtext.ScrolledText(parent, wrap=tk.WORD, font=("Helvetica", 11), height=22)
-    result.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 12))
+    def _sync_status_label() -> None:
+        """Re-bind status textvariable (Windows ttk can keep a dead PY_VAR name)."""
+        try:
+            if status.winfo_exists():
+                status.configure(textvariable=status_var)
+        except tk.TclError:
+            pass
+
+    def _set_panel_status(message: str) -> None:
+        try:
+            status_var.set(message)
+            _sync_status_label()
+        except tk.TclError:
+            pass
+
+    def _hide_connection_banner() -> None:
+        nonlocal connection_banner
+        if connection_banner is not None:
+            connection_banner.destroy()
+            connection_banner = None
+        try:
+            status.pack(fill=tk.X)
+        except tk.TclError:
+            pass
+
+    def _show_inline_status_banner(
+        message: str,
+        *,
+        on_retry: Callable[[], None] | None = None,
+    ) -> None:
+        nonlocal connection_banner
+        _hide_connection_banner()
+        try:
+            status.pack_forget()
+        except tk.TclError:
+            pass
+        warn_bg = theme.get("warning_bg", "#FEF3C7")
+        warn_fg = theme.get("fg", "#1A1D21")
+        connection_banner = tk.Frame(status_row, bg=warn_bg)
+        connection_banner.pack(fill=tk.X)
+        row = tk.Frame(connection_banner, bg=warn_bg)
+        row.pack(fill=tk.X, padx=4, pady=4)
+        tk.Label(
+            row,
+            text=message,
+            bg=warn_bg,
+            fg=warn_fg,
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=720,
+        ).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        if on_retry is not None:
+            retry_btn = ttk.Button(row, text="Try again", command=on_retry)
+            retry_btn.pack(side=tk.RIGHT, padx=(8, 0))
+
+    def _show_connection_banner(*, on_retry: Callable[[], None]) -> None:
+        _show_inline_status_banner(INSIGHT_CONNECTION_BANNER, on_retry=on_retry)
+
+    _sync_status_label()
+
+    insight_busy = {"active": False, "stopped": False}
+    stream_control = InsightStreamControl()
+    setattr(parent, "_integral_insight_stream_control", stream_control)
+
+    result_holder = ttk.Frame(parent)
+    result_holder.pack(fill=tk.BOTH, expand=True, padx=12, pady=(8, 12))
+    result = scrolledtext.ScrolledText(result_holder, wrap=tk.WORD, font=("Helvetica", 11), height=22)
+    result.pack(fill=tk.BOTH, expand=True)
     style_text_widget(result, theme)
+    muted_fg = theme.get("muted", "#5C6370")
+    result.tag_configure(INSIGHT_THINKING_TAG, foreground=muted_fg)
+    jump_overlay = tk.Frame(result_holder, bg=theme.get("input_bg", theme.get("bg", "#FFFFFF")))
+    jump_link = tk.Button(
+        jump_overlay,
+        text=INSIGHT_JUMP_LATEST_LABEL,
+        fg=theme.get("accent", "#2F7A7B"),
+        bg=theme.get("input_bg", theme.get("bg", "#FFFFFF")),
+        activebackground=theme.get("input_bg", theme.get("bg", "#FFFFFF")),
+        activeforeground=theme.get("accent", "#2F7A7B"),
+        relief=tk.FLAT,
+        borderwidth=0,
+        cursor="hand2",
+        font=("Helvetica", 9),
+    )
+    jump_link.pack()
+    setattr(jump_link, "_integral_jump_latest", True)
+    setattr(parent, "_insight_jump_link", jump_link)
+    stream_follow_end = {"value": True}
+    stream_thinking_after: list[str | None] = [None]
+    stream_accumulated: list[str] = []
+
+    def _result_at_bottom() -> bool:
+        try:
+            return float(result.yview()[1]) >= 0.98
+        except tk.TclError:
+            return True
+
+    def _hide_jump_link() -> None:
+        try:
+            jump_overlay.place_forget()
+        except tk.TclError:
+            pass
+
+    def _show_jump_link() -> None:
+        try:
+            jump_overlay.place(relx=1.0, rely=1.0, anchor="se", x=-28, y=-6)
+            jump_overlay.lift()
+        except tk.TclError:
+            pass
+
+    def _scroll_result_to_end() -> None:
+        try:
+            result.see(tk.END)
+            stream_follow_end["value"] = True
+            _hide_jump_link()
+        except tk.TclError:
+            pass
+
+    def _update_follow_from_scroll() -> None:
+        if not insight_busy.get("active"):
+            return
+        if _result_at_bottom():
+            stream_follow_end["value"] = True
+            _hide_jump_link()
+        else:
+            stream_follow_end["value"] = False
+            _show_jump_link()
+
+    def _bind_scroll_events() -> None:
+        scroll_sequences = (
+            "<MouseWheel>",
+            "<Button-4>",
+            "<Button-5>",
+            "<KeyRelease-Up>",
+            "<KeyRelease-Down>",
+            "<KeyRelease-Prior>",
+            "<KeyRelease-Next>",
+            "<KeyRelease-Home>",
+            "<KeyRelease-End>",
+            "<Control-KeyRelease-Home>",
+            "<Control-KeyRelease-End>",
+        )
+        try:
+            for seq in scroll_sequences:
+                result.bind(seq, lambda _e: (_update_follow_from_scroll(),), add="+")
+            if result.vbar is not None:
+                result.vbar.bind("<ButtonRelease-1>", lambda _e: _update_follow_from_scroll(), add="+")
+                result.vbar.bind("<B1-Motion>", lambda _e: _update_follow_from_scroll(), add="+")
+        except tk.TclError:
+            pass
+
+    jump_link.configure(command=_scroll_result_to_end)
+    _bind_scroll_events()
+
+    def _clear_thinking_line() -> None:
+        try:
+            while True:
+                ranges = result.tag_ranges(INSIGHT_THINKING_TAG)
+                if not ranges:
+                    break
+                result.delete(ranges[0], ranges[1])
+        except tk.TclError:
+            pass
+
+    def _cancel_thinking_schedule() -> None:
+        aid = stream_thinking_after[0]
+        if aid is not None:
+            try:
+                parent.winfo_toplevel().after_cancel(aid)
+            except tk.TclError:
+                pass
+            stream_thinking_after[0] = None
+
+    def _schedule_thinking_line() -> None:
+        _cancel_thinking_schedule()
+
+        def show_thinking() -> None:
+            stream_thinking_after[0] = None
+            if stream_accumulated:
+                return
+            try:
+                if result.tag_ranges(INSIGHT_THINKING_TAG):
+                    return
+                result.insert(tk.END, INSIGHT_THINKING_LINE, (INSIGHT_THINKING_TAG,))
+                if stream_follow_end["value"]:
+                    result.see(tk.END)
+            except tk.TclError:
+                pass
+
+        try:
+            stream_thinking_after[0] = parent.winfo_toplevel().after(
+                INSIGHT_STREAM_THINKING_DELAY_MS,
+                show_thinking,
+            )
+        except tk.TclError:
+            pass
+
+    def _begin_insight_stream() -> None:
+        stream_accumulated.clear()
+        stream_follow_end["value"] = True
+        _cancel_thinking_schedule()
+        _hide_jump_link()
+        try:
+            result.config(state=tk.NORMAL)
+            result.delete("1.0", tk.END)
+        except tk.TclError:
+            pass
+        _schedule_thinking_line()
+
+    def _append_insight_chunk(chunk: str) -> None:
+        if not chunk:
+            return
+        _clear_thinking_line()
+        stream_accumulated.append(chunk)
+        try:
+            result.insert(tk.END, chunk)
+            if stream_follow_end["value"]:
+                result.see(tk.END)
+            elif not _result_at_bottom():
+                _show_jump_link()
+        except tk.TclError:
+            pass
+
+    def _finish_insight_stream(final_text: str) -> None:
+        _cancel_thinking_schedule()
+        _clear_thinking_line()
+        _hide_jump_link()
+        follow = stream_follow_end["value"]
+        saved_top: float | None = None
+        if not follow:
+            try:
+                saved_top = float(result.yview()[0])
+            except tk.TclError:
+                saved_top = None
+        streamed = "".join(stream_accumulated)
+        try:
+            result.config(state=tk.NORMAL)
+            if streamed.strip() and streamed.strip() == (final_text or "").strip():
+                if follow:
+                    result.see(tk.END)
+                elif saved_top is not None:
+                    result.yview_moveto(saved_top)
+            else:
+                result.delete("1.0", tk.END)
+                result.insert(tk.END, final_text)
+                if follow:
+                    result.see(tk.END)
+                elif saved_top is not None:
+                    result.yview_moveto(saved_top)
+            result.config(state=tk.DISABLED)
+            if saved_top is not None and not follow:
+                result.yview_moveto(saved_top)
+        except tk.TclError:
+            pass
+        stream_accumulated.clear()
+
+    def _freeze_insight_stream_partial() -> None:
+        _cancel_thinking_schedule()
+        _clear_thinking_line()
+        _hide_jump_link()
+        try:
+            result.config(state=tk.DISABLED)
+        except tk.TclError:
+            pass
     result.insert(
         tk.END,
         "Pick an insight type and period, then click Get AI Insight.\n\n"
@@ -594,42 +1121,265 @@ def mount_insight_panel(
         "Setup (one time):\n"
         "  1. Install Ollama from https://ollama.com\n"
         "  2. pip install ollama\n"
-        f"  3. ollama pull {DEFAULT_MODEL}\n",
+        f"  3. ollama pull {saved_model}\n",
     )
     result.config(state=tk.DISABLED)
 
     run_btn = ttk.Button(controls, text="Get AI Insight", style="Accent.TButton")
+    remote_block = {"active": False}
+    panel_top = parent.winfo_toplevel()
+    get_bridge(panel_top)
+    panel_ui = {"alive": True}
+
+    def _restore_run_button() -> None:
+        run_btn.config(
+            text="Get AI Insight",
+            style="Accent.TButton",
+            command=on_click,
+        )
+        if _remote_pending() or remote_block["active"]:
+            run_btn.config(state=tk.DISABLED)
+        else:
+            run_btn.config(state=tk.NORMAL)
+
+    def _set_stop_button() -> None:
+        run_btn.config(
+            text=INSIGHT_STOP_BTN_TEXT,
+            style="Stop.TButton",
+            state=tk.NORMAL,
+            command=_stop_insight_stream,
+        )
+
+    def _remote_pending() -> bool:
+        settings = assistant_state["settings"]
+        return remote_host_requires_confirmation(
+            settings["host"],
+            settings.get("confirmed_remote_hosts"),
+        )
 
     def set_busy(busy: bool) -> None:
-        run_btn.config(state=tk.DISABLED if busy else tk.NORMAL)
+        if busy and insight_busy.get("active"):
+            _set_stop_button()
+            return
+        if busy:
+            run_btn.config(state=tk.DISABLED)
+            return
+        _restore_run_button()
+
+    def _stop_insight_stream(*_args) -> None:
+        if not insight_busy.get("active"):
+            return
+        insight_busy["stopped"] = True
+        stream_control.request_stop(panel_top)
+        _cancel_thinking_schedule()
+        _freeze_insight_stream_partial()
+        insight_busy["active"] = False
+        _set_panel_status(INSIGHT_STATUS_STOPPED)
+        _restore_run_button()
+
+    def _stop_insight_stream_quiet() -> None:
+        if not insight_busy.get("active"):
+            return
+        insight_busy["stopped"] = True
+        stream_control.request_stop(panel_top)
+        _cancel_thinking_schedule()
+        insight_busy["active"] = False
+
+    setattr(parent, "_integral_insight_stop_stream", _stop_insight_stream)
+    setattr(parent, "_integral_insight_stop_quiet", _stop_insight_stream_quiet)
+
+    def _insight_streaming_active() -> bool:
+        return bool(insight_busy.get("active"))
+
+    setattr(parent, "_integral_insight_streaming", _insight_streaming_active)
+
+    def _destroy_confirm_bar() -> None:
+        nonlocal confirm_bar
+        remote_block["active"] = False
+        if confirm_bar is not None:
+            confirm_bar.destroy()
+            confirm_bar = None
+        set_busy(False)
+
+    def _show_confirm_bar() -> None:
+        nonlocal confirm_bar
+        if confirm_bar is not None:
+            return
+        settings = assistant_state["settings"]
+        if not remote_host_requires_confirmation(settings["host"], settings.get("confirmed_remote_hosts")):
+            return
+        remote_block["active"] = True
+        set_busy(True)
+        confirm_bar = tk.Frame(confirm_holder, bg=theme.get("warning_bg", "#FEF3C7"))
+        confirm_bar.pack(fill=tk.X)
+        msg = tk.Label(
+            confirm_bar,
+            text=remote_confirmation_message(settings["host"]),
+            bg=theme.get("warning_bg", "#FEF3C7"),
+            fg=theme.get("fg", "#1A1D21"),
+            wraplength=880,
+            justify=tk.LEFT,
+            padx=10,
+            pady=8,
+        )
+        msg.pack(anchor="w", fill=tk.X)
+        btn_row = tk.Frame(confirm_bar, bg=theme.get("warning_bg", "#FEF3C7"))
+        btn_row.pack(anchor="e", padx=10, pady=(0, 8))
+
+        def on_cancel(_event=None) -> None:
+            _set_panel_status("Remote Ollama host not confirmed.")
+            remote_block["active"] = True
+            set_busy(True)
+
+        def on_use() -> None:
+            host_value = assistant_state["settings"]["host"]
+            confirmed = list(assistant_state["settings"].get("confirmed_remote_hosts") or [])
+            if host_value not in confirmed:
+                confirmed.append(host_value)
+            persist_assistant({"confirmed_remote_hosts": confirmed})
+            _destroy_confirm_bar()
+            _set_panel_status("Ready.")
+            _refresh_model_list()
+
+        cancel_btn = ttk.Button(btn_row, text="Cancel", command=on_cancel)
+        cancel_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        ttk.Button(btn_row, text="Use this host", command=on_use).pack(side=tk.RIGHT)
+        confirm_holder.pack(fill=tk.X, before=status_row)
+        confirm_bar.bind("<Return>", lambda _e: on_cancel())
+        confirm_bar.bind("<Escape>", lambda _e: on_cancel())
+        cancel_btn.focus_set()
 
     def show_result(text: str) -> None:
-        result.config(state=tk.NORMAL)
-        result.delete("1.0", tk.END)
-        result.insert(tk.END, text)
-        result.config(state=tk.DISABLED)
+        _hide_connection_banner()
+        _finish_insight_stream(text)
 
-    def on_click() -> None:
-        try:
-            days = int(str(days_var.get()).strip())
-        except (TypeError, ValueError, tk.TclError):
-            days = default_days
-        kind = _resolve_kind()
-        model = model_var.get().strip() or DEFAULT_MODEL
+    def _apply_idle_panel_status(message: str) -> None:
+        if insight_busy["active"] or insight_busy.get("stopped"):
+            return
+        _set_panel_status(message)
+
+    def _refresh_model_list() -> None:
+        if not ollama_installed():
+            return
+        settings = assistant_state["settings"]
+        panel_root = parent.winfo_toplevel()
+        get_bridge(panel_root)
+
+        def worker() -> None:
+            names: list[str] = []
+            list_error: BaseException | None = None
+            try:
+                client = get_ollama_client(settings["host"])
+                names = list_installed_models(client)
+            except Exception as exc:  # noqa: BLE001
+                list_error = exc
+
+            def apply() -> None:
+                if not panel_ui["alive"]:
+                    return
+                try:
+                    if names and model_combo.winfo_exists():
+                        model_combo.configure(values=names)
+                except tk.TclError:
+                    pass
+                if list_error is not None and is_connect_failure(list_error):
+                    _apply_idle_panel_status(
+                        user_message_for_failure(
+                            OllamaFailureKind.NOT_RUNNING,
+                            model=settings["model"],
+                        )
+                    )
+
+            post_to_ui(panel_root, apply)
+
+        start_ollama_daemon(worker, name="ollama-model-list")
+
+    if not _remote_pending():
+        _refresh_model_list()
+
+    last_request: dict[str, object] = {}
+
+    def _run_insight_for(
+        *,
+        days: int,
+        kind: str,
+        model: str,
+    ) -> None:
+        settings = assistant_state["settings"]
+        last_request.clear()
+        last_request.update(
+            {"days": days, "kind": kind, "model": model},
+        )
 
         def on_start() -> None:
-            status_var.set("Analyzing… (Ollama is thinking on your machine)")
-            set_busy(True)
-            show_result("")
+            insight_busy["active"] = True
+            insight_busy["stopped"] = False
+            stream_control.reset()
+            _hide_connection_banner()
+            _set_panel_status(INSIGHT_STATUS_WRITING)
+            _set_stop_button()
+            _begin_insight_stream()
+
+        def on_chunk(chunk: str) -> None:
+            _append_insight_chunk(chunk)
 
         def on_success(text: str) -> None:
-            status_var.set("Done.")
-            set_busy(False)
-            show_result(text)
+            if insight_busy.get("stopped"):
+                return
+            insight_busy["active"] = False
+            _set_panel_status("Done.")
+            _restore_run_button()
+            joined = "".join(stream_accumulated)
+            final_text = text if text else joined
+            _finish_insight_stream(final_text)
+
+        def on_connection_lost(_partial: str) -> None:
+            if insight_busy.get("stopped"):
+                return
+            insight_busy["active"] = False
+            _freeze_insight_stream_partial()
+            _restore_run_button()
+
+            def retry() -> None:
+                _run_insight_for(days=days, kind=kind, model=model)
+
+            _show_connection_banner(on_retry=retry)
 
         def on_error(message: str) -> None:
-            status_var.set("Could not complete insight.")
-            set_busy(False)
+            if insight_busy.get("stopped"):
+                return
+            insight_busy["active"] = False
+            partial = "".join(stream_accumulated).strip()
+            timed_out = "Timed out waiting for Ollama" in message
+
+            def retry() -> None:
+                _run_insight_for(days=days, kind=kind, model=model)
+
+            if timed_out and partial:
+                _freeze_insight_stream_partial()
+                _restore_run_button()
+                banner = (
+                    f"{user_message_for_failure(OllamaFailureKind.TIMED_OUT, model=model)} "
+                    "The partial answer is kept below."
+                )
+                _show_inline_status_banner(banner, on_retry=retry)
+                return
+            if timed_out:
+                _clear_thinking_line()
+                _restore_run_button()
+                _show_inline_status_banner(
+                    user_message_for_failure(OllamaFailureKind.TIMED_OUT, model=model),
+                    on_retry=retry,
+                )
+                try:
+                    result.config(state=tk.NORMAL)
+                    result.delete("1.0", tk.END)
+                    result.config(state=tk.DISABLED)
+                except tk.TclError:
+                    pass
+                return
+            _set_panel_status("Could not complete insight.")
+            _restore_run_button()
             show_result(message)
 
         run_insight_async(
@@ -641,13 +1391,81 @@ def mount_insight_panel(
             days=days,
             kind=kind,
             model=model,
+            host=settings["host"],
+            keep_alive=settings["keep_alive"],
+            confirmed_remote_hosts=settings.get("confirmed_remote_hosts"),
             on_start=on_start,
+            on_chunk=on_chunk,
+            on_connection_lost=on_connection_lost,
             on_success=on_success,
             on_error=on_error,
+            stream_control=stream_control,
         )
+
+    def on_click() -> None:
+        if insight_busy.get("active"):
+            _stop_insight_stream()
+            return
+        if _remote_pending():
+            _show_confirm_bar()
+            return
+        try:
+            days = int(str(days_var.get()).strip())
+        except (TypeError, ValueError, tk.TclError):
+            days = default_days
+        kind = _resolve_kind()
+        model = model_var.get().strip() or DEFAULT_MODEL
+        persist_assistant({"model": model})
+        _run_insight_for(days=days, kind=kind, model=model)
+
+    def _on_run_btn_activate_key(_event: tk.Event | None = None) -> str | None:
+        if insight_busy.get("active"):
+            _stop_insight_stream()
+            return "break"
+        return None
+
+    run_btn.bind("<Return>", _on_run_btn_activate_key, add="+")
+    run_btn.bind("<KeyPress-space>", _on_run_btn_activate_key, add="+")
 
     run_btn.config(command=on_click)
     run_btn.pack(side=tk.LEFT)
+
+    if _remote_pending():
+        _show_confirm_bar()
+    else:
+        set_busy(False)
+
+    def _on_insight_escape(_event: tk.Event | None = None) -> str | None:
+        if insight_busy.get("active"):
+            _stop_insight_stream()
+            return "break"
+        return None
+
+    panel_top.bind("<Escape>", _on_insight_escape, add="+")
+
+    def _on_panel_top_destroy(event: tk.Event) -> None:
+        if event.widget is not panel_top:
+            return
+        panel_ui["alive"] = False
+        stream_control.gate.cancel()
+        _stop_insight_stream_quiet()
+
+    panel_top.bind("<Destroy>", _on_panel_top_destroy, add="+")
+
+    if visibility_warmup == "signal":
+
+        def trigger_visibility_warmup() -> None:
+            notify_assistant_panel_visible(
+                parent.winfo_toplevel(),
+                settings=dict(assistant_state["settings"]),
+                set_status=_set_panel_status,
+                may_update_status=lambda: panel_ui["alive"]
+                and not insight_busy["active"]
+                and not insight_busy.get("stopped"),
+            )
+
+        setattr(parent, "trigger_visibility_warmup", trigger_visibility_warmup)
+
     return run_btn
 
 
@@ -660,6 +1478,8 @@ def show_insight_dialog(
     journal_data: dict | None = None,
     fitness_settings: dict | None = None,
     default_days: int = 7,
+    app_settings: dict | None = None,
+    on_assistant_settings_changed: Callable[[dict], None] | None = None,
 ) -> None:
     import tkinter as tk
     from tkinter import ttk
@@ -686,7 +1506,52 @@ def show_insight_dialog(
         journal_data=journal_data,
         fitness_settings=fitness_settings,
         default_days=default_days,
+        app_settings=app_settings,
+        on_assistant_settings_changed=on_assistant_settings_changed,
+        visibility_warmup="signal",
     )
+
+    def _warm_on_dialog_map(_event=None) -> None:
+        trigger = getattr(body, "trigger_visibility_warmup", None)
+        if callable(trigger):
+            trigger()
+
+    dialog.bind("<Map>", _warm_on_dialog_map, add="+")
     from ui_accent import wire_dialog_accent_keys
 
-    wire_dialog_accent_keys(dialog, run_btn, cancel_btn=close_btn)
+    stop_fn = getattr(body, "_integral_insight_stop_stream", None)
+    streaming_fn = getattr(body, "_integral_insight_streaming", None)
+    stop_quiet = getattr(body, "_integral_insight_stop_quiet", None)
+
+    def _close_dialog() -> None:
+        if callable(streaming_fn) and streaming_fn():
+            if callable(stop_quiet):
+                stop_quiet()
+            elif callable(stop_fn):
+                stop_fn()
+        dialog.destroy()
+
+    close_btn.configure(command=_close_dialog)
+    dialog.protocol("WM_DELETE_WINDOW", _close_dialog)
+
+    from ui_accent import _return_should_invoke
+
+    def on_return(event: tk.Event) -> str | None:
+        if not _return_should_invoke(event.widget):
+            return None
+        try:
+            run_btn.invoke()
+        except tk.TclError:
+            pass
+        return "break"
+
+    def on_escape(_event: tk.Event | None = None) -> str:
+        if callable(streaming_fn) and streaming_fn():
+            if callable(stop_fn):
+                stop_fn()
+            return "break"
+        _close_dialog()
+        return "break"
+
+    dialog.bind("<Return>", on_return, add="+")
+    dialog.bind("<Escape>", on_escape, add="+")

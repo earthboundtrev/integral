@@ -24,6 +24,7 @@ def _action_for_nav_item(tracker: Any, item: nav_items.NavItem) -> Callable[[], 
         "search": tracker.show_search,
         "graphs": tracker.show_graphs,
         "journal": tracker.show_journal,
+        "assistant": tracker.toggle_assistant_panel,
         "writing_projects": tracker.show_writing_projects,
         "deep_work": tracker.show_deep_work,
         "quick_capture": tracker.toggle_quick_capture,
@@ -32,6 +33,7 @@ def _action_for_nav_item(tracker: Any, item: nav_items.NavItem) -> Callable[[], 
         "fitness_hub": tracker.show_fitness_hub,
         "milestones": tracker.show_milestones,
         "export": tracker.show_export,
+        "sync": tracker.show_sync,
         "backup": tracker.show_backup,
         "settings": tracker.show_settings,
         "security": tracker.show_security,
@@ -107,7 +109,9 @@ def open_goto_palette(tracker: Any) -> None:
     window.geometry("520x420")
     window.minsize(400, 320)
     window.transient(tracker.root)
-    window.grab_set()
+    from ui_modal_grab import modal_grab_set
+
+    modal_grab_set(tracker, window)
     window.configure(bg=theme.get("bg", "#f5f5f5"))
 
     def close_palette() -> None:

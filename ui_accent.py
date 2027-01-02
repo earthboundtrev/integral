@@ -83,7 +83,7 @@ def wire_escape_cancel(
 ) -> None:
     """Esc closes via Cancel/back (for large windows without a single accent primary)."""
 
-    def on_escape(_event: tk.Event) -> str:
+    def on_escape(_event: tk.Event | None = None) -> str:
         if cancel_btn is not None:
             try:
                 cancel_btn.invoke()

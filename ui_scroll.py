@@ -181,6 +181,10 @@ def bind_mousewheel(
         bind_tree(container)
 
     def schedule_refresh(_event=None) -> None:
+        if watch_configure is not None and getattr(
+            watch_configure, "_suspend_configure_refresh", False
+        ):
+            return
         if pending["active"]:
             return
         pending["active"] = True
@@ -225,6 +229,37 @@ def refresh_scroll_region(canvas: tk.Canvas, inner: tk.Misc) -> None:
     bbox = canvas.bbox("all")
     if bbox:
         canvas.configure(scrollregion=bbox)
+
+
+def scroll_widget_into_view(
+    canvas: tk.Canvas,
+    widget: tk.Misc,
+    *,
+    content: tk.Misc | None = None,
+    margin_px: int = 8,
+) -> None:
+    """Scroll a vertically scrollable canvas so widget intersects the viewport."""
+    try:
+        widget.update_idletasks()
+        canvas.update_idletasks()
+        bbox = canvas.bbox("all")
+        if not bbox:
+            return
+        content_h = max(bbox[3] - bbox[1], 1)
+        origin = content if content is not None else widget.master
+        frame_y = widget.winfo_rooty() - origin.winfo_rooty()
+        frame_h = max(widget.winfo_height(), 1)
+        view_top_frac, view_bottom_frac = canvas.yview()
+        top_px = view_top_frac * content_h
+        bottom_px = view_bottom_frac * content_h
+        if frame_y < top_px:
+            canvas.yview_moveto(max(0.0, (frame_y - margin_px) / content_h))
+        elif frame_y + frame_h > bottom_px:
+            canvas.yview_moveto(
+                max(0.0, min(1.0, (frame_y - margin_px) / content_h))
+            )
+    except tk.TclError:
+        pass
 
 
 def configure_treeview_scroll(tree) -> None:
@@ -475,6 +510,8 @@ def make_scrollable_frame(parent, *, width=None, height=None, chrome_bg=None, th
     pending = {"active": False}
 
     def _on_inner_configure(_event):
+        if getattr(inner, "_suspend_configure_refresh", False):
+            return
         if pending["active"]:
             return
         pending["active"] = True
@@ -495,6 +532,7 @@ def make_scrollable_frame(parent, *, width=None, height=None, chrome_bg=None, th
 
     canvas.bind("<Configure>", _resize_inner)
     refresh_wheel = bind_mousewheel(outer, canvas.yview, watch_configure=inner)
+    canvas._integral_refresh_wheel = refresh_wheel  # noqa: SLF001 — QC batch rebuild (#121)
     scrollbar.configure(command=refresh_wheel.coalesced_scroll)
 
     canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -521,6 +559,8 @@ def create_dialog_shell(
     bg: str | None = None,
     transient: bool = True,
     grab: bool = False,
+    tracker=None,
+    grab_parent=None,
 ) -> tuple[tk.Toplevel, ttk.Frame, ttk.Frame, tk.Canvas, Callable[[], None]]:
     """
     Standard scrollable dialog layout with a pinned footer.
@@ -538,7 +578,12 @@ def create_dialog_shell(
     if transient:
         dialog.transient(parent)
     if grab:
-        dialog.grab_set()
+        if tracker is not None:
+            from ui_modal_grab import modal_grab_set
+
+            modal_grab_set(tracker, dialog, parent=grab_parent or parent)
+        else:
+            dialog.grab_set()
 
     footer = ttk.Frame(dialog, padding=(12, 10))
     footer.pack(side=tk.BOTTOM, fill=tk.X)

@@ -2,13 +2,88 @@
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import logging
-from typing import Callable
+import queue
+import weakref
+from typing import Any, Callable
 import os
 import sys
 import threading
 import time
+
+import tk_worker
+
+_BACKGROUND_SAVE_LOCK = threading.Lock()
+_BACKGROUND_SAVE_COUNT = 0
+_BACKGROUND_SAVES_IDLE = threading.Event()
+_BACKGROUND_SAVES_IDLE.set()
+_PYTEST_TRACKERS: weakref.WeakSet[PersonalDevelopmentTracker] = weakref.WeakSet()
+
+
+def wait_for_background_saves_idle(*, timeout_s: float = 30.0) -> bool:
+    """Wait for in-flight daemon-thread journal saves from any tracker.
+
+    Drains per-tracker result queues on the main thread (no Tk pump across every
+    registered tracker — that re-entered Tcl on Windows CI and slowed pytest).
+    """
+    deadline = time.monotonic() + timeout_s
+    while not _BACKGROUND_SAVES_IDLE.is_set():
+        if time.monotonic() > deadline:
+            return False
+        for tracker in list(_PYTEST_TRACKERS):
+            try:
+                tracker._drain_disk_save_results()
+                tracker._drain_save_completion_queue()
+            except (tk.TclError, AttributeError):
+                continue
+        time.sleep(0.02)
+    for tracker in list(_PYTEST_TRACKERS):
+        try:
+            tracker._drain_disk_save_results()
+            tracker._drain_save_completion_queue()
+            tracker._join_disk_save_worker_thread(timeout_s=0.0)
+        except (tk.TclError, AttributeError):
+            continue
+    return True
+
+
+def finalize_all_tracker_saves_for_pytest(*, timeout_s: float = 30.0) -> bool:
+    """Drain debounced/async saves so the next pytest case cannot race journal I/O."""
+    for tracker in list(_PYTEST_TRACKERS):
+        try:
+            after_id = getattr(tracker, "_save_after_id", None)
+            if after_id:
+                try:
+                    tracker.root.after_cancel(after_id)
+                except tk.TclError:
+                    pass
+                tracker._save_after_id = None
+            if not tracker.wait_for_save_idle(timeout_s=timeout_s):
+                return False
+            pending = getattr(tracker, "_pending_save_payload", None)
+            pending_callbacks = getattr(tracker, "_save_after_callbacks", None)
+            if pending is not None or pending_callbacks:
+                tracker._flush_save(sync=True)
+                if not tracker.wait_for_save_idle(timeout_s=timeout_s):
+                    return False
+            tracker._drain_disk_save_results()
+            tracker._drain_save_completion_queue()
+            if not tracker._join_disk_save_worker_thread(timeout_s=0.0):
+                return False
+        except (tk.TclError, AttributeError):
+            continue
+    if not wait_for_background_saves_idle(timeout_s=timeout_s):
+        return False
+    for tracker in list(_PYTEST_TRACKERS):
+        try:
+            tracker._drain_disk_save_results()
+            tracker._drain_save_completion_queue()
+        except (tk.TclError, AttributeError):
+            continue
+    return wait_for_background_saves_idle(timeout_s=min(timeout_s, 5.0))
 import tkinter as tk
 from datetime import datetime, timedelta
 from tkinter import messagebox, scrolledtext, simpledialog, ttk
@@ -37,16 +112,22 @@ import creative_projects
 from creative_ui import show_writing_projects_window
 import deep_work
 from deep_work_ui import open_writing_pair, show_deep_work_start_dialog
+import assistant_chat_store as chat_store
 import nav_items
 import quick_capture
-from quick_capture_ui import close_quick_capture_panel, open_quick_capture_panel
+from quick_capture_ui import (
+    close_quick_capture_panel,
+    open_quick_capture_panel,
+    quick_capture_panel_is_open,
+)
 import focus_shield
 import todos
 import practices
 import youtube_takeout
 from milestones import merge_milestones, milestone_summary
 from notifications import ReminderScheduler, normalize_notification_settings, show_windows_notification
-from paths import APP_NAME, APP_VERSION, data_file, ensure_data_file, icon_path
+import paths
+from paths import APP_NAME, APP_VERSION, ensure_data_file, icon_path, show_test_build_window_marker
 from progression.sessions import bridge_fitness_to_daily_entries, sync_fitness_sessions_to_entries
 import streak
 from theme import (
@@ -72,13 +153,45 @@ from inline_validation import (
     wire_focusout_validation,
 )
 from status_banner import StatusBanner, attach_banner_to_main
-from vault import is_encrypted_file, load_data_file, load_data_file_with_recovery, save_data_file
+from today_build_errors import (
+    TodayBuildErrorState,
+    begin_retry_spinner,
+    dismiss_today_load_banner,
+    open_details_dialog,
+    show_inline_error_panel,
+    show_today_build_banner,
+)
+from data_payload_registry import (
+    apply_ephemeral_from_migrated,
+    build_known_top_level_payload,
+    extract_extra_top_level,
+    hydrate_registered_from_migrated,
+    merge_extra_top_level_into_payload,
+)
+from progression.fitness_store_io import (
+    FitnessStoreLockError,
+    FitnessStorePassphraseError,
+    PlaintextFitnessDowngradeRefusedError,
+    configure_fitness_vault,
+)
+from vault import (
+    PlaintextJournalDowngradeRefusedError,
+    VaultPassphraseError,
+    allow_plaintext_journal_downgrade,
+    drop_mismatched_journal_backups_after_journal_open,
+    encrypted_journal_envelope_path,
+    is_encrypted_file,
+    load_data_file,
+    load_data_file_with_recovery,
+    save_data_file,
+)
 from entry_payload import (
     build_entry_payload,
     collect_touched_checklist,
     collect_touched_metrics,
     merge_entry_updates,
 )
+from ollama_client import apply_assistant_settings
 from todays_log import (
     CATEGORY_SHORT_LABELS,
     apply_todays_log_settings,
@@ -88,9 +201,81 @@ from todays_log import (
     toggle_pinned_domain,
 )
 
-DATA_FILE = data_file()
-
 INLINE_TODO_PLACEHOLDER = "Add a todo… (Enter to save, Ctrl+Shift+T from anywhere)"
+
+
+def _disk_write_journal_payload(
+    path: str,
+    payload: dict[str, Any],
+    *,
+    encrypted: bool,
+    passphrase: str | None,
+    allow_plaintext_downgrade: bool,
+) -> None:
+    """Persist payload to disk (no Tk / tracker — safe on a worker thread)."""
+    ctx = (
+        allow_plaintext_journal_downgrade()
+        if allow_plaintext_downgrade
+        else contextlib.nullcontext()
+    )
+    with ctx:
+        save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
+
+
+def _background_journal_disk_write_worker(
+    path: str,
+    payload: dict[str, Any],
+    *,
+    encrypted: bool,
+    passphrase: str | None,
+    allow_plaintext_downgrade: bool,
+    flight_id: int,
+    result_queue: queue.Queue[tuple[int, bool, BaseException | None]],
+) -> None:
+    """Module-level journal writer: plain data only, no tracker/root/Tk refs."""
+    global _BACKGROUND_SAVE_COUNT
+    ok = False
+    err: BaseException | None = None
+    try:
+        _disk_write_journal_payload(
+            path,
+            payload,
+            encrypted=encrypted,
+            passphrase=passphrase,
+            allow_plaintext_downgrade=allow_plaintext_downgrade,
+        )
+        ok = True
+    except Exception as exc:  # noqa: BLE001
+        err = exc
+    finally:
+        result_queue.put((flight_id, ok, err))
+        with _BACKGROUND_SAVE_LOCK:
+            _BACKGROUND_SAVE_COUNT -= 1
+            if _BACKGROUND_SAVE_COUNT <= 0:
+                _BACKGROUND_SAVE_COUNT = 0
+                _BACKGROUND_SAVES_IDLE.set()
+
+
+def run_async(
+    root: tk.Misc,
+    worker: Callable[[], Any],
+    *,
+    on_success: Callable[[Any], None] | None = None,
+    on_error: Callable[[BaseException], None] | None = None,
+) -> tk_worker.AsyncWork:
+    """Run ``worker`` off the UI thread; deliver callbacks via :mod:`tk_worker`."""
+    return tk_worker.run_async(
+        root,
+        worker,
+        on_success=on_success,
+        on_error=on_error,
+    )
+
+
+def __getattr__(name: str):
+    if name == "DATA_FILE":
+        return paths.data_file()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Environment variables for debugging and performance measurement (issue #135)
 try:
@@ -106,14 +291,21 @@ def _perf_log(message: str) -> None:
         print(f"[PERF {time.time():.3f}] {message}", file=sys.stderr, flush=True)
 
 
-class PersonalDevelopmentTracker:
-    def __init__(self, root: tk.Tk) -> None:
-        self.root = root
-        self.root.title(f"{APP_NAME} {APP_VERSION}")
-        self.root.geometry("1200x800")
-        self.root.minsize(900, 600)
-        self._apply_window_icon()
+def format_unreadable_reps_banner_message(count: int) -> str:
+    if count == 1:
+        return (
+            "1 workout entry had unreadable reps and was skipped in progress "
+            "calculations. Your data wasn't changed."
+        )
+    return (
+        f"{count} workout entries had unreadable reps and were skipped in progress "
+        "calculations. Your data wasn't changed."
+    )
 
+
+class PersonalDevelopmentTracker:
+    def _init_shell_state(self) -> None:
+        """Initialize in-memory tracker fields before load_data (shared with test mocks)."""
         self.categories: dict = {}
         self.entries: dict = {}
         self.settings: dict = {"dark_mode": False}
@@ -125,22 +317,56 @@ class PersonalDevelopmentTracker:
         self.day_plans: dict = day_plans.empty_day_plans()
         self.program_state: dict = {}
         self.programs: dict = load_program_definitions()
-        self.data_path = DATA_FILE
+        self.data_path = paths.data_file()
         self.vault_passphrase: str | None = None
+        self._last_known_vault_passphrase: str | None = None
         self.theme = get_theme(False)
         self._insights_cache = None
+        self.insights: list = []
         self._streak_cache: dict[str, int] = {}
         self._session_counts_cache: dict[str, int] | None = None
         self._save_after_id: str | None = None
         self._pending_save_payload: dict | None = None
+        self._pending_save_allow_plaintext_downgrade = False
         self._save_after_callbacks: list[Callable[[bool, BaseException | None], None]] = []
+        self._restore_deferred_saves: list[
+            tuple[
+                dict | None,
+                list[Callable[[bool, BaseException | None], None]],
+                bool,
+                str | None,
+            ]
+        ] = []
+        self._restore_flush_vault_passphrase: str | None = None
         self._save_write_in_progress = False
+        self._save_idle_event = threading.Event()
+        self._save_idle_event.set()
+        self._disk_save_result_queue: queue.Queue[
+            tuple[int, bool, BaseException | None]
+        ] = queue.Queue()
+        self._disk_save_next_flight_id = 0
+        self._disk_save_flight_registry: dict[
+            int,
+            tuple[
+                dict,
+                list[Callable[[bool, BaseException | None], None]],
+            ],
+        ] = {}
+        self._disk_save_flight_callbacks: list[
+            Callable[[bool, BaseException | None], None]
+        ] | None = None
+        self._disk_save_flight_payload: dict | None = None
+        self._disk_save_worker_thread: threading.Thread | None = None
+        self._save_completion_queue: queue.Queue[Callable[[], None]] = queue.Queue()
         self._status_banner: StatusBanner | None = None
+        self._today_build_error_state = TodayBuildErrorState()
         self._fitness_state_dirty = False
+        self._pending_unreadable_reps_warnings: list[dict[str, str]] = []
         self._dashboard_ready = False
         self._categories_tab_built = False
         self._theme_dark: bool | None = None
         self._log_bar: ttk.LabelFrame | None = None
+        self._log_one_btn: ttk.Button | None = None
         self._todays_log_filter = ""
         self._todays_log_status = "all"
         self._activity_grid: ContributionGrid | None = None
@@ -160,6 +386,9 @@ class PersonalDevelopmentTracker:
         self._deep_work_extend_btn: ttk.Button | None = None
         self._deep_work_end_btn: ttk.Button | None = None
         self._sidebar_nav_frames: dict[str, tk.Frame] = {}
+        self._sidebar_nav_buttons_by_id: dict[str, tk.Button] = {}
+        self._sidebar_nav_accent_bars: dict[str, tk.Frame] = {}
+        self._sidebar_active_id: str | None = None
         self._sidebar_goto_frame: tk.Frame | None = None
         self._sidebar_deep_work_hint: tk.Label | None = None
         self._quick_capture_win: tk.Toplevel | None = None
@@ -167,6 +396,13 @@ class PersonalDevelopmentTracker:
         self._focus_shield_after_id: str | None = None
         self.todos: dict = todos.empty_todos()
         self.practices: dict = practices.empty_practices()
+        self.user_levels: dict = {}
+        import sync_state as sync_state_mod
+
+        self.sync_state: dict = sync_state_mod.empty_sync_state()
+        self.sync_conflicts: dict = sync_state_mod.empty_sync_conflicts()
+        self._journal_load_complete = False
+        self._extra_top_level: dict = {}
         self._nav_buttons: dict[str, ttk.Widget] = {}
         self._nav_pack_order: list[str] = []
         self._nav_frame: ttk.Frame | None = None
@@ -176,13 +412,65 @@ class PersonalDevelopmentTracker:
         self._shell_footer: ttk.Frame | None = None
         self._banner_host: ttk.Frame | None = None
         self._sidebar_slot: ttk.Frame | None = None
+        self._shell_body: ttk.Frame | None = None
+        self._shell_main_column: ttk.Frame | None = None
+        self._assistant_slot: ttk.Frame | None = None
+        self._assistant_panel: Any | None = None
         self._theme_reopen_banner: ttk.Frame | None = None
         self._open_windows: dict[str, tk.Toplevel] = {}  # Track windows for raise-if-open
         self._more_menu_popup: Any | None = None
         self._footer_more_btn: ttk.Button | None = None
+        self._content_build_generation = 0
+        self._content_build_busy: BusyIndicator | None = None
+        self._shell_content_mode = "today"
 
-        if is_encrypted_file(DATA_FILE) and not prompt_vault_unlock(self):
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        _PYTEST_TRACKERS.add(self)
+        title = f"{APP_NAME} {APP_VERSION}"
+        if show_test_build_window_marker():
+            title = f"{title} — TEST BUILD"
+        self.root.title(title)
+        self.root.geometry("1200x800")
+        self.root.minsize(900, 600)
+        self._apply_window_icon()
+
+        self._init_shell_state()
+
+        import user_data_migration
+
+        user_data_migration.run_at_startup()
+
+        from vault import sweep_journal_save_artifacts_at_startup
+
+        sweep_journal_save_artifacts_at_startup()
+
+        from backup import sweep_replace_aside_pending_at_startup
+        from backup_dialog_ui import sweep_pre_restore_journal_snaps_at_startup
+        from progression.fitness_store_io import sweep_fitness_save_artifacts_at_startup
+
+        sweep_replace_aside_pending_at_startup()
+        sweep_pre_restore_journal_snaps_at_startup()
+        sweep_fitness_save_artifacts_at_startup()
+
+        from missing_journal_restore_ui import run_missing_journal_restore_if_needed
+
+        if not run_missing_journal_restore_if_needed(self):
+            root.destroy()
+            return
+
+        if (
+            encrypted_journal_envelope_path(self.data_path)
+            and not self.vault_passphrase
+            and not prompt_vault_unlock(self)
+        ):
             messagebox.showerror("Locked", "Cannot open encrypted journal without passphrase.")
+            root.destroy()
+            return
+
+        from vault_off_warning_ui import run_vault_off_startup_warning_if_needed
+
+        if not run_vault_off_startup_warning_if_needed(self):
             root.destroy()
             return
 
@@ -190,9 +478,19 @@ class PersonalDevelopmentTracker:
         self.apply_current_theme()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.create_dashboard()
+        self.root.after(100, self._poll_save_completions)
+        import user_data_migration
+
+        for notice in user_data_migration.consume_user_notices():
+            self.ensure_status_banner().show_info(notice)
+        import profiles as profiles_module
+
+        for notice in profiles_module.consume_legacy_fitness_notices():
+            self.ensure_status_banner().show_error(notice)
+        self._show_unreadable_reps_banner_if_needed()
         self._start_day_watch()
         self._start_reminder_scheduler()
-        self.sync_quick_capture_panel()
+        self._sync_quick_capture_at_startup()
         if not self.settings.get("onboarding_complete"):
             show_onboarding(self)
 
@@ -505,7 +803,14 @@ class PersonalDevelopmentTracker:
         apply_theme(self.root, self.theme)
         status_banner = getattr(self, "_status_banner", None)
         if status_banner is not None:
-            status_banner.set_theme(self.theme)
+            try:
+                host = status_banner._host
+                if host is not None and int(host.winfo_exists()) == 1:
+                    status_banner.set_theme(self.theme)
+                else:
+                    self._status_banner = None
+            except tk.TclError:
+                self._status_banner = None
         self._retheme_open_windows()
 
     def _retheme_open_windows(self) -> None:
@@ -598,6 +903,10 @@ class PersonalDevelopmentTracker:
         return self._insights_cache
 
     def _on_close(self) -> None:
+        from backup_dialog_ui import restore_operation_in_progress
+
+        if restore_operation_in_progress():
+            return
         notifications = normalize_notification_settings(self.settings)["notifications"]
         if notifications.get("minimize_on_close"):
             self.root.iconify()
@@ -605,6 +914,29 @@ class PersonalDevelopmentTracker:
         self.quit_app()
 
     def quit_app(self) -> None:
+        if self._save_after_id:
+            self.root.after_cancel(self._save_after_id)
+            self._save_after_id = None
+        from creative_ui import flush_open_document_windows
+
+        flush_open_document_windows()
+        panel = getattr(self, "_assistant_panel", None)
+        if panel is not None:
+            panel.flush_before_quit()
+        if not self.wait_for_save_idle():
+            save_result = (False, TimeoutError("Journal save did not finish before quit"))
+        else:
+            save_result = self._flush_save(sync=True)
+        if save_result is not None and not save_result[0]:
+            quit_anyway = messagebox.askyesno(
+                "Save failed",
+                "Your journal could not be saved. Quit anyway?\n\n"
+                "Unsaved changes will stay in memory until you open Integral again.",
+                icon="warning",
+                default=messagebox.NO,
+            )
+            if not quit_anyway:
+                return
         if self._reminder_scheduler is not None:
             self._reminder_scheduler.stop()
         if self._day_watch is not None:
@@ -612,13 +944,7 @@ class PersonalDevelopmentTracker:
         if self._deep_work_after_id:
             self.root.after_cancel(self._deep_work_after_id)
             self._deep_work_after_id = None
-        if self._save_after_id:
-            self.root.after_cancel(self._save_after_id)
-            self._save_after_id = None
-        from creative_ui import flush_open_document_windows
-
-        flush_open_document_windows()
-        self._flush_save(sync=True)
+        tk_worker.close_bridge(self.root)
         self.root.destroy()
 
     def _start_day_watch(self) -> None:
@@ -646,6 +972,8 @@ class PersonalDevelopmentTracker:
     def toggle_dark_mode(self) -> None:
         self.settings["dark_mode"] = not self.settings.get("dark_mode", False)
         self.save_data()
+        # Preserve inline todo draft/focus across shell rebuild (#128 B3).
+        self._snapshot_inline_todo_state()
         # Force full shell rebuild for theme changes (chrome colors + mode button label)
         if self._shell_frame is not None:
             try:
@@ -658,10 +986,12 @@ class PersonalDevelopmentTracker:
         self._retheme_open_windows()
         self._update_theme_reopen_banner()
 
-    def merge_categories_with_defaults(self, stored: dict | None) -> dict:
+    def merge_categories_with_defaults(
+        self, stored: dict | None, *, persist: bool = True
+    ) -> tuple[dict, bool]:
         defaults = self.get_default_categories()
         if not stored:
-            return defaults
+            return defaults, False
 
         merged = dict(stored)
         changed = False
@@ -689,13 +1019,61 @@ class PersonalDevelopmentTracker:
                     cat.setdefault("metrics", []).append(metric)
                     changed = True
 
-        if changed:
+        if changed and persist:
             self.save_data(categories=merged)
-        return merged
+        return merged, changed
+
+    def _remember_vault_passphrase(self) -> None:
+        if self.vault_passphrase:
+            self._last_known_vault_passphrase = self.vault_passphrase
+
+    def _vault_passphrase_for_fitness_io(self) -> str | None:
+        return (
+            self.vault_passphrase
+            or self._restore_flush_vault_passphrase
+            or self._last_known_vault_passphrase
+        )
+
+    def _sweep_profile_fitness_at_startup(self) -> str:
+        from progression.db import get_fitness_db_path
+        from progression.fitness_store_io import sweep_fitness_migrate_backups
+
+        profile_dir = os.path.dirname(get_fitness_db_path())
+        sweep_fitness_migrate_backups(profile_dir)
+        return profile_dir
+
+    def _show_workout_store_startup_messages(self, profile_dir: str) -> None:
+        from progression.fitness_store_io import (
+            consume_workout_backup_restore_failed_message,
+            message_for_skipped_plaintext_fitness_backup,
+        )
+
+        for workout_msg in (
+            message_for_skipped_plaintext_fitness_backup(profile_dir),
+            consume_workout_backup_restore_failed_message(profile_dir),
+        ):
+            if workout_msg:
+                messagebox.showwarning("Workout store", workout_msg)
+
+    def _prepare_fitness_store_after_journal_load(self) -> None:
+        """Open or migrate the profile workout store when the vault covers it (#392)."""
+        from progression.db import FitnessRepository, get_fitness_db_path
+        from progression.fitness_store_io import fitness_vault_active
+
+        if not fitness_vault_active():
+            return
+        if not self.vault_passphrase:
+            return
+        try:
+            FitnessRepository(db_path=get_fitness_db_path()).initialize()
+        except (FitnessStorePassphraseError, FitnessStoreLockError, ValueError) as exc:
+            messagebox.showerror("Workout store", str(exc))
 
     def load_data(self) -> None:
         ensure_data_file()
-        if os.path.exists(DATA_FILE):
+        journal_path = paths.data_file()
+        self.data_path = journal_path
+        if os.path.exists(journal_path):
             def on_recovery_prompt(bak_path, bak_timestamp):
                 """Prompt user to restore from backup."""
                 return messagebox.askyesno(
@@ -706,28 +1084,34 @@ class PersonalDevelopmentTracker:
                     icon="warning"
                 )
             
+            both_corrupt_start_empty = False
+
             def on_both_corrupt_prompt():
                 """Prompt user when both files are corrupt."""
-                return messagebox.askyesno(
+                accepted = messagebox.askyesno(
                     "Data Recovery",
                     "Both your data file and backup appear to be damaged.\n\n"
                     "The damaged files will be preserved with a timestamp.\n"
                     "Start with a fresh, empty journal?",
-                    icon="warning"
+                    icon="warning",
                 )
+                if accepted:
+                    nonlocal both_corrupt_start_empty
+                    both_corrupt_start_empty = True
+                return accepted
             
             try:
                 data = load_data_file_with_recovery(
-                    DATA_FILE, 
+                    journal_path,
                     self.vault_passphrase,
                     on_recovery_prompt=on_recovery_prompt,
                     on_both_corrupt_prompt=on_both_corrupt_prompt
                 )
-            except PermissionError:
+            except VaultPassphraseError:
                 if not prompt_vault_unlock(self):
                     raise
                 data = load_data_file_with_recovery(
-                    DATA_FILE, 
+                    journal_path,
                     self.vault_passphrase,
                     on_recovery_prompt=on_recovery_prompt,
                     on_both_corrupt_prompt=on_both_corrupt_prompt
@@ -738,7 +1122,16 @@ class PersonalDevelopmentTracker:
                 raise
                 
             migrated = migrate_data(data, self.programs)
-            self.categories = self.merge_categories_with_defaults(migrated.get("categories"))
+            from fitness.reps_normalization import drain_unreadable_reps_warnings
+
+            drained_unreadable_reps_warnings = drain_unreadable_reps_warnings()
+            self._extra_top_level = extract_extra_top_level(migrated)
+            hydrate_registered_from_migrated(self, migrated)
+            apply_ephemeral_from_migrated(self, migrated)
+            self.categories, category_merge_dirty = self.merge_categories_with_defaults(
+                migrated.get("categories"),
+                persist=False,
+            )
             self.entries = migrated.get("entries", {})
             self.settings = normalize_notification_settings(
                 {**{"dark_mode": False}, **migrated.get("settings", {})}
@@ -748,50 +1141,82 @@ class PersonalDevelopmentTracker:
                 quick_capture.normalize_quick_capture_settings(self.settings),
             )
             self.settings = apply_todays_log_settings(self.settings)
+            self.settings = apply_assistant_settings(self.settings)
             self.settings["fitness"] = get_fitness_settings(self.settings)
+            self._pending_unreadable_reps_warnings = self._collect_unread_unreadable_reps_warnings(
+                drained_unreadable_reps_warnings
+            )
             self.sessions = migrated.get("sessions", [])
             self._invalidate_session_counts()
-            
-            # Migrate legacy program sessions to fitness.db (with backup)
+
+            on_disk_encrypted = is_encrypted_file(journal_path)
+            if on_disk_encrypted and not self.settings.get("encryption_enabled"):
+                self.settings["encryption_enabled"] = True
+            if on_disk_encrypted:
+                import profiles as profiles_module
+
+                profiles_module.set_journal_vault_marker(
+                    profiles_module.get_active_profile_id(),
+                    on=True,
+                )
+            configure_fitness_vault(
+                encryption_enabled=bool(self.settings.get("encryption_enabled")),
+                passphrase=self.vault_passphrase,
+            )
+            self._remember_vault_passphrase()
+            if self.vault_passphrase:
+                from backup_dialog_ui import sweep_pre_restore_journal_snaps_at_startup
+
+                sweep_pre_restore_journal_snaps_at_startup()
+
+            migration_dirty = False
             if self.sessions:
-                from legacy_fitness_migration import run_migration
+                from legacy_fitness_migration import (
+                    LegacyMigrationValidationError,
+                    run_in_memory_migration,
+                    session_needs_legacy_migration,
+                )
+                from progression.fitness_settings import legacy_movement_sets_backfill_pending
                 from progression.db import get_fitness_db_path
-                try:
-                    # Check if any unmigrated sessions remain
-                    needs_migration = any(
-                        not sess.get("migrated_to_fitness_db")
-                        for sess in self.sessions
-                    )
-                    if needs_migration:
-                        result = run_migration(
-                            data_path=DATA_FILE,
-                            fitness_db_path=get_fitness_db_path(),
-                            mark_migrated=True
+
+                journal_encrypted = on_disk_encrypted or bool(
+                    self.settings.get("encryption_enabled")
+                )
+                needs_migration = any(
+                    session_needs_legacy_migration(sess) for sess in self.sessions
+                )
+                needs_set_backfill = legacy_movement_sets_backfill_pending(self.settings)
+                if (
+                    (needs_migration or needs_set_backfill)
+                    and (not journal_encrypted or self.vault_passphrase)
+                ):
+                    try:
+                        result = run_in_memory_migration(
+                            self.sessions,
+                            get_fitness_db_path(),
+                            data_path=journal_path,
+                            include_free_text_notes=not journal_encrypted,
+                            app_settings=self.settings,
                         )
-                        if result.get("migrated_count", 0) > 0:
-                            print(f"Legacy migration: {result['migrated_count']} sessions migrated")
-                        if result.get("errors"):
-                            print(f"Legacy migration warnings: {len(result['errors'])} issues")
-                except Exception as e:
-                    messagebox.showerror(
-                        "Migration Failed",
-                        f"Legacy fitness session migration failed:\n\n{e}\n\n"
-                        "Your data is safe. Backups were created if migration started."
-                    )
-            
-            self.milestones = merge_milestones(migrated.get("milestones"))
-            self.journal = journal.normalize_journal(migrated.get("journal"))
-            self.creative_projects = creative_projects.normalize_creative_projects(
-                migrated.get("creative_projects")
-            )
-            self.youtube_history = youtube_takeout.normalize_youtube_history(
-                migrated.get("youtube_history")
-            )
-            self.day_plans = day_plans.normalize_day_plans(migrated.get("day_plans"))
-            self.todos = todos.normalize_todos(migrated.get("todos"))
-            self.practices = practices.normalize_practices(migrated.get("practices"))
-            self.program_state = migrated.get("program_state", {})
-            dirty = False
+                        if result.get("flagged_count", 0) > 0 or needs_set_backfill:
+                            migration_dirty = True
+                    except LegacyMigrationValidationError as e:
+                        messagebox.showerror(
+                            "Migration Failed",
+                            "Legacy fitness session migration failed:\n\n"
+                            + "\n".join(e.errors)
+                            + "\n\nYour data is safe. No sessions were migrated.",
+                        )
+                    except Exception as e:
+                        messagebox.showerror(
+                            "Migration Failed",
+                            f"Legacy fitness session migration failed:\n\n{e}\n\n"
+                            "Your data is safe. Backups were created if migration started.",
+                        )
+
+            drop_mismatched_journal_backups_after_journal_open()
+            profile_dir = self._sweep_profile_fitness_at_startup()
+            dirty = migration_dirty or category_merge_dirty
             if sync_fitness_sessions_to_entries(self.entries, self.settings.get("fitness")):
                 dirty = True
             qc_flags = dict(self.settings.get("quick_capture") or {})
@@ -806,9 +1231,28 @@ class PersonalDevelopmentTracker:
                     self.settings, qc_flags
                 )
                 dirty = True
-            if dirty:
-                self.save_data(flush=True)
+            self._show_workout_store_startup_messages(profile_dir)
+            self._prepare_fitness_store_after_journal_load()
+            self._journal_load_complete = True
+            self._reload_assistant_chat_store()
+            if both_corrupt_start_empty:
+                self.save_data(
+                    flush=True,
+                    sync_journal=True,
+                    allow_plaintext_downgrade=True,
+                )
+            elif dirty:
+                self.save_data(flush=True, sync_journal=True)
         else:
+            from vault import (
+                PassphraseRequiredError,
+                startup_should_offer_missing_journal_restore,
+            )
+
+            if startup_should_offer_missing_journal_restore(journal_path):
+                raise PassphraseRequiredError(
+                    "Passphrase required to restore encrypted journal backup."
+                )
             self.categories = self.get_default_categories()
             self.entries = {}
             self.settings = normalize_notification_settings(
@@ -819,6 +1263,7 @@ class PersonalDevelopmentTracker:
                 quick_capture.default_quick_capture_settings(),
             )
             self.settings = apply_todays_log_settings(self.settings)
+            self.settings = apply_assistant_settings(self.settings)
             self.settings["fitness"] = get_fitness_settings(self.settings)
             self.sessions = []
             self._invalidate_session_counts()
@@ -830,28 +1275,341 @@ class PersonalDevelopmentTracker:
             self.todos = todos.empty_todos()
             self.practices = practices.empty_practices()
             self.program_state = compute_program_state(self.programs, self.sessions, self.settings)
-            self.save_data(flush=True)
+            self.user_levels = {}
+            import sync_state as sync_state_mod
+
+            self.sync_state = sync_state_mod.empty_sync_state()
+            self.sync_conflicts = sync_state_mod.empty_sync_conflicts()
+            self._extra_top_level = {}
+            profile_dir = self._sweep_profile_fitness_at_startup()
+            self._show_workout_store_startup_messages(profile_dir)
+            self._journal_load_complete = True
+            self._reload_assistant_chat_store()
+            self.save_data(flush=True, sync_journal=True)
 
     def _payload(self, *, recompute_fitness: bool = False) -> dict:
         if recompute_fitness or self._fitness_state_dirty or not self.program_state:
             self.program_state = compute_program_state(self.programs, self.sessions, self.settings)
             self._fitness_state_dirty = False
-        return {
-            "schema_version": 2,
-            "categories": self.categories,
-            "entries": self.entries,
-            "settings": self.settings,
-            "sessions": self.sessions,
-            "milestones": self.milestones,
-            "journal": self.journal,
-            "creative_projects": self.creative_projects,
-            "youtube_history": self.youtube_history,
-            "day_plans": self.day_plans,
-            "todos": self.todos,
-            "practices": self.practices,
-            "program_state": self.program_state,
-            "user_levels": {},
-        }
+        payload = build_known_top_level_payload(self)
+        merge_extra_top_level_into_payload(payload, self._extra_top_level)
+        if quick_capture.is_quick_capture_building(self.settings):
+            payload = dict(payload)
+            payload["settings"] = quick_capture.settings_for_save(self.settings)
+        return payload
+
+    def _drain_save_completion_queue(self) -> None:
+        while True:
+            try:
+                work = self._save_completion_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                work()
+            except Exception:  # noqa: BLE001
+                logging.exception("Async save completion handler failed")
+
+    def _guard_journal_before_disk_write(
+        self,
+        *,
+        path: str,
+        payload: dict[str, Any],
+        app_data_dir: str,
+        encrypted: bool,
+        passphrase: str | None,
+        allow_downgrade: bool,
+    ) -> None:
+        """Main-thread sync intro / safety backup before any worker disk write."""
+        from sync_journal_intro import guard_sync_keys_introduction_write
+
+        guard_sync_keys_introduction_write(
+            self,
+            path,
+            payload,
+            app_data_dir=app_data_dir,
+            encrypted=encrypted,
+            passphrase=passphrase,
+        )
+
+    def _finish_in_flight_save_on_main(
+        self,
+        ok: bool,
+        error: BaseException | None,
+        callbacks: list[Callable[[bool, BaseException | None], None]],
+        *,
+        payload: dict,
+        sync: bool,
+    ) -> tuple[bool, BaseException | None] | None:
+        try:
+            if hasattr(self, "_restore_flush_vault_passphrase"):
+                self._restore_flush_vault_passphrase = None
+            self._invoke_save_callbacks(callbacks, ok, error)
+            if ok:
+                if self._pending_save_payload is payload:
+                    self._pending_save_payload = None
+            else:
+                self._show_save_error_banner(error)
+                if self._pending_save_payload is payload:
+                    self._pending_save_payload = None
+        finally:
+            self._save_write_in_progress = False
+            self._disk_save_flight_callbacks = None
+            self._disk_save_flight_payload = None
+            idle = getattr(self, "_save_idle_event", None)
+            if idle is not None:
+                idle.set()
+        if sync:
+            if not ok:
+                return False, error
+            return self._schedule_chained_flush(sync=True) or (True, None)
+        self._schedule_chained_flush(sync=False)
+        return None
+
+    def _allocate_disk_save_flight_id(
+        self,
+        payload: dict,
+        callbacks: list[Callable[[bool, BaseException | None], None]],
+    ) -> int:
+        self._disk_save_next_flight_id += 1
+        flight_id = self._disk_save_next_flight_id
+        self._disk_save_flight_registry[flight_id] = (payload, list(callbacks))
+        self._disk_save_flight_payload = payload
+        self._disk_save_flight_callbacks = list(callbacks)
+        return flight_id
+
+    def _pop_disk_save_flight(
+        self, flight_id: int
+    ) -> tuple[dict, list[Callable[[bool, BaseException | None], None]]] | None:
+        meta = self._disk_save_flight_registry.pop(flight_id, None)
+        if meta is None:
+            return None
+        payload, callbacks = meta
+        if self._disk_save_flight_payload is payload:
+            self._disk_save_flight_payload = None
+            self._disk_save_flight_callbacks = None
+        return payload, callbacks
+
+    def _drain_disk_save_results(self) -> None:
+        while True:
+            try:
+                flight_id, ok, err = self._disk_save_result_queue.get_nowait()
+            except queue.Empty:
+                break
+            flight = self._pop_disk_save_flight(flight_id)
+            if flight is None:
+                if getattr(self, "_save_write_in_progress", False):
+                    self._save_write_in_progress = False
+                    self._disk_save_flight_callbacks = None
+                    self._disk_save_flight_payload = None
+                    idle = getattr(self, "_save_idle_event", None)
+                    if idle is not None:
+                        idle.set()
+                    logging.warning(
+                        "Orphan async journal save result with no in-flight metadata; "
+                        "cleared busy state (flight_id=%s, ok=%s, err=%s)",
+                        flight_id,
+                        ok,
+                        err,
+                    )
+                continue
+            flight_payload, callbacks = flight
+            self._finish_in_flight_save_on_main(
+                ok,
+                err,
+                callbacks,
+                payload=flight_payload,
+                sync=False,
+            )
+            self._reap_disk_save_worker_thread()
+
+    def _disk_save_worker_thread_is_alive(self) -> bool:
+        worker = getattr(self, "_disk_save_worker_thread", None)
+        return worker is not None and worker.is_alive()
+
+    def _reap_disk_save_worker_thread(self) -> None:
+        worker = getattr(self, "_disk_save_worker_thread", None)
+        if worker is not None and not worker.is_alive():
+            self._disk_save_worker_thread = None
+
+    def _journal_disk_save_worker_busy(self) -> bool:
+        return self._save_write_in_progress or self._disk_save_worker_thread_is_alive()
+
+    def _join_disk_save_worker_thread(self, *, timeout_s: float = 0.0) -> bool:
+        worker = getattr(self, "_disk_save_worker_thread", None)
+        if worker is None:
+            return True
+        if worker.is_alive():
+            worker.join(timeout=timeout_s if timeout_s > 0 else 0.001)
+            if worker.is_alive():
+                return False
+        self._disk_save_worker_thread = None
+        return True
+
+    def _poll_save_completions(self) -> None:
+        """Drain async journal save completions on the UI thread (#97)."""
+        self._drain_disk_save_results()
+        self._drain_save_completion_queue()
+        if (
+            not getattr(self, "_save_write_in_progress", False)
+            and self._pending_save_payload is not None
+            and not self._disk_save_worker_thread_is_alive()
+            and not self._save_after_id
+        ):
+            self._flush_save(sync=False)
+        delay = 15 if getattr(self, "_save_write_in_progress", False) else 100
+        try:
+            self.root.after(delay, self._poll_save_completions)
+        except tk.TclError:
+            pass
+
+    def cancel_pending_save(self) -> None:
+        """Drop debounced save state so a restore cannot be overwritten by stale memory."""
+        if self._save_after_id:
+            try:
+                self.root.after_cancel(self._save_after_id)
+            except tk.TclError:
+                pass
+            self._save_after_id = None
+        self._pending_save_payload = None
+        self._pending_save_allow_plaintext_downgrade = False
+        self._save_after_callbacks = []
+
+    def defer_saves_for_restore(self) -> None:
+        """Hold pending saves while a restore is in flight; flush after restore ends."""
+        if self._save_after_id:
+            try:
+                self.root.after_cancel(self._save_after_id)
+            except tk.TclError:
+                pass
+            self._save_after_id = None
+        if self._pending_save_payload is not None or self._save_after_callbacks:
+            self._restore_deferred_saves.append(
+                (
+                    self._pending_save_payload,
+                    list(self._save_after_callbacks),
+                    self._pending_save_allow_plaintext_downgrade,
+                    self._vault_passphrase_for_fitness_io(),
+                )
+            )
+        self._pending_save_payload = None
+        self._pending_save_allow_plaintext_downgrade = False
+        self._save_after_callbacks = []
+
+    def discard_deferred_saves_after_restore(self) -> None:
+        """Drop saves queued during restore; notify waiters without writing disk."""
+        for _payload, callbacks, _allow, _passphrase in self._restore_deferred_saves:
+            self._invoke_save_callbacks(callbacks, False, None)
+        self._restore_deferred_saves.clear()
+
+    def flush_deferred_saves_after_restore(self) -> None:
+        if not self._restore_deferred_saves:
+            return
+        for payload, callbacks, allow_downgrade, deferred_passphrase in self._restore_deferred_saves:
+            if payload is not None:
+                self._pending_save_payload = payload
+            self._pending_save_allow_plaintext_downgrade = allow_downgrade
+            self._restore_flush_vault_passphrase = deferred_passphrase
+            self._save_after_callbacks.extend(callbacks)
+        self._restore_deferred_saves.clear()
+        if self._pending_save_payload is not None:
+            self._flush_save(sync=True)
+
+    def wait_for_save_idle(self, *, timeout_s: float = 8.0) -> bool:
+        """Wait until an in-flight save finishes (does not start a new save)."""
+        import time
+
+        deadline = time.monotonic() + timeout_s
+        root_gone = False
+        while (
+            getattr(self, "_save_write_in_progress", False)
+            or not self._disk_save_result_queue.empty()
+            or not self._save_completion_queue.empty()
+            or self._disk_save_worker_thread_is_alive()
+        ):
+            if time.monotonic() > deadline:
+                return False
+            self._drain_disk_save_results()
+            self._drain_save_completion_queue()
+            if (
+                not getattr(self, "_save_write_in_progress", False)
+                and self._pending_save_payload is not None
+            ):
+                self._flush_save(sync=False)
+            idle = getattr(self, "_save_idle_event", None)
+            if idle is not None:
+                idle.wait(timeout=0.05)
+            if root_gone:
+                time.sleep(0.01)
+                continue
+            try:
+                self.root.update_idletasks()
+                self.root.update()
+            except tk.TclError:
+                root_gone = True
+        self._drain_disk_save_results()
+        self._drain_save_completion_queue()
+        if (
+            not getattr(self, "_save_write_in_progress", False)
+            and self._pending_save_payload is not None
+            and not root_gone
+        ):
+            self._flush_save(sync=False)
+            return self.wait_for_save_idle(timeout_s=max(0.0, deadline - time.monotonic()))
+        remaining = max(0.0, deadline - time.monotonic())
+        if not self._join_disk_save_worker_thread(timeout_s=remaining):
+            return False
+        return True
+
+    def save_data_flush_and_wait(
+        self,
+        *,
+        timeout_s: float = 30.0,
+        recompute_fitness: bool = False,
+        allow_plaintext_downgrade: bool = False,
+    ) -> tuple[bool, BaseException | None]:
+        """Queue an immediate background save and block until it finishes (#97).
+
+        Use for export/restore-adjacent paths that must read a consistent journal
+        from disk. Interactive toggles should use ``save_data(flush=True)`` instead.
+        """
+        import time
+
+        from backup_dialog_ui import restore_operation_in_progress
+
+        if restore_operation_in_progress():
+            return False, OSError("Cannot save while a restore is in progress")
+
+        done = threading.Event()
+        outcome: list[tuple[bool, BaseException | None]] = [(False, None)]
+
+        def on_complete(ok: bool, err: BaseException | None) -> None:
+            outcome[0] = (ok, err)
+            done.set()
+
+        self.save_data(
+            flush=True,
+            recompute_fitness=recompute_fitness,
+            allow_plaintext_downgrade=allow_plaintext_downgrade,
+            on_complete=on_complete,
+        )
+        deadline = time.monotonic() + timeout_s
+        while not done.is_set():
+            if time.monotonic() > deadline:
+                return False, TimeoutError("Timed out waiting for journal save")
+            self._drain_disk_save_results()
+            self._drain_save_completion_queue()
+            if (
+                not self._save_write_in_progress
+                and self._pending_save_payload is not None
+            ):
+                self._flush_save(sync=False)
+            try:
+                self.root.update_idletasks()
+                self.root.update()
+            except tk.TclError:
+                break
+            time.sleep(0.01)
+        return outcome[0]
 
     def save_data(
         self,
@@ -859,20 +1617,36 @@ class PersonalDevelopmentTracker:
         *,
         recompute_fitness: bool = False,
         flush: bool = False,
+        sync_journal: bool = False,
         on_complete: Callable[[bool, BaseException | None], None] | None = None,
+        allow_plaintext_downgrade: bool = False,
     ) -> None:
+        from backup_dialog_ui import restore_operation_in_progress
+
+        if restore_operation_in_progress():
+            payload = self._payload(recompute_fitness=recompute_fitness)
+            callbacks: list[Callable[[bool, BaseException | None], None]] = []
+            if on_complete is not None:
+                callbacks.append(on_complete)
+            self._restore_deferred_saves.append(
+                (payload, callbacks, allow_plaintext_downgrade, self._vault_passphrase_for_fitness_io())
+            )
+            return
         if categories is not None:
             self.categories = categories
         if on_complete is not None:
             self._save_after_callbacks.append(on_complete)
         payload = self._payload(recompute_fitness=recompute_fitness)
         self._pending_save_payload = payload
-        os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
+        self._pending_save_allow_plaintext_downgrade = allow_plaintext_downgrade
+        journal_path = paths.data_file()
+        self.data_path = journal_path
+        os.makedirs(os.path.dirname(journal_path), exist_ok=True)
         if flush:
             if self._save_after_id:
                 self.root.after_cancel(self._save_after_id)
                 self._save_after_id = None
-            self._flush_save(sync=True)
+            self._flush_save(sync=sync_journal)
             return
         if self._save_after_id:
             self.root.after_cancel(self._save_after_id)
@@ -897,10 +1671,15 @@ class PersonalDevelopmentTracker:
         self._invoke_save_callbacks(callbacks, ok, error)
 
     def _show_save_error_banner(self, error: BaseException | None) -> None:
-        logging.error("Save failed: %s", error)
+        if isinstance(error, (PlaintextJournalDowngradeRefusedError, PlaintextFitnessDowngradeRefusedError)):
+            logging.error("Save failed: journal write was refused")
+            detail = str(error)
+            file_label = None
+        else:
+            logging.error("Save failed: %s", error)
+            file_label = os.path.basename(paths.data_file()) or "data.json"
+            detail = str(error) if error else "Could not save your data."
         banner = self.ensure_status_banner()
-        file_label = os.path.basename(DATA_FILE) or "data.json"
-        detail = str(error) if error else "Could not save your data."
         banner.show_error(f"Save failed: {detail}", file_name=file_label)
 
     def _finish_save(self, ok: bool, error: BaseException | None) -> None:
@@ -910,64 +1689,227 @@ class PersonalDevelopmentTracker:
         self._show_save_error_banner(error)
         self._notify_save_complete(False, error)
 
-    def _schedule_chained_flush(self, *, sync: bool) -> None:
+    def _schedule_chained_flush(
+        self, *, sync: bool
+    ) -> tuple[bool, BaseException | None] | None:
         if self._pending_save_payload is None and not self._save_after_callbacks:
-            return
+            return (True, None) if sync else None
         if sync:
-            self._flush_save(sync=True)
-            return
+            return self._flush_save(sync=True)
         if self._save_after_id:
-            return
+            return None
         self._save_after_id = self.root.after(0, lambda: self._flush_save(sync=False))
+        return None
 
-    def _flush_save(self, sync: bool = False) -> None:
+    def _flush_save(self, sync: bool = False) -> tuple[bool, BaseException | None] | None:
+        from backup_dialog_ui import restore_operation_in_progress
+
         self._save_after_id = None
-        if self._save_write_in_progress:
-            return
-        payload = self._pending_save_payload
-        if payload is None:
-            return
-
-        callbacks = self._save_after_callbacks
+        pending_payload = self._pending_save_payload
+        pending_allow = getattr(self, "_pending_save_allow_plaintext_downgrade", False)
+        pending_callbacks = list(self._save_after_callbacks)
+        self._pending_save_payload = None
+        if hasattr(self, "_pending_save_allow_plaintext_downgrade"):
+            self._pending_save_allow_plaintext_downgrade = False
         self._save_after_callbacks = []
+        if restore_operation_in_progress():
+            if pending_payload is not None or pending_callbacks:
+                self._restore_deferred_saves.append(
+                    (
+                        pending_payload,
+                        pending_callbacks,
+                        pending_allow,
+                        self._vault_passphrase_for_fitness_io(),
+                    )
+                )
+            return (False, None) if sync else None
+        if self._journal_disk_save_worker_busy():
+            if pending_payload is not None:
+                self._pending_save_payload = pending_payload
+            if hasattr(self, "_pending_save_allow_plaintext_downgrade"):
+                self._pending_save_allow_plaintext_downgrade = pending_allow
+            self._save_after_callbacks = pending_callbacks
+            if sync:
+                if not self.wait_for_save_idle():
+                    return False, TimeoutError("Another save is still in progress")
+                return self._flush_save(sync=True)
+            return None
+        payload = pending_payload
+        if payload is None:
+            if pending_callbacks:
+                self._invoke_save_callbacks(pending_callbacks, False, None)
+            return (True, None) if sync else None
 
+        callbacks = pending_callbacks
+
+        allow_downgrade = pending_allow
         encrypted = bool(self.settings.get("encryption_enabled"))
         passphrase = self.vault_passphrase
-        path = DATA_FILE
+        if allow_downgrade:
+            encrypted = False
+            passphrase = None
+        configure_fitness_vault(encryption_enabled=encrypted, passphrase=passphrase)
+        path = paths.data_file()
+        self.data_path = path
 
-        def write() -> None:
-            save_data_file(path, payload, encrypted=encrypted, passphrase=passphrase)
+        app_data_dir = paths.user_data_dir()
 
-        def on_done(ok: bool, error: BaseException | None) -> None:
-            self._save_write_in_progress = False
-            self._invoke_save_callbacks(callbacks, ok, error)
-            if ok:
-                if self._pending_save_payload is payload:
-                    self._pending_save_payload = None
-            else:
-                self._show_save_error_banner(error)
-                if self._pending_save_payload is payload:
-                    self._pending_save_payload = None
-            self._schedule_chained_flush(sync=sync)
+        def persist_fitness_store() -> None:
+            from progression.db import get_fitness_db_path
+            from progression.fitness_store_io import (
+                allow_plaintext_fitness_downgrade,
+                ensure_vault_fitness_on_disk_encrypted,
+                persist_active_profile_fitness_store,
+            )
 
-        def run_async() -> None:
-            try:
-                write()
-            except Exception as exc:  # noqa: BLE001
-                self.root.after(0, lambda e=exc: on_done(False, e))
-            else:
-                self.root.after(0, lambda: on_done(True, None))
+            fitness_ctx = (
+                allow_plaintext_fitness_downgrade()
+                if allow_downgrade
+                else contextlib.nullcontext()
+            )
+            with fitness_ctx:
+                fitness_io_pass = getattr(self, "_vault_passphrase_for_fitness_io", lambda: None)()
+                fitness_passphrase = fitness_io_pass or passphrase
+                fitness_path = get_fitness_db_path()
+                if encrypted and fitness_passphrase:
+                    ensure_vault_fitness_on_disk_encrypted(fitness_path)
+                persist_active_profile_fitness_store(
+                    fitness_path,
+                    encrypted=encrypted,
+                    passphrase=fitness_passphrase,
+                )
+
+        def finish_local(
+            ok: bool, error: BaseException | None
+        ) -> tuple[bool, BaseException | None] | None:
+            return self._finish_in_flight_save_on_main(
+                ok, error, callbacks, payload=payload, sync=sync
+            )
 
         self._save_write_in_progress = True
+        idle = getattr(self, "_save_idle_event", None)
+        if idle is not None:
+            idle.clear()
+        try:
+            persist_fitness_store()
+        except Exception as exc:  # noqa: BLE001
+            result = finish_local(False, exc)
+            return result if sync else None
+        try:
+            self._guard_journal_before_disk_write(
+                path=path,
+                payload=payload,
+                app_data_dir=app_data_dir,
+                encrypted=encrypted,
+                passphrase=passphrase,
+                allow_downgrade=allow_downgrade,
+            )
+        except Exception as exc:  # noqa: BLE001
+            result = finish_local(False, exc)
+            return result if sync else None
         if sync:
             try:
-                write()
+                _disk_write_journal_payload(
+                    path,
+                    payload,
+                    encrypted=encrypted,
+                    passphrase=passphrase,
+                    allow_plaintext_downgrade=allow_downgrade,
+                )
             except Exception as exc:  # noqa: BLE001
-                on_done(False, exc)
-            else:
-                on_done(True, None)
+                return finish_local(False, exc) or (False, exc)
+            result = finish_local(True, None)
+            return result if result is not None else (True, None)
+        if self._disk_save_worker_thread_is_alive():
+            self._pending_save_payload = payload
+            self._pending_save_allow_plaintext_downgrade = allow_downgrade
+            self._save_after_callbacks = callbacks
+            self._save_write_in_progress = False
+            idle = getattr(self, "_save_idle_event", None)
+            if idle is not None:
+                idle.set()
+            self._schedule_chained_flush(sync=False)
+            return None
+        disk_payload = copy.deepcopy(payload)
+        flight_id = self._allocate_disk_save_flight_id(payload, callbacks)
+        global _BACKGROUND_SAVE_COUNT
+        with _BACKGROUND_SAVE_LOCK:
+            _BACKGROUND_SAVE_COUNT += 1
+            _BACKGROUND_SAVES_IDLE.clear()
+        worker = threading.Thread(
+            target=_background_journal_disk_write_worker,
+            kwargs={
+                "path": path,
+                "payload": disk_payload,
+                "encrypted": encrypted,
+                "passphrase": passphrase,
+                "allow_plaintext_downgrade": allow_downgrade,
+                "flight_id": flight_id,
+                "result_queue": self._disk_save_result_queue,
+            },
+            daemon=True,
+        )
+        self._disk_save_worker_thread = worker
+        try:
+            worker.start()
+        except Exception as exc:  # noqa: BLE001
+            self._pop_disk_save_flight(flight_id)
+            with _BACKGROUND_SAVE_LOCK:
+                _BACKGROUND_SAVE_COUNT -= 1
+                if _BACKGROUND_SAVE_COUNT <= 0:
+                    _BACKGROUND_SAVE_COUNT = 0
+                    _BACKGROUND_SAVES_IDLE.set()
+            result = finish_local(False, exc)
+            return result if sync else None
+        return None
+
+    def _collect_unread_unreadable_reps_warnings(
+        self, warnings: list[dict[str, str]]
+    ) -> list[dict[str, str]]:
+        dismissed = set(get_fitness_settings(self.settings).get("dismissed_unreadable_reps") or [])
+        return [item for item in warnings if item.get("id") not in dismissed]
+
+    def _dismiss_unreadable_reps_warnings(self, warnings: list[dict[str, str]]) -> None:
+        if not warnings:
             return
-        threading.Thread(target=run_async, daemon=True).start()
+        fitness = self.settings.setdefault("fitness", {})
+        dismissed = list(fitness.get("dismissed_unreadable_reps") or [])
+        seen = set(dismissed)
+        for item in warnings:
+            entry_id = item.get("id")
+            if entry_id and entry_id not in seen:
+                dismissed.append(entry_id)
+                seen.add(entry_id)
+        fitness["dismissed_unreadable_reps"] = dismissed
+        self.settings["fitness"] = get_fitness_settings(self.settings)
+        self.save_data()
+
+    def _show_unreadable_reps_banner_if_needed(self) -> None:
+        warnings = list(self._pending_unreadable_reps_warnings)
+        if not warnings:
+            return
+        self._pending_unreadable_reps_warnings = []
+        message = format_unreadable_reps_banner_message(len(warnings))
+
+        def show_details() -> None:
+            lines = [f"{item.get('date', '?')}: {item.get('movement', 'movement')}" for item in warnings]
+            messagebox.showinfo(
+                "Unreadable reps",
+                "These logs were skipped when calculating program progress:\n\n"
+                + "\n".join(lines),
+            )
+
+        def dismiss_banner() -> None:
+            self._dismiss_unreadable_reps_warnings(warnings)
+            self.ensure_status_banner().dismiss()
+
+        self.ensure_status_banner().show_info(
+            message,
+            extra_actions=[
+                ("Details", show_details),
+                ("Dismiss", dismiss_banner),
+            ],
+        )
 
     def ensure_status_banner(self) -> StatusBanner:
         if self._status_banner is not None:
@@ -1327,18 +2269,26 @@ class PersonalDevelopmentTracker:
         actions_host.pack(fill=tk.X, pady=(0, 4))
         next_cat = self.first_unlogged_category()
         if next_cat:
-            ttk.Button(
+            log_style = (
+                "TButton"
+                if nav_items.deep_work_active(self)
+                else "Accent.TButton"
+            )
+            self._log_one_btn = ttk.Button(
                 actions,
                 text=f"Log one → {CATEGORY_SHORT_LABELS.get(next_cat, next_cat)}",
-                style="Accent.TButton",
+                style=log_style,
                 command=lambda: self.open_log_dialog(next_cat),
-            ).pack(side=tk.LEFT, padx=(0, 8))
-        elif logged_count:
-            ttk.Label(
-                actions,
-                text="All listed domains have a check-in — nothing more required.",
-                style="OnSurfaceMuted.TLabel",
-            ).pack(side=tk.LEFT)
+            )
+            self._log_one_btn.pack(side=tk.LEFT, padx=(0, 8))
+        else:
+            self._log_one_btn = None
+            if logged_count:
+                ttk.Label(
+                    actions,
+                    text="All listed domains have a check-in — nothing more required.",
+                    style="OnSurfaceMuted.TLabel",
+                ).pack(side=tk.LEFT)
         journal_btn = ttk.Button(actions, text="Journal", command=self.show_journal)
         journal_btn.pack(side=tk.LEFT, padx=(0, 8))
         attach_shortcut_tooltip(
@@ -1576,6 +2526,8 @@ class PersonalDevelopmentTracker:
             return self._session_counts_cache
         counts: dict[str, int] = {}
         for session in self.sessions:
+            if not isinstance(session, dict):
+                continue
             date_str = session.get("date")
             if date_str:
                 counts[date_str] = counts.get(date_str, 0) + 1
@@ -1634,14 +2586,33 @@ class PersonalDevelopmentTracker:
             self._nav_buttons = {}
             self._nav_pack_order = []
             self._nav_frame = None
+            self._assistant_panel = None
             self._ensure_shell()
         else:
             # Shell exists, refresh header chrome (for backup restore, etc.)
             self._refresh_header_chrome()
         
         self._build_content(recompute=True)
+        if getattr(self, "_shell_content_mode", "today") == "sync":
+            from sync_pane_ui import mount_sync_pane
+
+            if self._content_pane is not None and self._content_pane.winfo_exists():
+                for child in self._content_pane.winfo_children():
+                    child.destroy()
+                mount_sync_pane(self._content_pane, self)
         self._dashboard_ready = True
-    
+        self._ensure_assistant_panel_installed()
+
+    def _ensure_assistant_panel_installed(self) -> None:
+        if not self._journal_load_complete:
+            return
+        if self._assistant_slot is None:
+            return
+        from assistant_panel import install_assistant_panel
+
+        if getattr(self, "_assistant_panel", None) is None:
+            install_assistant_panel(self)
+
     def _restore_content_focus(self) -> None:
         """Restore focus after content rebuild (#128 / #155)."""
         if self._content_pane is None or not self._content_pane.winfo_exists():
@@ -1719,21 +2690,33 @@ class PersonalDevelopmentTracker:
         )
         self._date_label.pack(side=tk.RIGHT)
         
-        # Sidebar (#131) - pack before content
-        self._sidebar_slot = ttk.Frame(self._shell_frame)
+        # Body row: sidebar | main column | assistant dock (#239)
+        self._shell_body = ttk.Frame(self._shell_frame)
+        self._shell_body.pack(fill=tk.BOTH, expand=True)
+
+        self._sidebar_slot = ttk.Frame(self._shell_body)
         self._sidebar_slot.pack(side=tk.LEFT, fill=tk.Y)
         self._build_sidebar()
-        
+
+        self._shell_main_column = ttk.Frame(self._shell_body)
+        self._shell_main_column.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        self._assistant_slot = ttk.Frame(self._shell_body, width=chat_store.DEFAULT_PANEL_WIDTH)
+        try:
+            self._assistant_slot.pack_propagate(False)
+        except tk.TclError:
+            pass
+
         # Banner host (persistent, for Deep Work and future banners)
-        self._banner_host = ttk.Frame(self._shell_frame)
+        self._banner_host = ttk.Frame(self._shell_main_column)
         self._banner_host.pack(fill=tk.X, padx=16, pady=(0, 0))
-        
+
         # Footer (persistent) - pack before content to avoid clipping at minsize/high DPI
-        self._shell_footer = ttk.Frame(self._shell_frame)
+        self._shell_footer = ttk.Frame(self._shell_main_column)
         self._shell_footer.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
-        
+
         # Content pane (persistent frame, children rebuilt) - pack after footer
-        self._content_pane = ttk.Frame(self._shell_frame)
+        self._content_pane = ttk.Frame(self._shell_main_column)
         self._content_pane.pack(fill=tk.BOTH, expand=True)
         ttk.Separator(self._shell_footer, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(0, 10))
         footer_actions = ttk.Frame(self._shell_footer)
@@ -1754,6 +2737,21 @@ class PersonalDevelopmentTracker:
         if not getattr(self, "_keyboard_shortcuts_bound", False):
             install_global_shortcuts(self)
         apply_sidebar_shortcut_tooltips(self)
+
+    def toggle_assistant_panel(self) -> None:
+        from assistant_panel import toggle_assistant_panel
+
+        toggle_assistant_panel(self)
+
+    def _reload_assistant_chat_store(self) -> None:
+        from assistant_panel import install_assistant_panel
+
+        panel = getattr(self, "_assistant_panel", None)
+        if panel is None:
+            if self._assistant_slot is not None:
+                install_assistant_panel(self)
+            return
+        panel.reload_for_journal(self.data_path)
 
     def _build_sidebar(self) -> None:
         """Build the left sidebar navigation (#131)."""
@@ -1788,28 +2786,52 @@ class PersonalDevelopmentTracker:
         nav_container = tk.Frame(container, bg=sidebar_bg)
         nav_container.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
         
+        from sidebar_nav import (
+            ACCENT_BAR_HEIGHT_PX,
+            ACCENT_BAR_WIDTH_PX,
+            NAV_ITEM_HEIGHT_PX,
+            attach_sidebar_hover,
+            bind_sidebar_nav_keyboard,
+            set_sidebar_active,
+            wrap_sidebar_action,
+        )
+
         self._sidebar_nav_buttons = []
         self._sidebar_nav_frames = {}
-        
+        self._sidebar_nav_buttons_by_id = {}
+        self._sidebar_nav_accent_bars = {}
+
         sidebar_actions: dict[str, Callable[[], None]] = {
             "today": lambda: self._raise_or_open("today"),
             "fitness_hub": lambda: self._raise_or_open("fitness"),
             "reflect": self.show_reflect,
             "journal": lambda: self._raise_or_open("journal"),
+            "assistant": self.toggle_assistant_panel,
             "graphs": lambda: self._raise_or_open("graphs"),
             "weekly_summary": self.show_weekly_summary,
         }
-        
+
         for spec in nav_items.sidebar_nav_items():
-            btn_frame = tk.Frame(nav_container, bg=sidebar_bg, height=36)
+            btn_frame = tk.Frame(nav_container, bg=sidebar_bg, height=NAV_ITEM_HEIGHT_PX)
             btn_frame.pack(fill=tk.X, padx=8, pady=1)
             btn_frame.pack_propagate(False)
             self._sidebar_nav_frames[spec.id] = btn_frame
-            
+
+            accent_bar = tk.Frame(
+                btn_frame,
+                bg=sidebar_bg,
+                width=ACCENT_BAR_WIDTH_PX,
+                height=ACCENT_BAR_HEIGHT_PX,
+            )
+            accent_bar.pack(side=tk.LEFT, padx=(4, 0), pady=(10, 10))
+            accent_bar.pack_propagate(False)
+            self._sidebar_nav_accent_bars[spec.id] = accent_bar
+
+            action = wrap_sidebar_action(self, spec.id, sidebar_actions[spec.id])
             btn = tk.Button(
                 btn_frame,
                 text=spec.label,
-                command=sidebar_actions[spec.id],
+                command=action,
                 bg=sidebar_bg,
                 fg=theme["fg"],
                 font=FONTS["caption"],
@@ -1817,19 +2839,21 @@ class PersonalDevelopmentTracker:
                 cursor="hand2",
                 anchor="w",
                 padx=8,
+                takefocus=1,
             )
             btn.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
             self._sidebar_nav_buttons.append(btn)
-            
-            def on_enter(e, b=btn):
-                if b["state"] != "disabled":
-                    b.configure(bg=theme["surface"])
-            
-            def on_leave(e, b=btn):
-                b.configure(bg=sidebar_bg)
-            
-            btn.bind("<Enter>", on_enter)
-            btn.bind("<Leave>", on_leave)
+            self._sidebar_nav_buttons_by_id[spec.id] = btn
+            attach_sidebar_hover(
+                btn,
+                nav_id=spec.id,
+                tracker=self,
+                sidebar_bg=sidebar_bg,
+                surface=theme["surface"],
+            )
+
+        bind_sidebar_nav_keyboard(self, self._sidebar_nav_buttons_by_id)
+        set_sidebar_active(self, "today")
         
         hint_row = tk.Frame(nav_container, bg=sidebar_bg)
         hint_row.pack(fill=tk.X, padx=16, pady=(4, 0))
@@ -1888,27 +2912,57 @@ class PersonalDevelopmentTracker:
         )
         self._sidebar_more_btn.pack(fill=tk.X)
 
+    def _sidebar_nav_id_for_window_key(self, window_key: str) -> str | None:
+        mapping = {
+            "today": "today",
+            "fitness": "fitness_hub",
+            "journal": "journal",
+            "graphs": "graphs",
+        }
+        return mapping.get(window_key)
+
     def _raise_or_open(self, window_key: str) -> None:
         """Open a window or raise it if already open (#131)."""
+        from sidebar_nav import set_sidebar_active
+
+        nav_id = self._sidebar_nav_id_for_window_key(window_key)
         existing = self._open_windows.get(window_key)
         if existing is not None:
             try:
                 if existing.winfo_exists():
+                    if nav_id:
+                        set_sidebar_active(self, nav_id)
                     existing.lift()
                     existing.focus_force()
                     return
             except tk.TclError:
                 pass
             del self._open_windows[window_key]
-        
+
         if window_key == "today":
+            from backup_dialog_ui import restore_operation_in_progress
+
+            if restore_operation_in_progress():
+                self.ensure_status_banner().show_error(
+                    "Wait for sync to finish before leaving this screen."
+                )
+                return
+            was_sync = getattr(self, "_shell_content_mode", "today") == "sync"
+            self._shell_content_mode = "today"
+            if nav_id:
+                set_sidebar_active(self, nav_id)
             self.root.lift()
             self.root.focus_force()
             if self._content_pane and self._content_pane.winfo_exists():
+                if not self._dashboard_ready:
+                    self.create_dashboard()
+                elif was_sync:
+                    self._build_content(recompute=True)
                 self._content_pane.focus_set()
         elif window_key == "fitness":
             if nav_items.deep_work_blocks_action(self, item_id="fitness_hub"):
                 return
+            set_sidebar_active(self, "fitness_hub")
             self.show_fitness_hub()
         elif window_key == "journal":
             self.show_journal()
@@ -1941,8 +2995,11 @@ class PersonalDevelopmentTracker:
 
     def show_reflect(self) -> None:
         """Open one-screen daily reflection for today (#113)."""
+        from sidebar_nav import set_sidebar_active
+
         if nav_items.deep_work_blocks_action(self, item_id="reflect"):
             return
+        set_sidebar_active(self, "reflect")
         from reflect_page_ui import open_reflect_page
 
         open_reflect_page(self)
@@ -1954,11 +3011,29 @@ class PersonalDevelopmentTracker:
         """
         if self._content_pane is None or not self._content_pane.winfo_exists():
             return
+        if getattr(self, "_shell_content_mode", "today") == "sync":
+            return
         
         focused_widget = self.root.focus_get()
         focused_path = str(focused_widget) if focused_widget else None
 
         self._snapshot_inline_todo_state()
+
+        self._content_build_generation += 1
+        build_generation = self._content_build_generation
+
+        def _build_stale() -> bool:
+            return build_generation != self._content_build_generation
+
+        def _abort_stale_build() -> None:
+            busy.stop()
+            if self._content_build_busy is busy:
+                self._content_build_busy = None
+
+        prev_busy = self._content_build_busy
+        if prev_busy is not None:
+            prev_busy.stop()
+            self._content_build_busy = None
         
         for child in self._content_pane.winfo_children():
             child.destroy()
@@ -1972,6 +3047,7 @@ class PersonalDevelopmentTracker:
             theme=self.theme,
             delay_ms=180,
         )
+        self._content_build_busy = busy
         
         if DEBUG_DELAY_MS > 0:
             _perf_log(f"Applying debug delay: {DEBUG_DELAY_MS}ms")
@@ -1980,60 +3056,112 @@ class PersonalDevelopmentTracker:
         
         chunk_times = []
         
+        log_bar_built = False
+        build_error_state = self._today_build_error_state
+        build_errors: list[tuple[str, Exception]] = []
+
+        def _schedule_content_focus_restore() -> None:
+            should_restore = bool(getattr(self, "_content_focus_restore_target", None))
+            if focused_path and focused_path.startswith(str(self._content_pane)):
+                should_restore = True
+            if should_restore:
+                self.root.after(10, lambda: self._restore_content_focus())
+
+        def _restore_inline_todo_focus() -> None:
+            _schedule_content_focus_restore()
+
+        def do_retry() -> None:
+            show_today_build_banner(
+                self,
+                build_error_state,
+                on_retry=do_retry,
+                on_details=do_details,
+                retrying=True,
+            )
+            begin_retry_spinner(self, build_error_state)
+            self.refresh_dashboard(full=False, recompute=True)
+
+        def do_details() -> None:
+            open_details_dialog(
+                self.root,
+                self.theme,
+                build_error_state.log_path,
+                build_error_state.traceback_text,
+            )
+
+        def _note_build_error(error: Exception, chunk: str) -> None:
+            build_errors.append((chunk, error))
+            build_error_state.record(error, chunk=chunk)
+
+        def _present_build_errors() -> None:
+            if not log_bar_built:
+                show_inline_error_panel(self._content_pane, self.theme)
+            show_today_build_banner(
+                self,
+                build_error_state,
+                on_retry=do_retry,
+                on_details=do_details,
+            )
+            build_error_state.repeat_failure = True
+            _restore_inline_todo_focus()
+
+        def _finish_content_build() -> None:
+            busy.stop()
+            if self._content_build_busy is busy:
+                self._content_build_busy = None
+            if build_errors:
+                _present_build_errors()
+            else:
+                build_error_state.clear()
+                dismiss_today_load_banner(self)
+            total_time = time.time() - build_start_time
+            _perf_log(f"Content build complete: {total_time*1000:.1f}ms total")
+            for name, duration in chunk_times:
+                _perf_log(f"  - {name}: {duration*1000:.1f}ms")
+
         def chunk_1_setup():
+            if _build_stale():
+                _abort_stale_build()
+                return
             chunk_start = time.time()
-            if recompute:
-                self._invalidate_caches()
-                self.insights = self._get_insights()
+            try:
+                if recompute:
+                    self._invalidate_caches()
+                    self.insights = self._get_insights()
+            except Exception as e:
+                _note_build_error(e, "setup")
             chunk_times.append(("setup", time.time() - chunk_start))
             if DEBUG_DELAY_MS > 0:
                 self.root.after(DEBUG_DELAY_MS, chunk_2_build_log_bar)
             else:
                 self.root.after_idle(chunk_2_build_log_bar)
-        
+
         def chunk_2_build_log_bar():
+            if _build_stale():
+                _abort_stale_build()
+                return
+            nonlocal log_bar_built
             chunk_start = time.time()
             try:
                 self.create_todays_log_bar()
+                log_bar_built = True
             except Exception as e:
-                busy.stop()
-                _show_build_error(e)
-                return
+                _note_build_error(e, "log_bar")
             chunk_times.append(("log_bar", time.time() - chunk_start))
             self.root.after_idle(chunk_3_finalize)
-        
+
         def chunk_3_finalize():
+            if _build_stale():
+                _abort_stale_build()
+                return
             chunk_start = time.time()
-            if focused_path and focused_path.startswith(str(self._content_pane)):
-                self.root.after(10, lambda: self._restore_content_focus())
+            try:
+                _schedule_content_focus_restore()
+            except Exception as e:
+                _note_build_error(e, "finalize")
             chunk_times.append(("finalize", time.time() - chunk_start))
-            busy.stop()
-            total_time = time.time() - build_start_time
-            _perf_log(f"Content build complete: {total_time*1000:.1f}ms total")
-            for name, duration in chunk_times:
-                _perf_log(f"  - {name}: {duration*1000:.1f}ms")
-        
-        def _show_build_error(error):
-            error_frame = ttk.Frame(self._content_pane, style="Surface.TFrame")
-            error_frame.pack(fill=tk.BOTH, expand=True, padx=16, pady=16)
-            ttk.Label(
-                error_frame,
-                text="Couldn't load today's log.",
-                style="OnSurfaceError.TLabel",
-            ).pack(pady=(0, 8))
-            ttk.Label(
-                error_frame,
-                text=str(error),
-                style="OnSurfaceMuted.TLabel",
-                wraplength=600,
-            ).pack(pady=(0, 16))
-            ttk.Button(
-                error_frame,
-                text="Retry",
-                command=lambda: self.refresh_dashboard(full=False, recompute=True),
-            ).pack()
-            messagebox.showerror("Build Error", f"Couldn't load today's log:\n\n{error}")
-        
+            _finish_content_build()
+
         self.root.after_idle(chunk_1_setup)
 
     def _build_overview_tab(self, parent: ttk.Frame) -> None:
@@ -2440,7 +3568,9 @@ class PersonalDevelopmentTracker:
         dialog.minsize(520, 480)
         dialog.configure(bg=self.theme["bg"])
         dialog.transient(self.root)
-        dialog.grab_set()
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(self, dialog)
 
         cat_data = self.categories[cat_name]
         today = datetime.now().strftime("%Y-%m-%d")
@@ -2802,6 +3932,28 @@ class PersonalDevelopmentTracker:
                     dialog.destroy()
             if date_str == self.today_str() and self._reminder_scheduler is not None:
                 self._reminder_scheduler.notify_logged_today()
+            pending_key = getattr(self, "_sync_review_hand_edit_key", None)
+            if pending_key:
+                import sync_hash
+                import sync_conflict_resolve as sync_conflict_resolve_mod
+
+                record_key = sync_hash.day_entry_record_key(date_str, cat_name)
+                if str(pending_key) == record_key:
+                    self._sync_review_hand_edit_key = None
+                    if sync_conflict_resolve_mod.resolve_hand_edit_day_entry(
+                        self, date_str, cat_name
+                    ):
+
+                        def _persist_review_cleared() -> None:
+                            def on_saved(ok: bool, _err: BaseException | None) -> None:
+                                if not ok:
+                                    self.ensure_status_banner().show_error(
+                                        "Saved your edit, but review status could not be updated."
+                                    )
+
+                            self.save_data(flush=True, on_complete=on_saved)
+
+                        self.root.after_idle(_persist_review_cleared)
             self.refresh_dashboard()
             banner = self.ensure_status_banner()
             if guidance_text:
@@ -2895,19 +4047,23 @@ class PersonalDevelopmentTracker:
                 text.insert(tk.END, f"{item.get('body', '')}\n")
 
     def show_weekly_summary(self) -> None:
+        from sidebar_nav import set_sidebar_active
+
         if nav_items.deep_work_blocks_action(self, item_id="weekly_summary"):
             return
         existing = self._open_windows.get("weekly_summary")
         if existing is not None:
             try:
                 if existing.winfo_exists():
+                    set_sidebar_active(self, "weekly_summary")
                     existing.lift()
                     existing.focus_force()
                     return
             except tk.TclError:
                 pass
             del self._open_windows["weekly_summary"]
-        
+
+        set_sidebar_active(self, "weekly_summary")
         window = tk.Toplevel(self.root)
         self._track_window("weekly_summary", window)
         window.title("Weekly Summary")
@@ -3000,38 +4156,89 @@ class PersonalDevelopmentTracker:
     def show_milestones(self) -> None:
         show_milestones_dialog(self)
 
+    def show_welcome(self) -> None:
+        show_onboarding(self, review_only=True)
+
     def show_journal(self) -> None:
+        from deferred_toplevel import run_deferred_toplevel_build
+        from journal_ui import JOURNAL_WINDOW_GEOMETRY, JOURNAL_WINDOW_MINSIZE, show_journal_window
+        from sidebar_nav import set_sidebar_active
+
         existing = self._open_windows.get("journal")
         if existing is not None:
             try:
                 if existing.winfo_exists():
+                    set_sidebar_active(self, "journal")
                     existing.lift()
                     existing.focus_force()
                     return
             except tk.TclError:
                 pass
             del self._open_windows["journal"]
-        
-        before_children = set(self.root.winfo_children())
-        show_journal_window(self)
-        self.root.update_idletasks()
-        after_children = set(self.root.winfo_children())
-        new_windows = after_children - before_children
-        for child in new_windows:
-            if isinstance(child, tk.Toplevel):
-                self._track_window("journal", child)
-                break
+
+        set_sidebar_active(self, "journal")
+        win = tk.Toplevel(self.root)
+        win.title("Journal")
+        win.geometry(JOURNAL_WINDOW_GEOMETRY)
+        win.minsize(*JOURNAL_WINDOW_MINSIZE)
+        win.configure(bg=self.theme["bg"])
+        win.transient(self.root)
+
+        def build() -> None:
+            show_journal_window(self, host=win)
+
+        run_deferred_toplevel_build(
+            win,
+            theme=self.theme,
+            busy_label="Loading Journal…",
+            build=build,
+        )
+        self._track_window("journal", win)
 
     def set_quick_capture_enabled(self, enabled: bool, *, persist: bool = True) -> None:
-        self.settings = quick_capture.apply_quick_capture_settings(
-            self.settings,
-            {"enabled": bool(enabled)},
-        )
-        if persist:
-            self.save_data(flush=True)
-        if not enabled:
+        if enabled:
+            self.settings = quick_capture.apply_quick_capture_settings(
+                self.settings,
+                {"enabled": True},
+            )
+            if persist:
+                if quick_capture_panel_is_open(self):
+                    self.settings = quick_capture.commit_build_success(self.settings)
+                else:
+                    self.settings[quick_capture.QC_BUILDING_SETTINGS_KEY] = True
+                self.save_data(flush=True)
+        else:
+            self.settings = quick_capture.apply_quick_capture_settings(
+                self.settings,
+                {"enabled": False},
+            )
+            self.settings.pop(quick_capture.QC_BUILDING_SETTINGS_KEY, None)
+            if persist:
+                self.save_data(flush=True)
             self.stop_focus_shield()
         self.sync_quick_capture_panel()
+
+    def _sync_quick_capture_at_startup(self) -> None:
+        if quick_capture.is_quick_capture_building(self.settings):
+            self.settings = quick_capture.commit_build_failure(self.settings)
+            self.save_data(flush=True)
+            close_quick_capture_panel(self)
+            self.root.after(50, self._show_quick_capture_interrupted_notice)
+            return
+        self.sync_quick_capture_panel()
+
+    def _show_quick_capture_interrupted_notice(self) -> None:
+        from quick_capture_ui import QC_INTERRUPTED_NOTICE
+
+        def turn_on() -> None:
+            self.ensure_status_banner().dismiss()
+            self.set_quick_capture_enabled(True)
+
+        self.ensure_status_banner().show_info(
+            QC_INTERRUPTED_NOTICE,
+            extra_actions=[("Turn on", turn_on)],
+            dismissible=True,
+        )
 
     def sync_quick_capture_panel(self) -> None:
         if quick_capture.is_quick_capture_enabled(self.settings):
@@ -3329,6 +4536,28 @@ class PersonalDevelopmentTracker:
         )
         self._deep_work_end_btn.pack(side=tk.LEFT)
 
+    def _apply_deep_work_main_accent(self, active: bool) -> None:
+        """#132 / #134: End Deep Work is the sole accent while a session runs."""
+        log_btn = self._log_one_btn
+        if log_btn is not None:
+            try:
+                if log_btn.winfo_exists():
+                    log_btn.configure(style="TButton" if active else "Accent.TButton")
+            except tk.TclError:
+                pass
+        if self._deep_work_extend_btn is not None:
+            try:
+                self._deep_work_extend_btn.configure(style="TButton")
+            except tk.TclError:
+                pass
+        end_btn = self._deep_work_end_btn
+        if end_btn is not None:
+            try:
+                if end_btn.winfo_exists():
+                    end_btn.configure(style="Accent.TButton" if active else "TButton")
+            except tk.TclError:
+                pass
+
     def _apply_deep_work_chrome(self) -> None:
         active = nav_items.deep_work_active(self)
         if active:
@@ -3344,16 +4573,7 @@ class PersonalDevelopmentTracker:
                 populate_today_more_menu(today_more, self, self.theme)
             except tk.TclError:
                 pass
-        if self._deep_work_extend_btn is not None:
-            try:
-                self._deep_work_extend_btn.configure(style="TButton")
-            except tk.TclError:
-                pass
-        if self._deep_work_end_btn is not None:
-            try:
-                self._deep_work_end_btn.configure(style="TButton")
-            except tk.TclError:
-                pass
+        self._apply_deep_work_main_accent(active)
         if self._deep_work_banner is not None:
             try:
                 if active:
@@ -3437,6 +4657,10 @@ class PersonalDevelopmentTracker:
             except tk.TclError:
                 pass
 
+        from sidebar_nav import set_sidebar_active
+
+        set_sidebar_active(self, getattr(self, "_sidebar_active_id", None))
+
     def _widget_inside(self, widget: tk.Misc | None, ancestor: tk.Misc | None) -> bool:
         if widget is None or ancestor is None:
             return False
@@ -3516,6 +4740,11 @@ class PersonalDevelopmentTracker:
 
     def show_backup(self) -> None:
         show_backup_dialog(self)
+
+    def show_sync(self) -> None:
+        from sync_pane_ui import open_sync_pane
+
+        open_sync_pane(self)
 
     def show_security(self) -> None:
         show_security_dialog(self)
@@ -3768,39 +4997,59 @@ class PersonalDevelopmentTracker:
         run_search()
 
     def show_graphs(self) -> None:
+        from deferred_toplevel import run_deferred_toplevel_build
+        from graphs import open_graphs
+        from sidebar_nav import set_sidebar_active
+
         existing = self._open_windows.get("graphs")
         if existing is not None:
             try:
                 if existing.winfo_exists():
+                    set_sidebar_active(self, "graphs")
                     existing.lift()
                     existing.focus_force()
                     return
             except tk.TclError:
                 pass
             del self._open_windows["graphs"]
-        
-        from graphs import open_graphs
-        before_children = set(self.root.winfo_children())
-        open_graphs(
-            self.root,
-            self.entries,
-            self.categories,
-            self.theme,
-            journal_data=self.journal,
-            fitness_settings=self.settings.get("fitness"),
-            app_settings=self.settings,
-            on_graph_settings_changed=self._save_graph_settings,
+
+        set_sidebar_active(self, "graphs")
+        win = tk.Toplevel(self.root)
+        win.title("Graphing & Progress")
+        win.geometry("1180x820")
+        win.configure(bg=self.theme["bg"])
+
+        def build() -> None:
+            open_graphs(
+                self.root,
+                self.entries,
+                self.categories,
+                self.theme,
+                journal_data=self.journal,
+                fitness_settings=self.settings.get("fitness"),
+                app_settings=self.settings,
+                on_graph_settings_changed=self._save_graph_settings,
+                host=win,
+                tracker=self,
+            )
+
+        run_deferred_toplevel_build(
+            win,
+            theme=self.theme,
+            busy_label="Loading graphs…",
+            build=build,
         )
-        self.root.update_idletasks()
-        after_children = set(self.root.winfo_children())
-        new_windows = after_children - before_children
-        for child in new_windows:
-            if isinstance(child, tk.Toplevel):
-                self._track_window("graphs", child)
-                break
+        self._track_window("graphs", win)
 
     def _save_graph_settings(self, payload: dict) -> None:
-        self.settings["graphs"] = payload.get("graphs", {})
+        if "graphs" in payload:
+            self.settings["graphs"] = payload.get("graphs", {})
+        if "assistant" in payload:
+            self.settings = apply_assistant_settings(self.settings, payload.get("assistant"))
+        self.save_data(flush=True)
+
+    def _save_assistant_settings(self, payload: dict) -> None:
+        self.settings = apply_assistant_settings(self.settings, payload.get("assistant"))
         self.save_data(flush=True)
 
     def show_graphs_ai(self) -> None:
@@ -3816,6 +5065,7 @@ class PersonalDevelopmentTracker:
             app_settings=self.settings,
             on_graph_settings_changed=self._save_graph_settings,
             initial_tab="ai_insight",
+            tracker=self,
         )
 
     def _show_ai_insight(self, *, default_days: int = 7) -> None:
@@ -3829,6 +5079,8 @@ class PersonalDevelopmentTracker:
             journal_data=self.journal,
             fitness_settings=self.settings.get("fitness"),
             default_days=default_days,
+            app_settings=self.settings,
+            on_assistant_settings_changed=self._save_assistant_settings,
         )
 
     def _on_fitness_session_saved(
@@ -3986,11 +5238,23 @@ class PersonalDevelopmentTracker:
             self.show_log_exercise()
             # Note: actual refresh happens via _on_fitness_session_saved callback
         
+        def on_repeat_session(session_id: str) -> None:
+            fitness_ui.repeat_session_into_log(
+                self.root,
+                repo,
+                session_id,
+                tracker=self,
+                fitness_settings=self.settings.get("fitness"),
+                theme=self.theme,
+                on_session_saved=self._on_fitness_session_saved,
+            )
+
         history_view = WorkoutHistoryView(
             parent=win,
             repo=repo,
             theme=self.theme,
             on_log_workout=on_log_workout_with_refresh,
+            on_repeat_session=on_repeat_session,
         )
         self._workout_history_view = history_view
         
@@ -4011,7 +5275,9 @@ class PersonalDevelopmentTracker:
         editor.minsize(720, 480)
         editor.configure(bg=self.theme["bg"])
         editor.transient(self.root)
-        editor.grab_set()
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(self, editor)
 
         working = json.loads(json.dumps(self.categories))
 
@@ -4196,7 +5462,7 @@ class PersonalDevelopmentTracker:
             self._invalidate_caches()
             self.save_data()
             editor.destroy()
-            messagebox.showinfo("Saved", "Categories updated.")
+            self.show_save_success_banner("Categories updated.")
             self.refresh_dashboard()
 
         def reset_defaults() -> None:
@@ -4236,6 +5502,10 @@ def main() -> None:
     import sys
 
     import deep_links
+
+    import user_data_migration
+
+    user_data_migration.run_at_startup()
 
     protocol_url = deep_links.extract_protocol_arg(sys.argv)
     owns_lock = deep_links.acquire_instance_lock()

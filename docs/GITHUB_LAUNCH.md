@@ -59,15 +59,15 @@ GitHub → **Settings** → **General** → **Social preview**
 
 Upload: `assets/integral-icon-source.png` (1280×640 crop or a banner you design later)
 
-For now the square icon works as a placeholder on the Releases page via the attached zip.
+For now the square icon works as a placeholder on the Releases page via the attached exe asset.
 
 ---
 
 ## First release
 
-1. Run `.\build.ps1`
-2. Zip `dist\Integral\` → `Integral-v0.1.0-windows.zip`
-3. Create release **v0.1.0** with title: `Integral v0.1.0 — first public release`
+1. Bump `APP_VERSION` in `paths.py` and merge to `main`
+2. Tag **v0.1.0** and push — CI builds `Integral-v0.1.0.exe` + `SHA256SUMS` and publishes the GitHub Release
+3. Release title: `Integral v0.1.0 — first public release`
 4. Release notes template:
 
 ```markdown
@@ -83,9 +83,9 @@ For now the square icon works as a placeholder on the Releases page via the atta
 - Dark mode, graphs, weekly summary, category editor
 
 ### Install (Windows)
-1. Download `Integral-v0.1.0-windows.zip`
-2. Unzip
-3. Double-click `Integral.exe`
+1. Download `Integral-v0.1.0.exe` and `SHA256SUMS` from the GitHub Release
+2. Verify hash (`Get-FileHash -Algorithm SHA256 … | Format-List` matches `SHA256SUMS`)
+3. Double-click the exe
 
 Data saves to `%APPDATA%\Integral\data.json`.
 

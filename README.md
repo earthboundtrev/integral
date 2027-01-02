@@ -1,6 +1,6 @@
 # Integral
 
-**Local-first holistic life tracking** — daily reflection across life domains you define, a private journal, fitness progression across multiple training systems, and exports/backups so your history survives. Python + Tkinter desktop app for Windows. AI writes the application code; a human sets the requirements, reviews the changes, and decides what ships.
+**Local-first holistic life tracking** — daily reflection across life domains you define, a private journal, fitness progression across multiple training systems, and exports/backups so your history survives. **Windows desktop** (Python + Tkinter), plus an **optional native Android companion** for quick capture and encrypted sync—still no cloud account. AI writes the application code; a human sets the requirements, reviews the changes, and decides what ships.
 
 > Previously developed as "Personal Development Tracker"; the app is **Integral**.
 
@@ -12,6 +12,7 @@ Full background: [Trevor Thompson](#about-the-builder).
 
 - [Why Integral](#why-integral)
 - [Quick start](#quick-start)
+  - [Android companion (sideload)](#android-companion-sideload)
 - [What you get](#what-you-get)
 - [How This Codebase Is Built](#how-this-codebase-is-built)
   - [Workflow evolution](#workflow-evolution)
@@ -63,7 +64,7 @@ But paper stinks as the *system*:
 
 Some of us don't really *know* what we think until it's outside our heads. Pen and paper are still the best tools I know for that — slow enough to feel honest, physical enough to stick. But paper alone can't carry everything I need to work through: eighteen life domains, fitness progressions, plans versus what actually happened, threads I need to find again months later.
 
-I built Integral because **externalizing information is how I process it** — not as a productivity trick, but as a cognitive need. Once something is written in a structure I chose, I can compare days, notice drift, and stop rehearsing the same thoughts in a loop. A generic notes app captures fragments. A cloud journal often stops being *mine* the moment the hardware or the sync model changes. I wanted one place that holds the whole picture and stays on my machine.
+I built Integral because **externalizing information is how I process it** — not as a productivity trick, but as a cognitive need. Once something is written in a structure I chose, I can compare days, notice drift, and stop rehearsing the same thoughts in a loop. A generic notes app captures fragments. A cloud journal often stops being *mine* the moment the hardware or the sync model changes. I wanted one place that holds the whole picture and stays under my control—on my PC and, when I need it, on my phone—without a company's cloud in the middle.
 
 If you're the kind of person who reaches for a notebook when something won't settle — and you've hit the ceiling of what paper alone can organize — you're probably the same kind of person who ends up building something like this. The need doesn't show up on a feature checklist. It's why the app exists at all.
 
@@ -81,9 +82,9 @@ I care enough to use it. I just wasn't going to hand-write all of this code myse
 
 ### What Integral gives you
 
-- **Everything lives on your machine** — searchable, reviewable, exportable
-- **Optional encryption** — journal-grade privacy for thoughts you would not put on a random cloud app
-- **Backups and CSV export** — full zip backup includes life data, Writing Project manuscripts (`creative/`), and fitness progress; CSV Export also ships a creative documents zip for offline copies
+- **Everything lives on your devices** — desktop and optional phone; searchable, reviewable, exportable
+- **Optional encryption** — vault passphrase encrypts your journal and workout store on disk (in-memory SQLite snapshot when the vault is on); if encryption is turned off outside Data & Security, startup warns you before the dashboard opens; if the live journal is missing but an encrypted backup remains, startup offers to restore it (encryption stays on and the backup is kept)
+- **Backups and CSV export** — full zip backup includes life data, Writing Project manuscripts (`creative/`), and fitness progress; optional passphrase-encrypted `.integral-backup.enc` export and restore from Backup & Restore; restore saves a timestamped safety copy under `Safety backups/` (with undo); CSV Export also ships a creative documents zip for offline copies
 - **Backdated entries with a reason** — catch up honestly without pretending you logged on the day (accountability, not cheating the tool)
 - **Fitness Hub** — CC and other programs as structured progressions, not scattered notes
 - **Writing Projects** — novels and scripts with an inspiration document beside the manuscript (autosave, local files)
@@ -108,6 +109,56 @@ pip install -r requirements.txt -r requirements-build.txt
 
 User data: `%APPDATA%\Integral\data.json` (encrypted optional via Data & Security).
 
+### Android companion (sideload)
+
+There is a **native Kotlin** phone app in [`android/`](android/) (Jetpack Compose). It is **not** distributed through Google Play—you build an APK and **sideload it over USB** (`adb install` or copy the file to the phone). **Minimum Android 8.0 (API 26)** is set in `android/app/build.gradle.kts`.
+
+**What the phone does today (v1):** five tabs—**Capture** (todos), **Workout**, **Today** (area ratings and optional notes), **Sync**, and **Settings** (Reminders on/off). **Daytime logging reminders** (09:00, 12:00, 15:00, 18:00 local; quiet overnight) are **on by default**—gentle generic notifications, no journal or rating text on the lock screen; turn them off in **Settings → Reminders** (Android 13+ asks once for notification permission). After you log anything that day (rating, capture, finished todo, or saved workout), remaining reminders for that local day stop until the next morning. Data is **encrypted on the phone** with your passphrase. Journal, graphs, Fitness Hub depth, AI insights, and merge conflict review stay on **Windows desktop** (phone v1 is capture + sync, not a full mirror of the app).
+
+**Sync with desktop (local-only, no cloud):**
+
+- **Encrypted file** — export or import `.integral-sync.enc` on either side (USB cable, SD card, or any file copy you control). Desktop: **More → Sync**. Same merge rules as [sync v1](docs/specs/sync-v1.md); desktop takes pre-sync safety copies before applying changes.
+- **Optional home Wi-Fi** — after one-time pairing by copying the pairing code from the desktop Sync pane into your phone, press **Sync now** on the desktop, then on the phone enter the IP and port it shows and tap **Sync now (Wi-Fi)** on the same LAN (TLS 1.3; listener only while Sync is open). No Integral account and no third-party sync server.
+- If the same record changed on both devices, **kept-both review** runs on the **computer**; the phone points you to **More → Sync** on Windows.
+
+**Build and install (Windows):** from the repo, `cd android`, run `.\gradlew.bat assembleDebug`, then install `app\build\outputs\apk\debug\app-debug.apk` with `adb install -r` (USB debugging on the phone) or copy the APK to the device. Full requirements (Android Studio or standalone SDK + JDK 17–22), Galaxy A11–style phone prep, and security notes are in [android/README.md](android/README.md). Use the **debug** APK only—unsigned release builds do not install. When [#445](https://github.com/earthboundtrev/integral/issues/445) ships, a green **Android** CI run may also offer `app-debug.apk` as a short-lived downloadable artifact for trusted runs. CI assembles and unit-tests the app via [`.github/workflows/android.yml`](.github/workflows/android.yml) when `android/` changes. Policy: [ADR-010](docs/adr/010-private-device-sync.md) (device-to-device sync), [ADR-011](docs/adr/011-android-kotlin-companion-spike.md) (Kotlin stack).
+
+### CI policy (documentation-only pull requests)
+
+**docs-only PRs skip full tests** — on each pull request the Windows `build` job always runs; step `classify` (`scripts/ci_docs_only_pr.py`) skips pytest, exe build, and PR artifacts when every changed file is documentation-only (Markdown outside `.cursor/`, plus `docs/**/*.md` and `tutorials/**/*.md`). **main runs the full suite after merge** on every push to `main`. **When unsure, run the tests** locally or include a non-doc path so CI runs on the PR.
+
+### Download a PR build (Windows)
+
+Pull requests that include application or workflow changes run a **Windows EXE** job. When it succeeds:
+
+1. Open the PR on GitHub → **Checks** → **Windows EXE (PR)** (or the **Actions** tab).
+2. Download the artifact named `integral-pr<N>-<8-char-sha>` (7-day retention; sha is the **PR head** commit). It contains `Integral.exe`, `BUILD.txt` (`app_version`, merge `commit`, `pr_head_commit`, build time), and `Run-Test.cmd`. See `docs/WINDOWS_PR_BUILD_CHECKLIST.md` for manual QA and **NEEDS-WINDOWS** Tk tests.
+3. Run `Integral.exe` directly, or use `Run-Test.cmd` to force data under `%TEMP%\Integral-RunTest`. The window title includes **TEST BUILD** when using the test data folder; the CI exe defaults to `%APPDATA%\Integral-test\`, not your real `%APPDATA%\Integral\`.
+4. PR builds are **unsigned**. Windows SmartScreen may block the first run — choose **More info** → **Run anyway**.
+
+To point any build at a custom folder (dev or QA), set `INTEGRAL_DATA_DIR` to an absolute path before launch.
+
+### Download a release (Windows)
+
+Official builds are published on [GitHub Releases](https://github.com/earthboundtrev/integral/releases) when a `v*` tag matches `APP_VERSION` in `paths.py` (for example `v0.3.11.5.6`). Each release includes:
+
+- `Integral-v{version}.exe` — production onefile build (data defaults to `%APPDATA%\Integral\`, not the PR test folder)
+- `SHA256SUMS` — SHA-256 digest for the exe (verify before you run)
+
+Release exes are **unsigned**. Windows SmartScreen may block the first run — choose **More info** → **Run anyway**. Compare the file hash with the published `SHA256SUMS` line before launching:
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\Integral-v0.3.11.5.6.exe | Format-List
+# Hash field must match the hex token before the spaces in SHA256SUMS
+Select-String -Pattern 'Integral-v0.3.11.5.6.exe' .\SHA256SUMS
+```
+
+```cmd
+certutil -hashfile Integral-v0.3.11.5.6.exe SHA256
+```
+
+Prerelease tags (for example `v0.0.0-test`) are marked as GitHub **prerelease** assets.
+
 ## What you get
 
 | Area | Features |
@@ -127,18 +178,20 @@ User data: `%APPDATA%\Integral\data.json` (encrypted optional via Data & Securit
 | **Creative/Mental Work** | Open Writing Projects from the category log; **Log writing session** marks creative progress for the day |
 | **Deep Work** | Focus timer (25 / 50 / 90 / custom); quieter nav; optional open a writing project; +10 min or end early |
 | **Activity** | GitHub-style contribution grid; click any day; smooth horizontal scroll |
-| **Save feedback** | Top-of-window success/error banners (truthful after disk write; errors stay until ✕); inline validation on Save and focus-out; post-reflection guidance as a dismissable banner with **Don't show again** (re-enable in Settings); workout save uses **Undo** instead of a delete-confirm modal |
+| **Save feedback** | Top-of-window success/error banners (truthful after disk write; errors stay until ✕); inline validation on Save and focus-out; post-reflection guidance as a dismissable banner with **Don't show again** (re-enable in Settings); workout save uses **Undo** instead of a delete-confirm modal; if Today's Log fails to build, a non-modal inline message plus **Today didn't fully load · Retry · Details** banner (traceback in `integral.log`, no blocking error dialog) |
 | **Snappy UI** | Soft Overview refresh (no full rebuild on Refresh/save paths); cached fitness day counts; footer / Today's Log scroll coalesced so fast flicks do not ghost buttons |
 | **Streak** | Overall streak counts life log, journal, or fitness for the day; updates as soon as you save; mid-day grace if today is still empty; **click the header streak pill (· details)** to open Overview & Categories in a full window (activity grid, guidance, domain cards) so the main dashboard stays Today's Log-focused |
 | **Quick Capture** | Optional always-on-top panel (off by default): open from **Today's Log** (next to Journal / More…) or the footer nav; today's todos + scheduled backlog with collapsible sections, inline edit, and drag-free ↑/↓ reordering; **finish always logs to a life domain** (prompts for category if missing — same idea as Link → day entry / YouTube); link starters; Journal now; quick-log opener; **domain typeahead** on category pickers; Deep Work timer + Windows focus shield (minimize chosen apps) |
-| **Fitness Hub** | CC1/CC2/SS/SM/OG/EC/FTR — nested book → program → steps; **Log Exercise** with **Add** (picker + metrics), **+ Set** (copy last queued row), **Repeat last session**, re-pick/remove queued sets without Canceling the draft, **Save Session** with banner **Undo**; **volume vs last log** while logging (↑/→/↓ on sets×reps or weighted volume; click for history carousel) |
+| **Fitness Hub** | CC1/CC2/SS/SM/OG/EC/FTR — nested book → program → steps; **Log Exercise** with **Add** (picker + metrics), **+ Set** (copy last queued row), **Repeat last session ▾** (recent sessions overlay, last-of-type shortcuts, **Pick from history…**), re-pick/remove queued sets without Canceling the draft, **Save Session** with banner **Undo**; **Workout history** — **Repeat this session** queues a past workout into today's log without closing history; **volume vs last log** while logging (↑/→/↓ on sets×reps or weighted volume; click for history carousel) |
 | **Fitness skill tree** | Progressive logging DAG for full CC1 Big Six, full CC2 ladders, and Strong Medicine resistance progressions (squat→barbell, sumo DL, DB bench/press, statue row, plank core) from official Hub tables |
-| **Safety net** | Export CSV (+ creative docs zip + YouTube history CSV when imported), full zip backup (data + `creative/` + fitness), optional vault encryption |
+| **Safety net** | Export CSV (+ creative docs zip + YouTube history CSV when imported), full zip backup (data + `creative/` + fitness), optional encrypted backup file (`.integral-backup.enc`) with separate restore passphrase, optional vault encryption; **More → Sync** pane for encrypted sync files (`.integral-sync.enc`) to merge day entries, todos, and workout records between your own devices (vault on; pre-sync safety copy; USB or any file copy); optional **Connect a phone** Wi‑Fi pairing (#387): copy the one-time pairing code from desktop; desktop **Sync now** shows **Listening on host:port** for the phone; TLS 1.3; listens only while Sync is open; when the same entry changed on both sides, desktop **Review** keeps both versions until you choose (phone points you to Sync on your computer) |
+| **Android companion (v1)** | Sideload Kotlin APK from [`android/`](android/) — Capture, Workout, Today, Sync, and Settings (Reminders) tabs; encrypted local vault; export/import `.integral-sync.enc`; optional pairing via the desktop pairing code and **Sync now (Wi-Fi)** after entering the desktop IP/port (#387); default-on local logging reminders with an easy off switch—remaining slots skip after the first log that day (no cloud push) |
 | **YouTube Takeout** | Import watch history from a free Google Takeout JSON/zip (Data & Security); merge/dedupe locally; optional day notes for Content / Art — no API keys, no account connect |
 | **Reminders** | Windows toasts while Integral is running; optional Start with Windows + minimize-on-close so reminders keep working |
+| **Assistant (optional)** | Docked chat panel (sidebar or **Ctrl+Shift+A**) with saved history, streaming replies, quick insight prompts, and vault-aligned encrypted storage alongside your journal |
 | **AI Insight (optional)** | Local Ollama review of recent logs — see below |
 
-Tests: `python -m pytest tests/ -q`
+Tests: `python -m pytest tests/ -q --timeout=60`
 
 ### Writing Projects & Deep Work
 
@@ -254,7 +307,7 @@ On 10/14/2026 Trevor set up a team of Grok Bot agents around Integral. They don'
 
 | Role | What it does |
 |------|--------------|
-| **Tester** | Uses Integral (Python/Tk desktop app) and finds bugs. |
+| **Tester** | Uses Integral (Windows desktop and/or the sideloaded Android companion) and finds bugs. |
 | **Requirements Analyst** | Turns findings into GitHub issues. |
 | **Product Manager** | Ranks issues and writes Cursor briefs for the work to be done. |
 | **Lead Developer** | Runs the tests each day. |
@@ -321,7 +374,9 @@ python -m pytest tests/ -q
 | [CHANGELOG.md](CHANGELOG.md) | Release notes |
 | [docs/PRD.md](docs/PRD.md) | Product requirements |
 | [docs/VISION.md](docs/VISION.md) | Vision and principles |
-| [docs/BUILD.md](docs/BUILD.md) | Build instructions |
+| [docs/BUILD.md](docs/BUILD.md) | Windows desktop build instructions |
+| [android/README.md](android/README.md) | Android companion build, sideload, and sync |
+| [docs/adr/010-private-device-sync.md](docs/adr/010-private-device-sync.md) | Opt-in device-to-device sync (no cloud) |
 
 ## License
 

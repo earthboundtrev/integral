@@ -53,6 +53,13 @@ NAV_ITEMS: tuple[NavItem, ...] = (
         "journal write",
     ),
     NavItem(
+        "assistant",
+        "Assistant",
+        False,
+        _surfaces("sidebar", "goto"),
+        "assistant chat ollama ai",
+    ),
+    NavItem(
         "graphs",
         "Graphs & Progress",
         True,
@@ -125,6 +132,7 @@ NAV_ITEMS: tuple[NavItem, ...] = (
         "focus timer deep work",
     ),
     NavItem("export", "Export", True, _surfaces("more", "goto"), "export csv", "Data"),
+    NavItem("sync", "Sync", True, _surfaces("more", "goto"), "sync phone export import file", "Data"),
     NavItem("backup", "Backup", True, _surfaces("more", "goto"), "backup restore zip", "Data"),
     NavItem(
         "settings",
@@ -189,7 +197,7 @@ MORE_MENU_ITEM_IDS: frozenset[str] = frozenset(
     if "more" in item.surfaces and item.id != "goto_palette"
 )
 
-THEME_MENU_LABELS: frozenset[str] = frozenset({"Dark Mode", "Light Mode"})
+THEME_MENU_LABELS: frozenset[str] = frozenset({"Dark mode", "Light mode"})
 
 
 def nav_item_for_id(item_id: str) -> NavItem | None:
@@ -269,11 +277,7 @@ def deep_work_blocks_action(tracker: Any, *, item_id: str | None = None, label: 
         return False
     if not is_hidden_during_deep_work(item_id=item_id, label=label, tracker=tracker):
         return False
-    from tkinter import messagebox
-
-    messagebox.showinfo(
-        "Deep Work",
-        "Hidden during Deep Work.",
-        parent=getattr(tracker, "root", None),
-    )
+    ensure = getattr(tracker, "ensure_status_banner", None)
+    if callable(ensure):
+        ensure().show_info("Hidden during Deep Work.")
     return True

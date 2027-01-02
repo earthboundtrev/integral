@@ -6,11 +6,24 @@ import csv
 import json
 import os
 import shutil
+import tempfile
 from datetime import datetime
 from typing import Any
 
+import paths
+import profiles
+import zip_import_safety
+
 # Import the save lock to serialize restore with saves
 from vault import _save_lock
+
+
+def _journal_restore_dest(target_path: str) -> str:
+    if os.path.basename(target_path) == "data.json":
+        from vault import journal_storage_path
+
+        return journal_storage_path(target_path)
+    return target_path
 
 
 def _atomic_json_write(data: dict, target_path: str) -> None:
@@ -18,40 +31,75 @@ def _atomic_json_write(data: dict, target_path: str) -> None:
     
     Shares the same lock as vault.save_data_file to prevent race with background saves.
     """
+    import paths
+    from vault import assert_journal_link_snapshot_unchanged, capture_journal_link_snapshot
+
+    paths.guard_journal_write_path(target_path)
     with _save_lock:
-        os.makedirs(os.path.dirname(target_path) or ".", exist_ok=True)
-        temp_path = f"{target_path}.tmp"
+        link_snapshot = capture_journal_link_snapshot(target_path)
+        write_path = _journal_restore_dest(target_path)
+        os.makedirs(os.path.dirname(write_path) or ".", exist_ok=True)
+        temp_path = f"{write_path}.tmp"
         with open(temp_path, "w", encoding="utf-8") as handle:
             json.dump(data, handle, indent=2, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp_path, target_path)
+        assert_journal_link_snapshot_unchanged(
+            target_path, link_snapshot, expected_storage_path=write_path
+        )
+        os.replace(temp_path, write_path)
 
 
-def atomic_copy_file(src: str, dest: str) -> None:
+def atomic_copy_file(
+    src: str,
+    dest: str,
+    *,
+    journal_link_snapshot: tuple[str, str] | None = None,
+) -> None:
     """Atomically copy file from src to dest using temp + fsync + os.replace.
     
     For one-time migrations and bootstraps. Uses save lock for JSON files.
     """
-    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
-    temp_path = f"{dest}.tmp"
-    
     # Use lock for .json files to serialize with saves
     if dest.endswith(".json"):
+        import paths
+        from vault import (
+            JournalLinkChangedError,
+            assert_journal_link_snapshot_unchanged,
+            capture_journal_link_snapshot,
+        )
+
+        paths.guard_journal_write_path(dest)
         with _save_lock:
-            shutil.copy2(src, temp_path)
-            # Flush and fsync for durability
-            with open(temp_path, "r+b") as f:
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temp_path, dest)
-    else:
-        shutil.copy2(src, temp_path)
-        # Flush and fsync for durability
-        with open(temp_path, "r+b") as f:
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp_path, dest)
+            link_snapshot = journal_link_snapshot or capture_journal_link_snapshot(dest)
+            write_dest = _journal_restore_dest(dest)
+            os.makedirs(os.path.dirname(write_dest) or ".", exist_ok=True)
+            temp_path = f"{write_dest}.tmp"
+            try:
+                shutil.copy2(src, temp_path)
+                with open(temp_path, "r+b") as f:
+                    f.flush()
+                    os.fsync(f.fileno())
+                assert_journal_link_snapshot_unchanged(
+                    dest, link_snapshot, expected_storage_path=write_dest
+                )
+                os.replace(temp_path, write_dest)
+            except JournalLinkChangedError:
+                if os.path.lexists(temp_path):
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        pass
+                raise
+        return
+
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    temp_path = f"{dest}.tmp"
+    shutil.copy2(src, temp_path)
+    with open(temp_path, "r+b") as f:
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temp_path, dest)
 
 
 def export_life_entries_csv(entries: dict, categories: dict, path: str) -> int:
@@ -267,6 +315,8 @@ def write_full_backup(
     *,
     creative_root: str | None = None,
     fitness_db_path: str | None = None,
+    assistant_chats_path: str | None = None,
+    include_assistant_chats: bool = True,
 ) -> dict[str, Any]:
     """Write a full-fidelity zip: data.json + creative/ + optional fitness.db."""
     import zipfile
@@ -295,6 +345,9 @@ def write_full_backup(
             zf.write(abs_path, arcname)
         if has_fitness:
             zf.write(fitness_db_path, "fitness.db")
+        if include_assistant_chats and assistant_chats_path and os.path.isfile(assistant_chats_path):
+            paths.guard_assistant_chats_write_path(assistant_chats_path)
+            zf.write(assistant_chats_path, paths.ASSISTANT_CHATS_FILE_NAME)
         zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
     return manifest
 
@@ -308,12 +361,40 @@ def is_full_backup_zip(path: str) -> bool:
         with zipfile.ZipFile(path, "r") as zf:
             names = set(zf.namelist())
             if "manifest.json" in names and "data.json" in names:
-                manifest = json.loads(zf.read("manifest.json"))
+                budget = zip_import_safety.prepare_zip_import(zf)
+                manifest = json.loads(
+                    zip_import_safety.read_zip_member_bytes(zf, "manifest.json", budget).decode(
+                        "utf-8"
+                    )
+                )
                 return manifest.get("backup_kind") == FULL_BACKUP_KIND
             # Accept zip that simply has data.json + creative/ (forward-compatible).
             return "data.json" in names
+    except zip_import_safety.ZipImportLimitError:
+        # Shape looks like a full backup; restore_full_backup will reject with a clear error.
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                names = set(zf.namelist())
+                return "data.json" in names and "config.json" not in names
+        except OSError:
+            return False
     except (OSError, zipfile.BadZipFile, json.JSONDecodeError, ValueError):
         return False
+
+
+def _install_tree_from_staging(staging_root: str, dest_root: str) -> int:
+    if not os.path.isdir(staging_root):
+        return 0
+    installed = 0
+    for dirpath, _dirnames, filenames in os.walk(staging_root):
+        for name in filenames:
+            abs_path = os.path.join(dirpath, name)
+            rel = os.path.relpath(abs_path, staging_root).replace("\\", "/")
+            dest = os.path.join(dest_root, *rel.split("/"))
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            shutil.copy2(abs_path, dest)
+            installed += 1
+    return installed
 
 
 def restore_full_backup(
@@ -323,6 +404,7 @@ def restore_full_backup(
     creative_root: str | None = None,
     fitness_db_path: str | None = None,
     make_copy: bool = True,
+    vault_passphrase: str | None = None,
 ) -> dict[str, Any]:
     """Restore a full zip backup (data.json + creative/ + optional fitness.db)."""
     import zipfile
@@ -331,46 +413,128 @@ def restore_full_backup(
 
     creative_root = creative_root if creative_root is not None else creative_projects_dir()
     with zipfile.ZipFile(path, "r") as zf:
+        budget = zip_import_safety.prepare_zip_import(zf)
         names = zf.namelist()
         if "data.json" not in names:
             raise ValueError("Full backup missing data.json")
-        payload = json.loads(zf.read("data.json"))
-        if not isinstance(payload, dict):
-            raise ValueError("Backup data.json is not a valid object.")
-        restore_backup_to_path(payload, target_data_path, make_copy=make_copy)
 
-        os.makedirs(creative_root, exist_ok=True)
-        restored_docs = 0
-        for name in names:
-            if not name.startswith("creative/") or name.endswith("/"):
-                continue
-            rel = name[len("creative/") :]
-            if not rel or ".." in rel.split("/"):
-                continue
-            dest = os.path.join(creative_root, *rel.split("/"))
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with zf.open(name) as src, open(dest, "wb") as dst:
-                dst.write(src.read())
-            restored_docs += 1
-
-        fitness_restored = False
-        if fitness_db_path and "fitness.db" in names:
-            os.makedirs(os.path.dirname(fitness_db_path) or ".", exist_ok=True)
-            if make_copy and os.path.exists(fitness_db_path):
-                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-                shutil.copy2(fitness_db_path, f"{fitness_db_path}.bak-{stamp}")
-            with zf.open("fitness.db") as src, open(fitness_db_path, "wb") as dst:
-                dst.write(src.read())
-            fitness_restored = True
+        zip_import_safety.validate_full_backup_namelist(names)
 
         manifest: dict[str, Any] = {}
         if "manifest.json" in names:
             try:
-                manifest = json.loads(zf.read("manifest.json"))
+                manifest = json.loads(
+                    zip_import_safety.read_zip_member_bytes(zf, "manifest.json", budget).decode(
+                        "utf-8"
+                    )
+                )
             except json.JSONDecodeError:
                 manifest = {}
+        if isinstance(manifest, dict):
+            profiles.validate_manifest_profile_ids(manifest)
+
+        with tempfile.TemporaryDirectory() as staging:
+            staging_data = os.path.join(staging, "data.json")
+            zip_import_safety.copy_zip_member_to_file(zf, "data.json", staging_data, budget)
+
+            staging_creative = os.path.join(staging, "creative")
+            os.makedirs(staging_creative, exist_ok=True)
+            for name in names:
+                if not name.startswith("creative/") or name.endswith("/"):
+                    continue
+                rel = name[len("creative/") :]
+                dest = os.path.join(staging_creative, *rel.split("/"))
+                zip_import_safety.copy_zip_member_to_file(zf, name, dest, budget)
+
+            staging_fitness: str | None = None
+            if fitness_db_path and "fitness.db" in names:
+                staging_fitness = os.path.join(staging, "fitness.db")
+                zip_import_safety.copy_zip_member_to_file(zf, "fitness.db", staging_fitness, budget)
+
+            staging_chats: str | None = None
+            if paths.ASSISTANT_CHATS_FILE_NAME in names:
+                staging_chats = os.path.join(staging, paths.ASSISTANT_CHATS_FILE_NAME)
+                zip_import_safety.copy_zip_member_to_file(
+                    zf, paths.ASSISTANT_CHATS_FILE_NAME, staging_chats, budget
+                )
+
+            with open(staging_data, encoding="utf-8") as handle:
+                payload = json.load(handle)
+            if not isinstance(payload, dict):
+                raise ValueError("Backup data.json is not a valid object.")
+
+            chats_path = paths.assistant_chats_path_for_journal(target_data_path)
+            journal_rollback: str | None = None
+            chats_rollback: str | None = None
+            if os.path.isfile(target_data_path):
+                journal_rollback = tempfile.mkstemp(suffix=".journal-rollback")[1]
+                shutil.copy2(target_data_path, journal_rollback)
+            if os.path.isfile(chats_path):
+                chats_rollback = tempfile.mkstemp(suffix=".chats-rollback")[1]
+                shutil.copy2(chats_path, chats_rollback)
+
+            try:
+                restore_backup_to_path(payload, target_data_path, make_copy=make_copy)
+
+                os.makedirs(creative_root, exist_ok=True)
+                restored_docs = _install_tree_from_staging(staging_creative, creative_root)
+
+                fitness_restored = False
+                if staging_fitness and fitness_db_path:
+                    os.makedirs(os.path.dirname(fitness_db_path) or ".", exist_ok=True)
+                    if make_copy and os.path.exists(fitness_db_path):
+                        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                        shutil.copy2(fitness_db_path, f"{fitness_db_path}.bak-{stamp}")
+                    shutil.copy2(staging_fitness, fitness_db_path)
+                    fitness_restored = True
+
+                chats_restored = False
+                if staging_chats:
+                    from vault import confirmed_live_journal_encrypted
+
+                    from assistant_chat_store import install_chats_from_backup
+
+                    journal_encrypted = confirmed_live_journal_encrypted(target_data_path)
+                    install_chats_from_backup(
+                        staging_chats,
+                        target_data_path,
+                        vault_passphrase,
+                        encrypted=bool(journal_encrypted),
+                    )
+                    chats_restored = True
+            except Exception:
+                if journal_rollback and os.path.isfile(journal_rollback):
+                    if os.path.isfile(target_data_path):
+                        atomic_copy_file(journal_rollback, target_data_path)
+                    else:
+                        shutil.copy2(journal_rollback, target_data_path)
+                elif journal_rollback is None and os.path.isfile(target_data_path):
+                    try:
+                        os.remove(target_data_path)
+                    except OSError:
+                        pass
+                if chats_rollback and os.path.isfile(chats_rollback):
+                    if os.path.isfile(chats_path):
+                        atomic_copy_file(chats_rollback, chats_path)
+                    else:
+                        shutil.copy2(chats_rollback, chats_path)
+                elif chats_rollback is None and os.path.isfile(chats_path):
+                    try:
+                        os.remove(chats_path)
+                    except OSError:
+                        pass
+                raise
+            finally:
+                for snap in (journal_rollback, chats_rollback):
+                    if snap and os.path.isfile(snap):
+                        try:
+                            os.remove(snap)
+                        except OSError:
+                            pass
+
         manifest["restored_creative_files"] = restored_docs
         manifest["restored_fitness"] = fitness_restored
+        manifest["restored_assistant_chats"] = chats_restored
         return manifest
 
 
@@ -381,6 +545,7 @@ def restore_backup_file(
     creative_root: str | None = None,
     fitness_db_path: str | None = None,
     make_copy: bool = True,
+    vault_passphrase: str | None = None,
 ) -> dict[str, Any]:
     """Restore from full zip or legacy JSON. Returns a small result dict."""
     if is_full_backup_zip(path):
@@ -390,6 +555,7 @@ def restore_backup_file(
             creative_root=creative_root,
             fitness_db_path=fitness_db_path,
             make_copy=make_copy,
+            vault_passphrase=vault_passphrase,
         )
     backup = load_backup(path)
     restore_backup_to_path(backup, target_data_path, make_copy=make_copy)

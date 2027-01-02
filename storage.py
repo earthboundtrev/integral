@@ -1,6 +1,4 @@
-import json
 import os
-import tempfile
 
 import profiles
 
@@ -8,12 +6,15 @@ DATA_FILE_NAME = "data.json"
 
 
 def get_data_dir():
-    profiles.ensure_app_structure()
-    return profiles.get_profile_dir()
+    import paths
+
+    return os.path.dirname(paths.data_file()) or paths.user_data_dir()
 
 
 def get_data_path():
-    return os.path.join(get_data_dir(), DATA_FILE_NAME)
+    import paths
+
+    return paths.data_file()
 
 
 def get_default_categories():
@@ -124,43 +125,26 @@ def ensure_data_dir():
 
 def load(data_path=None):
     path = data_path or get_data_path()
-    ensure_data_dir()
+    from vault import load_data_file
+
     if not os.path.exists(path):
-        data = empty_data()
-        save(data, path)
-        return data
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+        return empty_data()
+    ensure_data_dir()
+    data = load_data_file(path, passphrase=None)
     data.setdefault("categories", get_default_categories())
     data.setdefault("entries", {})
     return data
 
 
 def save(data, data_path=None):
-    """Atomically save data.json with backup rotation.
-    
-    Write to temp file, fsync, then os.replace. Before replacing, rotate the
-    current good data.json to data.json.bak.
-    """
+    """Persist profile data through the vault journal writer (rotation + encryption guard)."""
     path = data_path or get_data_path()
+    import paths
+    from vault import is_encrypted_file, save_data_file
+
+    paths.guard_journal_write_path(path)
     ensure_data_dir()
-    directory = os.path.dirname(path)
-    fd, temp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        
-        # Rotate current good file to backup before replacing
-        bak_path = f"{path}.bak"
-        if os.path.exists(path):
-            if os.path.exists(bak_path):
-                os.remove(bak_path)
-            os.replace(path, bak_path)
-        
-        os.replace(temp_path, path)
-    except Exception:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
+    settings = data.get("settings") or {}
+    on_disk_encrypted = is_encrypted_file(path)
+    encrypted = bool(settings.get("encryption_enabled")) or on_disk_encrypted
+    save_data_file(path, data, encrypted=encrypted, passphrase=None)

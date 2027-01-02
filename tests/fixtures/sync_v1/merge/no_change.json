@@ -1,0 +1,99 @@
+{
+  "case_id": "no_change",
+  "description": "Local matches base; incoming matches base; journal unchanged.",
+  "base": {
+    "entries": {
+      "2026-06-01": {
+        "Body & Presence": {
+          "rating": 7,
+          "checklist": {},
+          "metrics": {},
+          "notes": "steady"
+        }
+      }
+    },
+    "todos": {
+      "items": [
+        {
+          "id": "aa11bb",
+          "text": "Walk",
+          "done": false,
+          "work_date": "2026-06-01",
+          "category": "Body & Presence",
+          "completed_at": ""
+        }
+      ]
+    }
+  },
+  "base_record_hashes": {
+    "day:2026-06-01:Body & Presence": "3e726043d2970fad2852a20124e1cbca52ce0f3b7f32cbb8faba7cb0f557dd01",
+    "todo:aa11bb": "830beff94846049fec6ed3e8fdde27318cbc2d475123a42ec803b5f72ac5e6b0"
+  },
+  "local": {
+    "entries": {
+      "2026-06-01": {
+        "Body & Presence": {
+          "rating": 7,
+          "checklist": {},
+          "metrics": {},
+          "notes": "steady"
+        }
+      }
+    },
+    "todos": {
+      "items": [
+        {
+          "id": "aa11bb",
+          "text": "Walk",
+          "done": false,
+          "work_date": "2026-06-01",
+          "category": "Body & Presence",
+          "completed_at": ""
+        }
+      ]
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "11111111-1111-1111-1111-111111111111",
+    "exported_at": "2026-06-01T18:00:00Z",
+    "day_entries": [
+      {
+        "date": "2026-06-01",
+        "category": "Body & Presence",
+        "rating": 7,
+        "checklist": {},
+        "metrics": {},
+        "notes": "steady"
+      }
+    ],
+    "todos": [
+      {
+        "id": "aa11bb",
+        "text": "Walk",
+        "done": false,
+        "work_date": "2026-06-01",
+        "category": "Body & Presence",
+        "completed_at": ""
+      }
+    ],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {
+      "2026-06-01": {
+        "Body & Presence": {
+          "rating": 7,
+          "checklist": {},
+          "metrics": {},
+          "notes": "steady"
+        }
+      }
+    },
+    "sync_conflicts_new": 0
+  }
+}

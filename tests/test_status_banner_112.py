@@ -58,6 +58,22 @@ class TestStatusBanner(unittest.TestCase):
         self.root.mainloop()
         self.assertIsNone(self.banner._frame)
 
+    def test_auto_hide_info_when_auto_hide_ms_set(self):
+        self.banner.show_info("Finish or cancel editing first.", auto_hide_ms=80)
+        self.root.update()
+        self.assertIsNotNone(self.banner._frame)
+        self.assertEqual(self.banner._kind, "info")
+        self.root.after(150, self.root.quit)
+        self.root.mainloop()
+        self.assertIsNone(self.banner._frame)
+
+    def test_info_without_auto_hide_ms_stays_until_dismissed(self):
+        self.banner.show_info("Sticky note.")
+        self.root.update()
+        self.root.after(200, self.root.quit)
+        self.root.mainloop()
+        self.assertIsNotNone(self.banner._frame)
+
     def test_success_does_not_replace_error_until_dismissed(self):
         self.banner.show_error("Save failed.")
         self.root.update()
@@ -75,6 +91,37 @@ class TestStatusBanner(unittest.TestCase):
         self.banner.show_error("Failed.")
         self.root.update()
         self.assertEqual(self.banner._kind, "error")
+
+    def test_show_success_extra_actions(self):
+        fired: list[str] = []
+
+        def open_folder() -> None:
+            fired.append("open")
+
+        self.banner.show_success("Backed up.", extra_actions=[("Open folder", open_folder)])
+        self.root.update()
+
+        def walk(w):
+            yield w
+            for child in w.winfo_children():
+                yield from walk(child)
+
+        for widget in walk(self.banner._frame):
+            if widget.winfo_class() == "TButton" and widget.cget("text") == "Open folder":
+                widget.invoke()
+                break
+        self.root.update()
+        self.assertEqual(fired, ["open"])
+
+    def test_set_theme_ignores_destroyed_frame(self):
+        theme2 = dict(self.banner._theme)
+        theme2["success_bg"] = "#111111"
+        self.banner.show_success("Saved.")
+        self.root.update()
+        self.assertIsNotNone(self.banner._frame)
+        self.banner._frame.destroy()
+        self.banner.set_theme(theme2)
+        self.root.update()
 
     def _find_close_button(self, parent: tk.Misc):
         for child in parent.winfo_children():
@@ -160,7 +207,8 @@ class TestSaveFailureBanner(unittest.TestCase):
         root = tk.Tk()
         root.withdraw()
         try:
-            from personal_dev_tracker import DATA_FILE, PersonalDevelopmentTracker
+            from paths import data_file
+            from personal_dev_tracker import PersonalDevelopmentTracker
 
             host = tk.Frame(root)
             host.pack()
@@ -188,11 +236,26 @@ class TestSaveFailureBanner(unittest.TestCase):
             tracker._schedule_chained_flush = lambda sync=False: PersonalDevelopmentTracker._schedule_chained_flush(
                 tracker, sync=sync
             )
-            with patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")) as mock_save:
+            tracker._finish_in_flight_save_on_main = (
+                lambda ok, err, cbs, *, payload, sync: PersonalDevelopmentTracker._finish_in_flight_save_on_main(
+                    tracker, ok, err, cbs, payload=payload, sync=sync
+                )
+            )
+            tracker._guard_journal_before_disk_write = lambda **_kw: None
+            tracker._disk_save_worker_thread_is_alive = lambda: False
+            tracker._journal_disk_save_worker_busy = (
+                lambda: tracker._save_write_in_progress or tracker._disk_save_worker_thread_is_alive()
+            )
+            with (
+                patch(
+                    "progression.fitness_store_io.persist_active_profile_fitness_store",
+                ),
+                patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")) as mock_save,
+            ):
                 PersonalDevelopmentTracker._flush_save(tracker, sync=True)
             root.update()
             self.assertEqual(banner._kind, "error")
-            self.assertIn("data.json", banner._message_var.get() or DATA_FILE)
+            self.assertIn("data.json", banner._message_var.get() or data_file())
             self.assertIsNone(tracker._pending_save_payload)
             self.assertEqual(mock_save.call_count, 1)
         finally:
@@ -229,6 +292,12 @@ class TestSaveFailureBanner(unittest.TestCase):
             tracker._schedule_chained_flush = lambda sync=False: PersonalDevelopmentTracker._schedule_chained_flush(
                 tracker, sync=sync
             )
+            tracker._finish_in_flight_save_on_main = (
+                lambda ok, err, cbs, *, payload, sync: PersonalDevelopmentTracker._finish_in_flight_save_on_main(
+                    tracker, ok, err, cbs, payload=payload, sync=sync
+                )
+            )
+            tracker._guard_journal_before_disk_write = lambda **_kw: None
             banner_errors: list[str] = []
 
             def count_errors(err):
@@ -236,7 +305,16 @@ class TestSaveFailureBanner(unittest.TestCase):
                 PersonalDevelopmentTracker._show_save_error_banner(tracker, err)
 
             tracker._show_save_error_banner = count_errors
-            with patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")) as mock_save:
+            tracker._disk_save_worker_thread_is_alive = lambda: False
+            tracker._journal_disk_save_worker_busy = (
+                lambda: tracker._save_write_in_progress or tracker._disk_save_worker_thread_is_alive()
+            )
+            with (
+                patch(
+                    "progression.fitness_store_io.persist_active_profile_fitness_store",
+                ),
+                patch("personal_dev_tracker.save_data_file", side_effect=OSError("locked")) as mock_save,
+            ):
                 PersonalDevelopmentTracker._flush_save(tracker, sync=True)
             self.assertEqual(mock_save.call_count, 1)
             self.assertEqual(len(banner_errors), 1)

@@ -1,10 +1,17 @@
 """Fitness progression UI and testable helpers."""
 
+from __future__ import annotations
+
 from datetime import datetime
 
 import storage
 from progression.db import FitnessRepository
-from progression.engine import record_performance
+from progression.engine import (
+    LOCK_FINISH_FALLBACK,
+    exercise_log_allowed,
+    first_unmet_prerequisite_finish_phrase,
+    record_performance,
+)
 from progression.seed_loader import seed_all_fitness
 from progression.sessions import (
     bridge_fitness_to_daily_entries,
@@ -15,6 +22,7 @@ from progression.sessions import (
     is_fitness_db_lock_error,
     link_session_to_body_presence,
     prefill_from_latest_session,
+    prefill_from_session,
     snapshot_body_presence_entry,
     snapshot_exercise_progress,
     snapshot_exercise_progress_for_session,
@@ -97,6 +105,43 @@ def format_exercise_picker_label(row: dict) -> str:
     return name
 
 
+def refresh_pending_set_lock_metadata(
+    repo: FitnessRepository,
+    pending_sets: list[dict],
+    *,
+    fitness_settings: dict | None = None,
+) -> None:
+    """Attach ``log_allowed`` / ``lock_finish_phrase`` for queued set display and save."""
+    for item in pending_sets:
+        exercise_id = item.get("exercise_id", "")
+        if exercise_log_allowed(repo, exercise_id, fitness_settings=fitness_settings):
+            item.pop("log_allowed", None)
+            item.pop("lock_finish_phrase", None)
+        else:
+            item["log_allowed"] = False
+            phrase = first_unmet_prerequisite_finish_phrase(
+                repo, exercise_id, fitness_settings=fitness_settings
+            )
+            item["lock_finish_phrase"] = phrase if phrase is not None else ""
+
+
+def partition_pending_sets_for_save(
+    repo: FitnessRepository,
+    pending_sets: list[dict],
+    *,
+    fitness_settings: dict | None = None,
+) -> tuple[list[dict], list[dict]]:
+    allowed: list[dict] = []
+    locked: list[dict] = []
+    for item in pending_sets:
+        exercise_id = item.get("exercise_id", "")
+        if exercise_log_allowed(repo, exercise_id, fitness_settings=fitness_settings):
+            allowed.append(item)
+        else:
+            locked.append(item)
+    return allowed, locked
+
+
 def format_pending_set_line(item: dict) -> str:
     """One-line preview for a queued set in Log Exercise Session."""
     label = item.get("label") or item.get("name") or "Exercise"
@@ -110,11 +155,49 @@ def format_pending_set_line(item: dict) -> str:
     if item.get("weight_kg"):
         extras.append(f"{item['weight_kg']} kg")
     base = f"{label}: {sets}x{reps}"
-    if item.get("prefilled"):
-        base = f"~ {base}"
     if extras:
-        return f"{base} ({', '.join(str(x) for x in extras)})"
+        base = f"{base} ({', '.join(str(x) for x in extras)})"
+    if item.get("log_allowed") is False:
+        phrase = item.get("lock_finish_phrase")
+        if phrase:
+            lock_line = f"Locked: {phrase}"
+        else:
+            lock_line = LOCK_FINISH_FALLBACK
+        return f"{lock_line} — {base}"
     return base
+
+
+def format_save_locked_confirm_body(
+    locked_items: list[dict],
+    allowed_count: int,
+) -> str:
+    parts: list[str] = []
+    for item in locked_items:
+        name = item.get("name") or item.get("label") or "Exercise"
+        phrase = item.get("lock_finish_phrase") or ""
+        if phrase:
+            finish = phrase[0].upper() + phrase[1:]
+        else:
+            finish = LOCK_FINISH_FALLBACK
+        parts.append(f"{name} is locked. {finish}, then it can be saved.")
+    body = " ".join(parts)
+    if allowed_count == 1:
+        body += " The other exercise will be saved now as a new session."
+    else:
+        body += f" The other {allowed_count} will be saved now as a new session."
+    return body
+
+
+def format_partial_save_success_suffix(left_out: list[dict]) -> str:
+    parts: list[str] = []
+    for item in left_out:
+        name = item.get("name") or item.get("label") or "Exercise"
+        phrase = item.get("lock_finish_phrase") or ""
+        if phrase:
+            parts.append(f"{name} was left out: {phrase}.")
+        else:
+            parts.append(f"{name} was left out: {LOCK_FINISH_FALLBACK}.")
+    return " ".join(parts)
 
 
 def enrich_prefill_pending_items(
@@ -629,7 +712,12 @@ def open_log_dialog_for_exercise(
     dialog.geometry("460x620")
     dialog.minsize(420, 480)
     dialog.transient(parent)
-    dialog.grab_set()
+    if tracker is not None:
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(tracker, dialog, parent=parent)
+    else:
+        dialog.grab_set()
     dialog.configure(bg=theme["bg"])
 
     footer = ttk.Frame(dialog, padding=10)
@@ -848,11 +936,74 @@ def open_log_dialog_for_exercise(
     wire_dialog_accent_keys(dialog, save_btn, cancel_btn=cancel_btn)
 
 
+def repeat_session_into_log(
+    parent,
+    repo: FitnessRepository,
+    session_id: str,
+    *,
+    tracker=None,
+    fitness_settings: dict | None = None,
+    theme=None,
+    on_session_saved=None,
+    on_after_save=None,
+    initial_date: str | None = None,
+):
+    """Queue a past session on the log form without opening a second Toplevel (#259)."""
+    import tkinter as tk
+
+    import theme as app_theme
+
+    if theme is None:
+        theme = app_theme.get_theme(False)
+
+    existing = None
+    if tracker is not None:
+        existing = getattr(tracker, "_log_exercise_dialog", None)
+    if existing is not None:
+        try:
+            if existing.winfo_exists():
+                existing.lift()
+                existing.focus_force()
+                repeat_fn = getattr(existing, "_integral_repeat_session", None)
+                if callable(repeat_fn):
+                    repeat_fn(session_id)
+                return existing
+        except tk.TclError:
+            if tracker is not None:
+                tracker._log_exercise_dialog = None
+
+    target = initial_date or datetime.now().strftime("%Y-%m-%d")
+    dialog = open_new_session_dialog(
+        parent,
+        repo,
+        initial_date=target,
+        prefill_session_id=session_id,
+        on_session_saved=on_session_saved,
+        on_after_save=on_after_save,
+        fitness_settings=fitness_settings,
+        theme=theme,
+        tracker=tracker,
+    )
+    if tracker is not None:
+        tracker._log_exercise_dialog = dialog
+
+        def clear_log_dialog_ref(_event: tk.Event | None = None) -> None:
+            if getattr(tracker, "_log_exercise_dialog", None) is dialog:
+                tracker._log_exercise_dialog = None
+
+        dialog.bind("<Destroy>", clear_log_dialog_ref, add="+")
+    return dialog
+
+
+REPLACE_QUEUED_SETS_QUESTION = "Replace queued sets with your last session?"
+
+
 def open_new_session_dialog(
     parent,
     repo: FitnessRepository,
     *,
     initial_date: str | None = None,
+    prefill_session_id: str | None = None,
     on_session_saved=None,
     on_after_save=None,
     fitness_settings: dict | None = None,
@@ -869,16 +1020,40 @@ def open_new_session_dialog(
     if theme is None:
         theme = app_theme.get_theme(False)
 
+    workout_fitness_settings = fitness_settings or getattr(repo, "fitness_settings", None)
+
+    if tracker is not None:
+        existing = getattr(tracker, "_log_exercise_dialog", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.lift()
+                    existing.focus_force()
+                    if prefill_session_id:
+                        repeat_fn = getattr(existing, "_integral_repeat_session", None)
+                        if callable(repeat_fn):
+                            repeat_fn(prefill_session_id)
+                    return existing
+            except tk.TclError:
+                pass
+
     dialog = tk.Toplevel(parent)
     dialog.title("Log Exercise Session")
     dialog.geometry("560x720")
     dialog.minsize(500, 520)
     dialog.transient(parent)
-    dialog.grab_set()
+    if tracker is not None:
+        from ui_modal_grab import modal_grab_set
+
+        modal_grab_set(tracker, dialog, parent=parent)
+    else:
+        dialog.grab_set()
     dialog.configure(bg=theme["bg"])
 
     btn_row = ttk.Frame(dialog, padding=10)
     btn_row.pack(side=tk.BOTTOM, fill=tk.X)
+    repeat_row = ttk.Frame(dialog, padding=(10, 4))
+    repeat_row.pack(side=tk.BOTTOM, fill=tk.X)
     save_session_btn = ttk.Button(btn_row, text="Save Session", style="Accent.TButton")
 
     from inline_validation import make_inline_error_label, set_field_error
@@ -887,23 +1062,60 @@ def open_new_session_dialog(
     form_edited = {"value": False}
     compare_session_ref: dict = {"id": None}
     prefill_notes: list[str] = []
+    repeat_prefill_loaded = {"value": False}
+    confirm_state: dict = {"mode": None}
+    pending_save_split: dict = {"allowed": [], "locked": []}
 
     def mark_edited(*_args) -> None:
         form_edited["value"] = True
 
-    def request_close() -> None:
-        if getattr(dialog, "_integral_log_save_in_progress", False):
-            return
-        if form_edited["value"]:
-            if not messagebox.askyesno(
-                "Discard workout?",
-                "You have unsaved changes. Discard this workout log?",
-                parent=dialog,
-            ):
-                return
-        dialog.destroy()
+    confirm_frame = ttk.Frame(dialog, padding=20)
+    confirm_title = ttk.Label(confirm_frame, text="", font=("Helvetica", 12, "bold"))
+    confirm_title.pack(anchor="w", pady=(0, 8))
+    confirm_body = tk.Label(
+        confirm_frame,
+        text="",
+        justify=tk.LEFT,
+        bg=theme["bg"],
+        fg=theme.get("text", "#111827"),
+        wraplength=480,
+        font=("Helvetica", 10),
+    )
+    confirm_body.pack(anchor="w", fill=tk.X, pady=(0, 16))
+    confirm_btn_row = ttk.Frame(confirm_frame)
+    confirm_btn_row.pack(anchor="w")
 
-    dialog.protocol("WM_DELETE_WINDOW", request_close)
+    def _hide_confirm_panel() -> None:
+        confirm_state["mode"] = None
+        confirm_frame.pack_forget()
+        confirm_btn_row.pack_forget()
+        for child in confirm_btn_row.winfo_children():
+            child.destroy()
+        outer.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        repeat_row.pack(side=tk.BOTTOM, fill=tk.X)
+        btn_row.pack(side=tk.BOTTOM, fill=tk.X)
+
+    def _show_confirm_panel(*, title: str, body: str, default_btn: ttk.Button) -> None:
+        confirm_state["mode"] = "active"
+        confirm_title.config(text=title)
+        confirm_body.config(text=body)
+        outer.pack_forget()
+        repeat_row.pack_forget()
+        btn_row.pack_forget()
+        confirm_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        confirm_btn_row.pack(anchor="w")
+        dialog.after_idle(lambda: default_btn.focus_set())
+
+    def _confirm_escape_keep(_event: tk.Event | None = None) -> str | None:
+        if confirm_state["mode"] != "active":
+            return None
+        primary = confirm_state.get("escape_action")
+        if callable(primary):
+            primary()
+            return "break"
+        return "break"
+
+    dialog.protocol("WM_DELETE_WINDOW", lambda: request_close())
 
     outer, inner, _canvas = ui_scroll.make_scrollable_frame(
         dialog, theme=theme, chrome_bg=theme["bg"]
@@ -1084,7 +1296,23 @@ def open_new_session_dialog(
         _var.trace_add("write", clear_metric_prefill_style)
         _var.trace_add("write", mark_edited)
 
-    ttk.Label(form, text="Queued sets (this session)").pack(anchor="w", pady=(8, 2))
+    queue_heading_row = ttk.Frame(form)
+    queue_heading_row.pack(anchor="w", pady=(8, 2), fill=tk.X)
+    ttk.Label(queue_heading_row, text="Queued sets (this session)").pack(side=tk.LEFT)
+    from_session_hint = ttk.Label(
+        queue_heading_row,
+        text="From last session",
+        style="Muted.TLabel",
+    )
+
+    def update_from_session_hint() -> None:
+        has_prefilled = any(item.get("prefilled") for item in pending_sets)
+        if has_prefilled:
+            from_session_hint.pack(side=tk.LEFT, padx=(8, 0))
+        else:
+            from_session_hint.pack_forget()
+            repeat_prefill_loaded["value"] = False
+
     preview = tk.Listbox(form, height=6, exportselection=False)
     app_theme.style_listbox(preview, theme)
     preview.pack(fill=tk.BOTH, expand=True, pady=(0, 4))
@@ -1093,14 +1321,30 @@ def open_new_session_dialog(
     draft_btns = ttk.Frame(form)
     draft_btns.pack(fill=tk.X, pady=(0, 4))
 
+    from ui_wrapped_checkbutton import bind_label_wraplength
+
     replace_row = ttk.Frame(form)
-    replace_var = tk.StringVar(value="Replace queued sets with your last session?")
-    ttk.Label(replace_row, textvariable=replace_var).pack(side=tk.LEFT, padx=(0, 8))
+    replace_question_label = ttk.Label(
+        replace_row,
+        text=REPLACE_QUEUED_SETS_QUESTION,
+        justify=tk.LEFT,
+    )
+    replace_question_label.pack(anchor="w", fill=tk.X)
+    bind_label_wraplength(replace_question_label)
+    replace_btn_row = ttk.Frame(replace_row)
+    replace_btn_row.pack(anchor="w", fill=tk.X, pady=(4, 0))
 
     def rebuild_preview() -> None:
+        refresh_pending_set_lock_metadata(
+            repo, pending_sets, fitness_settings=workout_fitness_settings
+        )
         preview.delete(0, tk.END)
+        muted_fg = theme.get("muted", "#6B7280")
         for item in pending_sets:
             preview.insert(tk.END, format_pending_set_line(item))
+            if item.get("log_allowed") is False:
+                preview.itemconfig(tk.END, fg=muted_fg)
+        update_from_session_hint()
         if pending_sets:
             copy_set_btn.config(state=tk.NORMAL)
         else:
@@ -1159,30 +1403,32 @@ def open_new_session_dialog(
     if weight_entry is not None:
         weight_entry.bind("<Return>", on_metric_return)
 
-    def apply_repeat_prefill(*, force: bool = False) -> None:
-        if not repeat_state["enabled"]:
-            return
-        if pending_sets and not force:
-            replace_row.pack(fill=tk.X, pady=(0, 6), before=draft_btns)
-            return
-        replace_row.pack_forget()
-        log_date = date_var.get().strip()
-        items, source_id, notes = prefill_from_latest_session(repo, exclude_date=log_date)
-        items = enrich_prefill_pending_items(repo, items)
-        if not items:
-            if notes:
-                set_field_error(form_error, "; ".join(notes))
-            else:
-                set_field_error(form_error, "No prior session to repeat.")
-            return
+    repeat_status = tk.StringVar(value="")
+    pending_repeat: dict = {"session_id": None, "family": None}
+
+    def _apply_prefill_items(
+        items: list[dict],
+        source_session,
+        source_id: str | None,
+        notes: list[str],
+    ) -> None:
         pending_sets.clear()
         pending_sets.extend(items)
         compare_session_ref["id"] = source_id
-        form_edited["value"] = False
         prefill_notes.clear()
         prefill_notes.extend(notes)
-        if prefill_notes:
-            set_field_error(form_error, "; ".join(prefill_notes))
+        combined_msg = "; ".join(notes) if notes else None
+        if source_session is not None and source_session.notes:
+            notes_var.set(source_session.notes)
+        if source_session is not None:
+            from progression.session_repeat import format_repeat_queued_note, session_type_label_for_id
+
+            type_label = session_type_label_for_id(repo, source_session.id)
+            repeat_status.set(
+                format_repeat_queued_note(len(items), source_session, type_label)
+            )
+        if combined_msg:
+            set_field_error(form_error, combined_msg)
         else:
             set_field_error(form_error, None)
         metric_prefill_suppress["active"] = True
@@ -1195,20 +1441,96 @@ def open_new_session_dialog(
                 set_weight_var.set(first.get("weight_kg") or 0.0)
         finally:
             metric_prefill_suppress["active"] = False
-        form_edited["value"] = False
+        repeat_prefill_loaded["value"] = bool(items)
+        mark_edited()
         apply_metric_prefill_style(any(it.get("prefilled") for it in items))
         rebuild_preview()
         carousel["reload"]()
+        if pending_sets:
+            preview.selection_clear(0, tk.END)
+            preview.selection_set(0)
+            preview.see(0)
+            preview.focus_set()
+
+    def apply_session_prefill(
+        *,
+        session_id: str | None = None,
+        family: str | None = None,
+        force: bool = False,
+    ) -> None:
+        if session_id is None and not repeat_state["enabled"]:
+            return
+        if pending_sets and not force:
+            pending_repeat["session_id"] = session_id
+            pending_repeat["family"] = family
+            replace_row.pack(fill=tk.X, pady=(0, 6), before=draft_btns)
+            return
+        replace_row.pack_forget()
+        log_date = date_var.get().strip()
+        source_session = None
+        if session_id:
+            items, source_session, notes = prefill_from_session(repo, session_id)
+            source_id = session_id if items or source_session else None
+        else:
+            items, source_id, notes = prefill_from_latest_session(
+                repo, exclude_date=log_date, family=family
+            )
+            if source_id:
+                source_session = repo.get_workout_session(source_id)
+        items = enrich_prefill_pending_items(repo, items)
+        if not items:
+            fam_key = (family or "").strip()
+            if fam_key:
+                from fitness_programs import format_family_label
+
+                set_field_error(
+                    form_error,
+                    f"No {format_family_label(fam_key)} session to repeat yet.",
+                )
+            elif notes:
+                set_field_error(form_error, "; ".join(notes))
+            elif session_id is None:
+                set_field_error(form_error, "No prior session to repeat.")
+            return
+        _apply_prefill_items(items, source_session, source_id, notes)
 
     def confirm_replace() -> None:
         replace_row.pack_forget()
-        apply_repeat_prefill(force=True)
+        apply_session_prefill(
+            session_id=pending_repeat.get("session_id"),
+            family=pending_repeat.get("family"),
+            force=True,
+        )
 
     def dismiss_replace() -> None:
         replace_row.pack_forget()
 
-    ttk.Button(replace_row, text="Replace", command=confirm_replace).pack(side=tk.LEFT, padx=(0, 6))
-    ttk.Button(replace_row, text="Keep current", command=dismiss_replace).pack(side=tk.LEFT)
+    def _on_escape_replace_bar(_event=None):
+        if confirm_state["mode"] == "active":
+            return None
+        try:
+            if replace_row.winfo_ismapped():
+                dismiss_replace()
+                return "break"
+        except tk.TclError:
+            pass
+        return None
+
+    def _on_return_replace_bar(_event=None):
+        if confirm_state["mode"] == "active":
+            return None
+        try:
+            if replace_row.winfo_ismapped():
+                confirm_replace()
+                return "break"
+        except tk.TclError:
+            pass
+        return None
+
+    dialog.bind("<Escape>", _on_escape_replace_bar, add="+")
+    dialog.bind("<Return>", _on_return_replace_bar, add="+")
+    ttk.Button(replace_btn_row, text="Replace", command=confirm_replace).pack(side=tk.LEFT, padx=(0, 6))
+    ttk.Button(replace_btn_row, text="Keep current", command=dismiss_replace).pack(side=tk.LEFT)
 
     def remove_selected_set() -> None:
         selection = preview.curselection()
@@ -1241,21 +1563,91 @@ def open_new_session_dialog(
         draft_btns, text="Clear exercise selection", command=clear_exercise_selection
     ).pack(side=tk.LEFT, padx=6)
 
-    def save_session():
+    def dismiss_discard_confirm() -> None:
+        _hide_confirm_panel()
+
+    def confirm_discard_workout() -> None:
+        _hide_confirm_panel()
+        dialog.destroy()
+
+    def show_discard_confirm() -> None:
+        if repeat_prefill_loaded["value"] and pending_sets:
+            count = len(pending_sets)
+            noun = "exercise" if count == 1 else "exercises"
+            body = (
+                f"The {count} {noun} loaded from your last session haven't been saved."
+            )
+        else:
+            body = "You have unsaved changes. Discard this workout log?"
+        keep_btn = ttk.Button(
+            confirm_btn_row,
+            text="Keep working",
+            style="Accent.TButton",
+            command=dismiss_discard_confirm,
+        )
+        discard_btn = ttk.Button(
+            confirm_btn_row,
+            text="Discard",
+            command=confirm_discard_workout,
+        )
+        keep_btn.pack(side=tk.LEFT, padx=(0, 8))
+        discard_btn.pack(side=tk.LEFT)
+        confirm_state["escape_action"] = dismiss_discard_confirm
+        _show_confirm_panel(
+            title="Discard this workout?",
+            body=body,
+            default_btn=keep_btn,
+        )
+
+    def dismiss_save_locked_confirm() -> None:
+        _hide_confirm_panel()
+
+    def confirm_save_allowed_only() -> None:
+        allowed = list(pending_save_split["allowed"])
+        locked = list(pending_save_split["locked"])
+        _hide_confirm_panel()
+        _commit_workout_save(allowed, left_out=locked)
+
+    def show_save_locked_confirm(allowed: list[dict], locked: list[dict]) -> None:
+        pending_save_split["allowed"] = allowed
+        pending_save_split["locked"] = locked
+        total = len(allowed) + len(locked)
+        body = format_save_locked_confirm_body(locked, len(allowed))
+        back_btn = ttk.Button(
+            confirm_btn_row,
+            text="Back",
+            command=dismiss_save_locked_confirm,
+        )
+        save_btn = ttk.Button(
+            confirm_btn_row,
+            text=f"Save {len(allowed)} exercises",
+            style="Accent.TButton",
+            command=confirm_save_allowed_only,
+        )
+        back_btn.pack(side=tk.LEFT, padx=(0, 8))
+        save_btn.pack(side=tk.LEFT)
+        confirm_state["escape_action"] = dismiss_save_locked_confirm
+        _show_confirm_panel(
+            title=f"Save {len(allowed)} of {total} exercises?",
+            body=body,
+            default_btn=back_btn,
+        )
+
+    def _commit_workout_save(items: list[dict], *, left_out: list[dict]) -> None:
         if getattr(dialog, "_integral_log_save_in_progress", False):
             return
-        if not pending_sets:
-            set_field_error(form_error, "Add at least one set before saving the session.")
-            try:
-                preview.focus_set()
-            except tk.TclError:
-                pass
+        if not items:
             return
         set_field_error(form_error, None)
         session_date = date_var.get().strip()
+        strips = (
+            "prefilled",
+            "exercise_note",
+            "log_allowed",
+            "lock_finish_phrase",
+        )
         sets_payload = [
-            {k: v for k, v in item.items() if k not in ("prefilled", "exercise_note")}
-            for item in pending_sets
+            {k: v for k, v in item.items() if k not in strips} for item in items
         ]
         exercise_ids = list(dict.fromkeys(item["exercise_id"] for item in sets_payload))
         progress_before = snapshot_exercise_progress_for_session(repo, exercise_ids)
@@ -1346,10 +1738,19 @@ def open_new_session_dialog(
                     restore_body_presence_entry(entries, session_date, body_before)
                     storage.save(data)
 
+            saved_n = len(sets_payload)
+            success_msg = f"Workout saved for {session_date}."
+            if left_out:
+                success_msg = (
+                    f"Saved {saved_n} exercise{'s' if saved_n != 1 else ''}. "
+                    f"{format_partial_save_success_suffix(left_out)}"
+                )
             main_banner.show_success(
-                f"Workout saved for {session_date}.",
+                success_msg,
                 undo_label="Undo",
                 undo_callback=undo_session,
+                auto_hide_ms=0 if left_out else None,
+                closable=bool(left_out),
             )
 
         if on_session_saved is not None:
@@ -1364,32 +1765,189 @@ def open_new_session_dialog(
             else:
                 after_persist(True, None)
 
+    def request_close() -> None:
+        if getattr(dialog, "_integral_log_save_in_progress", False):
+            return
+        if confirm_state["mode"] == "active":
+            escape_action = confirm_state.get("escape_action")
+            if callable(escape_action):
+                escape_action()
+            return
+        if not pending_sets:
+            dialog.destroy()
+            return
+        if form_edited["value"]:
+            show_discard_confirm()
+            return
+        dialog.destroy()
+
+    def save_session():
+        if getattr(dialog, "_integral_log_save_in_progress", False):
+            return
+        if confirm_state["mode"] == "active":
+            return
+        if not pending_sets:
+            set_field_error(form_error, "Add at least one set before saving the session.")
+            try:
+                preview.focus_set()
+            except tk.TclError:
+                pass
+            return
+        refresh_pending_set_lock_metadata(
+            repo, pending_sets, fitness_settings=workout_fitness_settings
+        )
+        allowed, locked = partition_pending_sets_for_save(
+            repo, pending_sets, fitness_settings=workout_fitness_settings
+        )
+        if not allowed:
+            set_field_error(
+                form_error,
+                "Every queued exercise is still locked. Remove locked rows or finish earlier steps.",
+            )
+            return
+        if locked:
+            show_save_locked_confirm(allowed, locked)
+            return
+        _commit_workout_save(pending_sets, left_out=[])
+
     repeat_state = {"enabled": find_latest_session_for_repeat(repo, exclude_date=date_var.get().strip()) is not None}
 
+    from fitness_repeat_ui import (
+        RecentSessionsOverlay,
+        build_repeat_type_menu,
+        default_last_overall_session_id,
+        last_of_type_menu_entries,
+        repeatable_rows,
+    )
+    from progression.session_repeat import format_date_display
+
+    recent_overlay = RecentSessionsOverlay(
+        dialog,
+        theme,
+        on_pick=lambda sid: apply_session_prefill(session_id=sid, force=False),
+        on_close=lambda: None,
+        default_session_id=default_last_overall_session_id(
+            repo, exclude_date=date_var.get().strip()
+        ),
+    )
+
     def refresh_repeat_availability(*_args) -> None:
-        has_source = (
-            find_latest_session_for_repeat(repo, exclude_date=date_var.get().strip()) is not None
-        )
+        log_date = date_var.get().strip()
+        has_source = find_latest_session_for_repeat(repo, exclude_date=log_date) is not None
         repeat_state["enabled"] = has_source
         if has_source:
             repeat_btn.config(state=tk.NORMAL)
+            caret_btn.config(state=tk.NORMAL)
             repeat_hint.set("")
+            latest = find_latest_session_for_repeat(repo, exclude_date=log_date)
+            if latest is not None:
+                repeat_status.set(
+                    f"No type selected. Alt+R uses {format_date_display(latest.date)}."
+                )
         else:
             repeat_btn.config(state=tk.DISABLED)
+            caret_btn.config(state=tk.DISABLED)
             repeat_hint.set("Log at least one workout on another day to enable Repeat.")
+            repeat_status.set("")
+
+    def open_recent_overlay() -> None:
+        log_date = date_var.get().strip()
+        rows = repeatable_rows(repo, log_date)
+        if not rows:
+            return
+        default_id = default_last_overall_session_id(repo, exclude_date=log_date)
+        recent_overlay._default_session_id = default_id  # noqa: SLF001
+        recent_overlay.show(caret_btn, rows)
+
+    def open_history_picker(family: str | None) -> None:
+        from workout_history_ui import WorkoutHistoryView
+
+        try:
+            dialog.grab_release()
+        except tk.TclError:
+            pass
+
+        hist = tk.Toplevel(dialog)
+        hist.title("Workout History")
+        hist.geometry("1000x600")
+        hist.minsize(800, 500)
+        hist.configure(bg=theme["bg"])
+        hist.transient(dialog)
+
+        def on_repeat_from_history(session_id: str) -> None:
+            apply_session_prefill(session_id=session_id, force=False)
+
+        history_view = WorkoutHistoryView(
+            parent=hist,
+            repo=repo,
+            theme=theme,
+            on_repeat_session=on_repeat_from_history,
+            family_filter=family,
+        )
+
+        def on_close() -> None:
+            history_view.destroy()
+            hist.destroy()
+            try:
+                if dialog.winfo_exists():
+                    if tracker is not None:
+                        from ui_modal_grab import modal_grab_set
+
+                        modal_grab_set(tracker, dialog, parent=parent)
+                    else:
+                        dialog.grab_set()
+                    dialog.lift()
+            except tk.TclError:
+                pass
+
+        hist.protocol("WM_DELETE_WINDOW", on_close)
+
+    type_menu_holder: dict = {"menu": None}
+
+    def refresh_type_menu() -> None:
+        entries = last_of_type_menu_entries(repo, exclude_date=date_var.get().strip())
+        menu = build_repeat_type_menu(
+            dialog,
+            entries,
+            on_pick_session=lambda sid: apply_session_prefill(session_id=sid, force=False),
+            on_pick_history=lambda: open_history_picker(None),
+        )
+        old = type_menu_holder.get("menu")
+        if old is not None:
+            try:
+                old.destroy()
+            except tk.TclError:
+                pass
+        type_menu_holder["menu"] = menu
+
+    def show_type_menu(event) -> None:
+        menu = type_menu_holder.get("menu")
+        if menu is not None:
+            menu.tk_popup(event.x_root, event.y_root)
 
     repeat_btn = ttk.Button(
-        btn_row,
+        repeat_row,
         text="Repeat last session",
-        command=lambda: apply_repeat_prefill(force=False),
+        command=lambda: apply_session_prefill(session_id=None, force=False),
         underline=0,
     )
+    caret_btn = ttk.Button(repeat_row, text="▾", width=3, command=open_recent_overlay)
     repeat_hint = tk.StringVar(value="")
     if not repeat_state["enabled"]:
         repeat_btn.config(state=tk.DISABLED)
+        caret_btn.config(state=tk.DISABLED)
         repeat_hint.set("Log at least one workout on another day to enable Repeat.")
-    repeat_btn.pack(side=tk.LEFT, padx=(0, 8))
-    ttk.Label(btn_row, textvariable=repeat_hint, style="Muted.TLabel").pack(side=tk.LEFT, padx=(0, 8))
+    repeat_btn.pack(side=tk.LEFT, padx=(0, 2))
+    caret_btn.pack(side=tk.LEFT, padx=(0, 8))
+    caret_btn.bind("<Button-3>", show_type_menu)
+    repeat_btn.bind("<Button-3>", show_type_menu)
+    ttk.Label(repeat_row, textvariable=repeat_hint, style="Muted.TLabel").pack(
+        side=tk.LEFT, padx=(0, 8)
+    )
+    ttk.Label(repeat_row, textvariable=repeat_status, style="Muted.TLabel").pack(
+        side=tk.LEFT, padx=(0, 8)
+    )
+    refresh_type_menu()
 
     cancel_session_btn = ttk.Button(btn_row, text="Cancel", command=request_close)
     save_session_btn.config(command=save_session)
@@ -1405,9 +1963,36 @@ def open_new_session_dialog(
     save_session_btn.pack(side=tk.LEFT, padx=8)
     cancel_session_btn.pack(side=tk.LEFT)
     date_var.trace_add("write", refresh_repeat_availability)
-    from ui_accent import wire_dialog_accent_keys
+    refresh_repeat_availability()
+    from ui_accent import wire_escape_cancel
 
-    wire_dialog_accent_keys(dialog, save_session_btn, cancel_btn=cancel_session_btn)
+    wire_escape_cancel(dialog, cancel_btn=cancel_session_btn)
+
+    def on_dialog_return(event: tk.Event) -> str | None:
+        if confirm_state["mode"] == "active":
+            escape_action = confirm_state.get("escape_action")
+            if callable(escape_action):
+                escape_action()
+            return "break"
+        replace_choose = _on_return_replace_bar()
+        if replace_choose == "break":
+            return "break"
+        focus = event.widget
+        if focus is not None:
+            try:
+                if focus.winfo_class() in ("Text", "ScrolledText", "Scrolledtext"):
+                    return None
+            except tk.TclError:
+                pass
+        try:
+            save_session_btn.invoke()
+        except tk.TclError:
+            pass
+        return "break"
+
+    dialog.bind("<Return>", on_dialog_return, add="+")
+    dialog.bind("<KP_Enter>", on_dialog_return, add="+")
+    dialog.bind("<Escape>", _confirm_escape_keep, add="+")
 
     def on_ctrl_save(_event=None):
         save_session()
@@ -1416,8 +2001,145 @@ def open_new_session_dialog(
     dialog.bind("<Control-s>", on_ctrl_save, add="+")
     dialog.bind("<Control-S>", on_ctrl_save, add="+")
     dialog.bind("<Control-Return>", on_ctrl_save, add="+")
-    dialog.bind("<Alt-r>", lambda _e: (apply_repeat_prefill(force=False), "break"), add="+")
-    dialog.bind("<Alt-R>", lambda _e: (apply_repeat_prefill(force=False), "break"), add="+")
+    dialog.bind(
+        "<Alt-r>",
+        lambda _e: (apply_session_prefill(session_id=None, force=False), "break"),
+        add="+",
+    )
+    dialog.bind(
+        "<Alt-R>",
+        lambda _e: (apply_session_prefill(session_id=None, force=False), "break"),
+        add="+",
+    )
+
+    dialog._integral_repeat_session = lambda session_id: apply_session_prefill(
+        session_id=session_id, force=False
+    )
+
+    def _maybe_initial_prefill() -> None:
+        if prefill_session_id:
+            apply_session_prefill(session_id=prefill_session_id, force=False)
+
+    dialog.after_idle(_maybe_initial_prefill)
+    date_var.trace_add("write", lambda *_a: refresh_type_menu())
+
+    if tracker is not None:
+        tracker._log_exercise_dialog = dialog
+
+        def clear_log_dialog_ref(_event: tk.Event | None = None) -> None:
+            if getattr(tracker, "_log_exercise_dialog", None) is dialog:
+                tracker._log_exercise_dialog = None
+
+        dialog.bind("<Destroy>", clear_log_dialog_ref, add="+")
+
+    return dialog
+
+
+def open_placement_dialog(
+    parent,
+    *,
+    program: dict,
+    repo: FitnessRepository,
+    settings: dict,
+    on_fitness_settings_changed,
+    refresh_list,
+    tracker=None,
+    grab_parent=None,
+) -> tk.Toplevel:
+    """Set Starting Step placement dialog (sequential CC-style programs)."""
+    import tkinter as tk
+    from tkinter import messagebox, ttk
+
+    import ui_scroll
+    from progression.fitness_settings import PLACEMENT_WARNING
+    from progression.placement import apply_program_placement, program_key
+    from ui_wrapped_checkbutton import (
+        bind_label_wraplength,
+        create_wrapped_checkbutton_row,
+        guarded_dialog_build,
+    )
+
+    dialog, inner, footer, _canvas, _refresh = ui_scroll.create_dialog_shell(
+        parent,
+        title=f"Set Starting Step — {program['title']}",
+        geometry="560x480",
+        minsize=(480, 360),
+        grab=True,
+        tracker=tracker,
+        grab_parent=grab_parent or parent,
+    )
+    with guarded_dialog_build(dialog, modal_grab=True):
+        warning = ttk.Label(
+            inner, text=PLACEMENT_WARNING, style="Muted.TLabel", justify=tk.LEFT
+        )
+        warning.pack(anchor="w", fill=tk.X, padx=16, pady=(16, 12))
+
+        step_values = [step.get("step") for step in program["steps"] if step.get("step")]
+        current = next(
+            (
+                step.get("step")
+                for step in program["steps"]
+                if step.get("status") in {"available", "in_progress"}
+            ),
+            step_values[0] if step_values else 1,
+        )
+        step_var = tk.IntVar(master=dialog, value=current or 1)
+        ttk.Label(inner, text="I am currently working at step:").pack(anchor="w", padx=16)
+        ttk.Spinbox(
+            inner,
+            from_=min(step_values) if step_values else 1,
+            to=max(step_values) if step_values else 10,
+            textvariable=step_var,
+            width=8,
+        ).pack(anchor="w", padx=16, pady=6)
+
+        confirm_var = tk.BooleanVar(master=dialog, value=False)
+        _row, confirm_chk, confirm_lbl = create_wrapped_checkbutton_row(
+            inner,
+            text=(
+                "I have prior training experience and understand the risks of skipping foundational work"
+            ),
+            variable=confirm_var,
+        )
+        _row.pack(anchor="w", fill=tk.X, padx=16, pady=12)
+
+        bind_label_wraplength(warning, confirm_lbl)
+
+        def apply_placement() -> None:
+            if not confirm_var.get():
+                messagebox.showwarning(
+                    "Confirm experience",
+                    "Please confirm you understand the risks before overriding placement.",
+                    parent=dialog,
+                )
+                return
+            target = int(step_var.get())
+            apply_program_placement(repo, program["source_book"], program["family"], target)
+            key = program_key(program["source_book"], program["family"])
+            placements = dict(settings.get("placements") or {})
+            placements[key] = target
+            settings["placements"] = placements
+            repo.fitness_settings = settings
+            if on_fitness_settings_changed:
+                on_fitness_settings_changed(settings)
+            dialog.destroy()
+            refresh_list()
+            messagebox.showinfo(
+                "Placement updated",
+                f"Set {program['title']} to step {target}. Earlier steps marked complete; later steps stay locked.",
+                parent=parent,
+            )
+
+        cancel_placement_btn = ttk.Button(footer, text="Cancel", command=dialog.destroy)
+        cancel_placement_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        apply_btn = ttk.Button(
+            footer, text="Apply Placement", style="Accent.TButton", command=apply_placement
+        )
+        apply_btn.pack(side=tk.RIGHT)
+        from ui_accent import wire_dialog_accent_keys
+
+        wire_dialog_accent_keys(dialog, apply_btn, cancel_btn=cancel_placement_btn)
+
     return dialog
 
 
@@ -1442,11 +2164,10 @@ def show_fitness_window(
     from progression.engine import exercise_log_allowed
     from progression.fitness_settings import (
         LOCK_BYPASS_WARNING,
-        PLACEMENT_WARNING,
         get_fitness_settings,
         progression_locks_enabled,
     )
-    from progression.placement import apply_program_placement, is_sequential_program, program_key
+    from progression.placement import is_sequential_program
     from progression.video_catalog import get_exercise_video, open_exercise_video
 
     settings = get_fitness_settings({"fitness": fitness_settings or {}})
@@ -1699,6 +2420,8 @@ def show_fitness_window(
             geometry="560x420",
             minsize=(480, 320),
             grab=True,
+            tracker=tracker,
+            grab_parent=win,
         )
 
         ttk.Label(inner, text=LOCK_BYPASS_WARNING, wraplength=500, style="Muted.TLabel").pack(
@@ -1737,7 +2460,7 @@ def show_fitness_window(
 
         wire_dialog_accent_keys(dialog, save_settings_btn, cancel_btn=cancel_settings_btn)
 
-    def open_placement_dialog():
+    def open_placement_from_selection():
         selected = tree.selection()
         program = None
         if selected and selected[0].startswith("prog:"):
@@ -1771,75 +2494,16 @@ def show_fitness_window(
             )
             return
 
-        dialog, inner, footer, _canvas, _refresh = ui_scroll.create_dialog_shell(
+        open_placement_dialog(
             win,
-            title=f"Set Starting Step — {program['title']}",
-            geometry="560x480",
-            minsize=(480, 360),
-            grab=True,
+            program=program,
+            repo=repo,
+            settings=settings,
+            on_fitness_settings_changed=on_fitness_settings_changed,
+            refresh_list=refresh_list,
+            tracker=tracker,
+            grab_parent=win,
         )
-
-        ttk.Label(inner, text=PLACEMENT_WARNING, wraplength=500, style="Muted.TLabel").pack(
-            anchor="w", padx=16, pady=(16, 12)
-        )
-
-        step_values = [step.get("step") for step in program["steps"] if step.get("step")]
-        current = next(
-            (step.get("step") for step in program["steps"] if step.get("status") in {"available", "in_progress"}),
-            step_values[0] if step_values else 1,
-        )
-        step_var = tk.IntVar(value=current or 1)
-        ttk.Label(inner, text="I am currently working at step:").pack(anchor="w", padx=16)
-        ttk.Spinbox(
-            inner,
-            from_=min(step_values) if step_values else 1,
-            to=max(step_values) if step_values else 10,
-            textvariable=step_var,
-            width=8,
-        ).pack(anchor="w", padx=16, pady=6)
-
-        confirm_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            inner,
-            text="I have prior training experience and understand the risks of skipping foundational work",
-            variable=confirm_var,
-            wraplength=500,
-        ).pack(anchor="w", padx=16, pady=12)
-
-        def apply_placement():
-            if not confirm_var.get():
-                messagebox.showwarning(
-                    "Confirm experience",
-                    "Please confirm you understand the risks before overriding placement.",
-                    parent=dialog,
-                )
-                return
-            target = int(step_var.get())
-            apply_program_placement(repo, program["source_book"], program["family"], target)
-            key = program_key(program["source_book"], program["family"])
-            placements = dict(settings.get("placements") or {})
-            placements[key] = target
-            settings["placements"] = placements
-            repo.fitness_settings = settings
-            if on_fitness_settings_changed:
-                on_fitness_settings_changed(settings)
-            dialog.destroy()
-            refresh_list()
-            messagebox.showinfo(
-                "Placement updated",
-                f"Set {program['title']} to step {target}. Earlier steps marked complete; later steps stay locked.",
-                parent=win,
-            )
-
-        cancel_placement_btn = ttk.Button(footer, text="Cancel", command=dialog.destroy)
-        cancel_placement_btn.pack(side=tk.RIGHT, padx=(8, 0))
-        apply_btn = ttk.Button(
-            footer, text="Apply Placement", style="Accent.TButton", command=apply_placement
-        )
-        apply_btn.pack(side=tk.RIGHT)
-        from ui_accent import wire_dialog_accent_keys
-
-        wire_dialog_accent_keys(dialog, apply_btn, cancel_btn=cancel_placement_btn)
 
     def open_session_dialog():
         open_new_session_dialog(
@@ -1876,11 +2540,24 @@ def show_fitness_window(
             # Refresh history after dialog closes
             hist.after(100, lambda: history_view.refresh() if hist.winfo_exists() else None)
         
+        def on_repeat_session(session_id: str) -> None:
+            repeat_session_into_log(
+                win,
+                repo,
+                session_id,
+                tracker=tracker,
+                fitness_settings=settings,
+                theme=theme,
+                on_session_saved=on_session_saved,
+                on_after_save=refresh_list,
+            )
+
         history_view = WorkoutHistoryView(
             parent=hist,
             repo=repo,
             theme=theme,
             on_log_workout=on_log_workout_with_refresh,
+            on_repeat_session=on_repeat_session,
         )
         
         def on_close():
@@ -1907,10 +2584,12 @@ def show_fitness_window(
     ttk.Button(
         btn_bar,
         text="Body Composition",
-        command=lambda: body_composition_ui.show_body_composition_window(win, repo),
+        command=lambda: body_composition_ui.show_body_composition_window(win, repo, tracker=tracker),
     ).pack(side=tk.LEFT, padx=6)
     ttk.Button(btn_bar, text="Skill Tree", command=open_skill_tree).pack(side=tk.LEFT, padx=6)
-    ttk.Button(btn_bar, text="Set Starting Step", command=open_placement_dialog).pack(side=tk.LEFT, padx=6)
+    ttk.Button(btn_bar, text="Set Starting Step", command=open_placement_from_selection).pack(
+        side=tk.LEFT, padx=6
+    )
     ttk.Button(btn_bar, text="Fitness Settings", command=open_fitness_settings).pack(side=tk.LEFT, padx=6)
     ttk.Button(btn_bar, text="Refresh", command=refresh_list).pack(side=tk.LEFT, padx=6)
 

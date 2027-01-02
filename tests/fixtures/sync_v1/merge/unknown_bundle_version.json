@@ -1,0 +1,32 @@
+{
+  "case_id": "unknown_bundle_version",
+  "description": "Newer bundle_format_version must refuse without writes.",
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": []
+    }
+  },
+  "base_record_hashes": {},
+  "local": {
+    "entries": {},
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 99,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "66666666-6666-6666-6666-666666666666",
+    "exported_at": "2026-06-06T12:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "refused",
+    "reason": "unknown_bundle_format_version"
+  }
+}

@@ -28,10 +28,10 @@ class _DeferredRoot:
 
 def test_run_insight_async_error_callback_receives_message(monkeypatch):
     def failing_fetch(*_args, **_kwargs):
-        raise ValueError("ollama unreachable")
+        raise RuntimeError("ollama unreachable")
 
     class _SyncThread:
-        def __init__(self, target, daemon=None):
+        def __init__(self, target, daemon=None, name=None):
             self._target = target
 
         def start(self):
@@ -39,6 +39,9 @@ def test_run_insight_async_error_callback_receives_message(monkeypatch):
 
     monkeypatch.setattr(ai_insights, "fetch_insight", failing_fetch)
     monkeypatch.setattr(ai_insights.threading, "Thread", _SyncThread)
+    # The fake root is not a Tk widget: skip the bridge and run UI callbacks inline.
+    monkeypatch.setattr(ai_insights, "get_bridge", lambda _root: None)
+    monkeypatch.setattr(ai_insights, "post_to_ui", lambda _root, callback: callback())
 
     today = datetime.now().date().strftime("%Y-%m-%d")
     entries = {today: {"Body & Presence": {"rating": 7, "checklist": {}, "metrics": {}, "notes": "x"}}}

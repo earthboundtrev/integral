@@ -23,7 +23,9 @@ def show_deep_work_start_dialog(tracker: PersonalDevelopmentTracker) -> None:
     win.minsize(420, 380)
     win.configure(bg=theme["bg"])
     win.transient(tracker.root)
-    win.grab_set()
+    from ui_modal_grab import modal_grab_set
+
+    modal_grab_set(tracker, win)
 
     minutes_var = tk.IntVar(value=int(settings["last_minutes"]))
     open_writing = tk.BooleanVar(value=False)

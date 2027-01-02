@@ -220,6 +220,13 @@ def apply_theme(root: tk.Misc, theme: dict) -> None:
     style.configure(".", background=bg, foreground=fg, font=FONTS["body"])
     style.configure("TFrame", background=bg)
     style.configure("Surface.TFrame", background=surface)
+    style.configure(
+        "Card.TFrame",
+        background=surface,
+        bordercolor=theme["card_border"],
+        relief="solid",
+        borderwidth=1,
+    )
     style.configure("TLabel", background=bg, foreground=fg)
     style.configure("Title.TLabel", background=bg, foreground=fg, font=FONTS["title"])
     style.configure("Heading.TLabel", background=bg, foreground=fg, font=FONTS["heading"])
@@ -231,6 +238,12 @@ def apply_theme(root: tk.Misc, theme: dict) -> None:
 
     style.configure("OnSurface.TLabel", background=surface, foreground=fg, font=FONTS["body"])
     style.configure("OnSurfaceMuted.TLabel", background=surface, foreground=muted, font=FONTS["body"])
+    style.configure(
+        "OnSurfaceError.TLabel",
+        background=surface,
+        foreground=theme.get("error", "#B91C1C"),
+        font=FONTS["body"],
+    )
     style.configure("OnSurfaceSubheading.TLabel", background=surface, foreground=fg, font=FONTS["subheading"])
 
     style.configure("TLabelframe", background=bg, bordercolor=theme["card_border"], relief="flat")
@@ -272,9 +285,90 @@ def apply_theme(root: tk.Misc, theme: dict) -> None:
         foreground=theme["success"],
         bordercolor=theme["success"],
     )
+    stop_outline = theme.get("error", "#B91C1C")
+    style.configure(
+        "Stop.TButton",
+        padding=(12, 6),
+        font=FONTS["button"],
+        background=surface,
+        foreground=stop_outline,
+        bordercolor=stop_outline,
+    )
+    style.map(
+        "Stop.TButton",
+        background=[("active", theme["surface_alt"]), ("pressed", theme["error_bg"])],
+        foreground=[("active", stop_outline), ("pressed", stop_outline)],
+        bordercolor=[("active", stop_outline), ("pressed", stop_outline)],
+    )
 
-    style.configure("TCheckbutton", background=bg, foreground=fg)
-    style.configure("TRadiobutton", background=bg, foreground=fg)
+    _chk_cfg = {
+        "background": bg,
+        "foreground": fg,
+        "indicatorbackground": surface,
+        "indicatorforeground": theme["button_border"],
+        "focuscolor": theme["accent"],
+        "upperbordercolor": theme["button_border"],
+        "lowerbordercolor": theme["button_border"],
+    }
+    _chk_label_bg = [
+        ("active", bg),
+        ("pressed", bg),
+        ("focus", bg),
+        ("selected", bg),
+        ("active", "selected", bg),
+        ("pressed", "selected", bg),
+        ("focus", "selected", bg),
+        ("disabled", bg),
+        ("disabled", "selected", bg),
+    ]
+    _chk_label_fg = [
+        ("active", "!disabled", fg),
+        ("pressed", "!disabled", fg),
+        ("focus", "!disabled", fg),
+        ("selected", "!disabled", fg),
+        ("active", "selected", "!disabled", fg),
+        ("pressed", "selected", "!disabled", fg),
+        ("focus", "selected", "!disabled", fg),
+        ("disabled", theme["disabled"]),
+        ("disabled", "selected", theme["disabled"]),
+    ]
+    _accent_outline = [
+        ("active", "!disabled", theme["accent"]),
+        ("pressed", "!disabled", theme["accent"]),
+        ("focus", "!disabled", theme["accent"]),
+        ("active", "selected", "!disabled", theme["accent"]),
+    ]
+    _disabled_outline = [
+        ("disabled", theme["disabled"]),
+        ("disabled", "selected", theme["disabled"]),
+    ]
+    _chk_map = {
+        "background": _chk_label_bg,
+        "foreground": _chk_label_fg,
+        "indicatorbackground": [
+            ("selected", "!disabled", theme["accent"]),
+            ("pressed", "!disabled", theme["surface_alt"]),
+            ("active", "!disabled", surface),
+            ("disabled", theme["surface_alt"]),
+            ("disabled", "selected", theme["surface_alt"]),
+            ("active", "selected", "!disabled", theme["accent"]),
+            ("pressed", "selected", "!disabled", theme["accent"]),
+            ("focus", "selected", "!disabled", theme["accent"]),
+        ],
+        "indicatorforeground": [
+            ("selected", "!disabled", theme["on_accent"]),
+            ("active", "!disabled", theme["accent"]),
+            ("pressed", "!disabled", theme["accent"]),
+            ("disabled", theme["disabled"]),
+            ("disabled", "selected", theme["disabled"]),
+        ],
+        "upperbordercolor": _accent_outline + _disabled_outline,
+        "lowerbordercolor": _accent_outline + _disabled_outline,
+        "focuscolor": [("focus", theme["accent"])],
+    }
+    for _style in ("TCheckbutton", "TRadiobutton"):
+        style.configure(_style, **_chk_cfg)
+        style.map(_style, **_chk_map)
     style.configure("TNotebook", background=bg, borderwidth=0)
     style.configure("TNotebook.Tab", background=bg, foreground=fg, padding=(14, 8), font=FONTS["body"])
     style.map("TNotebook.Tab", background=[("selected", surface)])

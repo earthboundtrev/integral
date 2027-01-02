@@ -20,13 +20,18 @@ from integral_io import (
     restore_backup_file,
     write_full_backup,
 )
-from paths import creative_projects_dir
+from paths import APP_NAME, creative_projects_dir, data_file
 import domain_templates
 from milestones import current_quarter_label, merge_milestones, milestone_summary
 from notifications import normalize_notification_settings, show_windows_notification
-from paths import APP_NAME
 from theme import FONTS, style_listbox, style_text_widget
-from vault import CRYPTO_AVAILABLE, encrypt_payload, is_encrypted_file
+from vault import (
+    CRYPTO_AVAILABLE,
+    encrypt_payload,
+    encrypted_journal_envelope_path,
+    is_encrypted_file,
+    vault_encryption_disclosure,
+)
 import autostart_windows
 import protocol_windows
 import quick_capture
@@ -35,6 +40,20 @@ import youtube_takeout
 
 if TYPE_CHECKING:
     from personal_dev_tracker import PersonalDevelopmentTracker
+
+# Optional step list for tests (e.g. #255 passphrase change ordering).
+_SECURITY_PASSPHRASE_CHANGE_ORDER_PROBE: list[str] | None = None
+
+
+def _security_passphrase_change_order_probe(step: str) -> None:
+    probe = _SECURITY_PASSPHRASE_CHANGE_ORDER_PROBE
+    if probe is not None:
+        probe.append(step)
+
+
+def wait_for_tracker_save_idle(tracker: PersonalDevelopmentTracker, *, timeout_s: float = 8.0) -> bool:
+    """Wait until async journal writes finish without busy-spinning the UI thread."""
+    return tracker.wait_for_save_idle(timeout_s=timeout_s)
 
 
 def _active_fitness_db_path(
@@ -70,118 +89,26 @@ def show_export_dialog(tracker: PersonalDevelopmentTracker) -> None:
         milestone_rows = export_milestones_csv(tracker.milestones, milestone_path)
         journal_rows = export_journal_csv(tracker.journal, journal_path)
         creative_files = export_creative_documents_zip(creative_projects_dir(), creative_path)
-        youtube_rows = 0
-        youtube_line = "\n\n(No imported YouTube history — skipped YouTube CSV.)"
+        youtube_suffix = " YouTube history skipped."
         if getattr(tracker, "youtube_history", None) and (
             youtube_takeout.normalize_youtube_history(tracker.youtube_history).get("events")
         ):
             youtube_rows = export_youtube_history_csv(tracker.youtube_history, youtube_path)
-            youtube_line = f"\n\n{youtube_path}\n({youtube_rows} YouTube watches)"
-        messagebox.showinfo(
-            "Export complete",
-            f"Spreadsheet exports:\n{life_path}\n({life_rows} life rows)\n\n"
-            f"{fitness_path}\n({fitness_rows} fitness rows)\n\n"
-            f"{milestone_path}\n({milestone_rows} milestones)\n\n"
-            f"{journal_path}\n({journal_rows} journal entries)\n\n"
-            f"Writing documents:\n{creative_path}\n({creative_files} files)"
-            f"{youtube_line}\n\n"
-            "For a full restore (library index + manuscripts + life data), use Backup → Export Backup (zip).\n"
-            "CSV/zip export here is for copies and spreadsheets — todos, day plans, and settings "
-            "are included in Backup, not in these CSV files.",
+            youtube_suffix = f" {youtube_rows} YouTube watches exported."
+        tracker.ensure_status_banner().show_success(
+            f"Export complete — {life_rows} life rows, {fitness_rows} fitness sessions, "
+            f"{milestone_rows} milestones, {journal_rows} journal entries, "
+            f"{creative_files} writing files saved under {folder}.{youtube_suffix} "
+            "For full restore use Backup → Export Backup (zip)."
         )
     except OSError as exc:
-        messagebox.showerror("Export failed", str(exc))
+        tracker.ensure_status_banner().show_error(f"Export failed: {exc}")
 
 
 def show_backup_dialog(tracker: PersonalDevelopmentTracker) -> None:
-    window = tk.Toplevel(tracker.root)
-    window.title("Backup & Restore")
-    window.geometry("560x360")
-    window.configure(bg=tracker.theme["bg"])
-    window.transient(tracker.root)
+    from backup_dialog_ui import show_backup_dialog as _open_backup_dialog
 
-    ttk.Label(
-        window,
-        text=(
-            "Full backup is a zip: life data (including todos, practices, day plans, settings), "
-            "Writing Projects documents under creative/, and fitness.db when present.\n\n"
-            "Restore replaces the current data file and creative documents (a .bak copy of data is kept). "
-            "Legacy JSON backups still restore the library index, but not manuscript files."
-        ),
-        wraplength=520,
-    ).pack(anchor="w", padx=15, pady=15)
-
-    def backup_now() -> None:
-        path = filedialog.asksaveasfilename(
-            title="Save full backup",
-            defaultextension=".zip",
-            filetypes=[
-                ("Integral full backup", "*.zip"),
-                ("All files", "*.*"),
-            ],
-            initialfile=f"integral-backup-{datetime.now().strftime('%Y%m%d')}.zip",
-        )
-        if not path:
-            return
-        try:
-            manifest = write_full_backup(
-                tracker._payload(),
-                path,
-                creative_root=creative_projects_dir(),
-                fitness_db_path=_active_fitness_db_path(tracker),
-            )
-            messagebox.showinfo(
-                "Backup saved",
-                f"Full backup written to:\n{path}\n\n"
-                f"Creative files: {manifest.get('creative_file_count', 0)}\n"
-                f"Fitness DB: {'yes' if manifest.get('has_fitness') else 'no'}",
-            )
-        except OSError as exc:
-            messagebox.showerror("Backup failed", str(exc))
-
-    def restore_now() -> None:
-        path = filedialog.askopenfilename(
-            title="Restore backup",
-            filetypes=[
-                ("Integral backups", "*.zip *.json"),
-                ("Full zip backup", "*.zip"),
-                ("Legacy JSON backup", "*.json"),
-                ("All files", "*.*"),
-            ],
-        )
-        if not path:
-            return
-        if not messagebox.askyesno(
-            "Confirm restore",
-            "This replaces your current journal and Writing Project documents with the backup. Continue?",
-        ):
-            return
-        try:
-            result = restore_backup_file(
-                path,
-                tracker.data_path,
-                creative_root=creative_projects_dir(),
-                fitness_db_path=_active_fitness_db_path(tracker, require_exists=False),
-                make_copy=True,
-            )
-            tracker.load_data()
-            tracker.create_dashboard()
-            window.destroy()
-            warning = result.get("warning")
-            msg = "Journal restored from backup."
-            if result.get("restored_creative_files"):
-                msg += f"\nCreative files restored: {result['restored_creative_files']}"
-            if warning:
-                msg += f"\n\nNote: {warning}"
-            messagebox.showinfo("Restored", msg)
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Restore failed", str(exc))
-
-    buttons = ttk.Frame(window)
-    buttons.pack(fill=tk.X, padx=15, pady=10)
-    ttk.Button(buttons, text="Export Backup…", command=backup_now).pack(side=tk.LEFT, padx=4)
-    ttk.Button(buttons, text="Restore from Backup…", command=restore_now).pack(side=tk.LEFT, padx=4)
-    ttk.Button(buttons, text="Close", command=window.destroy).pack(side=tk.RIGHT)
+    _open_backup_dialog(tracker)
 
 
 def show_milestones_dialog(tracker: PersonalDevelopmentTracker) -> None:
@@ -353,8 +280,9 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
     encrypted = bool(tracker.settings.get("encryption_enabled"))
     ttk.Label(inner, text="Encryption at rest", font=("Helvetica", 13, "bold")).pack(anchor="w", padx=15, pady=(15, 4))
-    status = "ON — journal file is encrypted" if encrypted else "OFF — journal stored as plain JSON"
-    ttk.Label(inner, text=status, wraplength=500).pack(anchor="w", padx=15)
+    ttk.Label(inner, text=vault_encryption_disclosure(vault_on=encrypted), wraplength=500).pack(
+        anchor="w", padx=15
+    )
 
     if not CRYPTO_AVAILABLE:
         ttk.Label(
@@ -371,6 +299,39 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         wraplength=500,
     ).pack(anchor="w", padx=15, pady=8)
 
+    def _save_security_settings(*, allow_plaintext_downgrade: bool = False) -> BaseException | None:
+        """Flush settings to disk; return an error when the write fails."""
+        if not wait_for_tracker_save_idle(tracker):
+            return OSError("Another save is still in progress. Try again in a moment.")
+        ok, err = tracker.save_data_flush_and_wait(
+            allow_plaintext_downgrade=allow_plaintext_downgrade,
+        )
+        if ok:
+            return None
+        return err or OSError("Could not save data.")
+
+    enc_busy = {"active": False}
+    enc_action_buttons: list[ttk.Button] = []
+
+    def _set_enc_actions_enabled(enabled: bool) -> None:
+        state = tk.NORMAL if enabled else tk.DISABLED
+        for btn in enc_action_buttons:
+            try:
+                btn.configure(state=state)
+            except tk.TclError:
+                pass
+
+    def _run_enc_action(action: Callable[[], None]) -> None:
+        if enc_busy["active"]:
+            return
+        enc_busy["active"] = True
+        _set_enc_actions_enabled(False)
+        try:
+            action()
+        finally:
+            enc_busy["active"] = False
+            _set_enc_actions_enabled(True)
+
     def enable_encryption() -> None:
         if not CRYPTO_AVAILABLE:
             messagebox.showwarning("Unavailable", "Install cryptography first.")
@@ -379,29 +340,122 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         if not passphrase:
             return
         confirm = simpledialog.askstring("Confirm", "Re-enter passphrase:", show="*", parent=window)
+        if not confirm:
+            return
         if passphrase != confirm:
             messagebox.showerror("Mismatch", "Passphrases do not match.")
             return
+        if not wait_for_tracker_save_idle(tracker):
+            messagebox.showerror(
+                "Save in progress",
+                "Another save is still in progress. Try again in a moment.",
+            )
+            return
+        prev_enabled = bool(tracker.settings.get("encryption_enabled"))
+        prev_passphrase = tracker.vault_passphrase
         try:
-            tracker.vault_passphrase = passphrase
-            tracker.settings["encryption_enabled"] = True
-            tracker.save_data()
+            import profiles as profiles_module
+
+            from assistant_chat_store import atomic_enable_vault_encryption_pair
+            from progression.fitness_store_io import configure_fitness_vault
+
+            def _commit_journal_encrypted() -> None:
+                tracker.vault_passphrase = passphrase
+                tracker.settings["encryption_enabled"] = True
+                save_err = _save_security_settings()
+                if save_err is not None:
+                    raise save_err
+                profiles_module.set_journal_vault_marker(
+                    profiles_module.get_active_profile_id(),
+                    on=True,
+                )
+                configure_fitness_vault(encryption_enabled=True, passphrase=passphrase)
+
+            atomic_enable_vault_encryption_pair(
+                data_file(), passphrase, _commit_journal_encrypted
+            )
+            panel = getattr(tracker, "_assistant_panel", None)
+            if panel is not None:
+                panel.reload_for_journal(data_file())
             window.destroy()
-            messagebox.showinfo("Enabled", "Journal encryption is now enabled.")
+            messagebox.showinfo("Enabled", "Vault encryption is now enabled for your journal and workout store.")
         except Exception as exc:  # noqa: BLE001
+            tracker.settings["encryption_enabled"] = prev_enabled
+            tracker.vault_passphrase = prev_passphrase
+            from progression.fitness_store_io import configure_fitness_vault
+
+            configure_fitness_vault(
+                encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
+                passphrase=tracker.vault_passphrase,
+            )
             messagebox.showerror("Failed", str(exc))
 
     def disable_encryption() -> None:
+        prev_enabled = bool(tracker.settings.get("encryption_enabled"))
+        prev_passphrase = tracker.vault_passphrase
         if encrypted:
             passphrase = simpledialog.askstring("Unlock", "Enter current passphrase:", show="*", parent=window)
             if not passphrase:
                 return
+            if not wait_for_tracker_save_idle(tracker):
+                messagebox.showerror(
+                    "Save in progress",
+                    "Another save is still in progress. Try again in a moment.",
+                )
+                return
             tracker.vault_passphrase = passphrase
-        tracker.settings["encryption_enabled"] = False
-        tracker.vault_passphrase = None
-        tracker.save_data()
-        window.destroy()
-        messagebox.showinfo("Disabled", "Journal saved as plain JSON.")
+        elif not wait_for_tracker_save_idle(tracker):
+            messagebox.showerror(
+                "Save in progress",
+                "Another save is still in progress. Try again in a moment.",
+            )
+            return
+        import profiles as profiles_module
+
+        try:
+            from assistant_chat_store import atomic_disable_vault_encryption_pair
+            from progression.fitness_store_io import configure_fitness_vault
+
+            unlock = passphrase if encrypted else None
+
+            def _commit_journal_plaintext() -> None:
+                profiles_module.set_journal_vault_marker(
+                    profiles_module.get_active_profile_id(),
+                    on=False,
+                )
+                tracker.settings["encryption_enabled"] = False
+                save_err = _save_security_settings(allow_plaintext_downgrade=True)
+                if save_err is not None:
+                    raise save_err
+                tracker.vault_passphrase = None
+                configure_fitness_vault(encryption_enabled=False, passphrase=None)
+
+            atomic_disable_vault_encryption_pair(
+                data_file(), unlock, _commit_journal_plaintext
+            )
+            panel = getattr(tracker, "_assistant_panel", None)
+            if panel is not None:
+                panel.reload_for_journal(data_file())
+            window.destroy()
+            messagebox.showinfo("Disabled", "Vault is off. Journal and workout store saved without encryption.")
+        except Exception as exc:  # noqa: BLE001
+            tracker.settings["encryption_enabled"] = prev_enabled
+            tracker.vault_passphrase = prev_passphrase
+            if prev_enabled:
+                try:
+                    profiles_module.set_journal_vault_marker(
+                        profiles_module.get_active_profile_id(),
+                        on=True,
+                    )
+                except OSError:
+                    pass
+            from progression.fitness_store_io import configure_fitness_vault
+
+            configure_fitness_vault(
+                encryption_enabled=bool(tracker.settings.get("encryption_enabled")),
+                passphrase=tracker.vault_passphrase,
+            )
+            messagebox.showerror("Failed", str(exc))
 
     def change_passphrase() -> None:
         if not encrypted:
@@ -414,25 +468,160 @@ def show_security_dialog(tracker: PersonalDevelopmentTracker) -> None:
         if not new:
             return
         confirm = simpledialog.askstring("Confirm", "Confirm new passphrase:", show="*", parent=window)
+        if not confirm:
+            return
         if new != confirm:
             messagebox.showerror("Mismatch", "Passphrases do not match.")
             return
+        if not wait_for_tracker_save_idle(tracker):
+            messagebox.showerror(
+                "Save in progress",
+                "Another save is still in progress. Try again in a moment.",
+            )
+            return
+        prev_passphrase = tracker.vault_passphrase
+        unlock: str | None = None
+        fitness_rewrapped = False
+
+        def _restore_passphrase_after_failed_change() -> BaseException | None:
+            rollback_err: BaseException | None = None
+            restore_pass = prev_passphrase or unlock
+            if fitness_rewrapped and restore_pass:
+                try:
+                    from progression.db import get_fitness_db_path
+                    from progression.fitness_store_io import (
+                        configure_fitness_vault,
+                        rewrap_fitness_envelope_passphrase,
+                    )
+
+                    configure_fitness_vault(encryption_enabled=True, passphrase=new)
+                    rewrap_fitness_envelope_passphrase(
+                        get_fitness_db_path(),
+                        old_passphrase=new,
+                        new_passphrase=restore_pass,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    rollback_err = exc
+            tracker.vault_passphrase = prev_passphrase
+            from progression.fitness_store_io import configure_fitness_vault
+
+            configure_fitness_vault(
+                encryption_enabled=True,
+                passphrase=tracker.vault_passphrase,
+            )
+            return rollback_err
+
         try:
             payload = tracker._payload()
             encrypt_payload(payload, new)  # validate crypto works
-            tracker.vault_passphrase = new
-            tracker.save_data()
+            from progression.db import get_fitness_db_path
+            from progression.fitness_store_io import (
+                configure_fitness_vault,
+                rewrap_fitness_envelope_passphrase,
+            )
+
+            unlock = old or prev_passphrase
+            if unlock:
+                configure_fitness_vault(encryption_enabled=True, passphrase=unlock)
+                _security_passphrase_change_order_probe("rewrap")
+                rewrap_fitness_envelope_passphrase(
+                    get_fitness_db_path(),
+                    old_passphrase=unlock,
+                    new_passphrase=new,
+                )
+                fitness_rewrapped = True
+            from assistant_chat_store import atomic_rewrap_vault_passphrase_pair
+
+            def _commit_journal_rewrapped() -> None:
+                tracker.vault_passphrase = new
+                configure_fitness_vault(encryption_enabled=True, passphrase=new)
+                _security_passphrase_change_order_probe("journal_save")
+                save_err = _save_security_settings()
+                if save_err is not None:
+                    raise save_err
+
+            atomic_rewrap_vault_passphrase_pair(
+                data_file(), unlock or "", new, _commit_journal_rewrapped
+            )
+            panel = getattr(tracker, "_assistant_panel", None)
+            if panel is not None:
+                panel.reload_for_journal(data_file())
             messagebox.showinfo("Updated", "Passphrase changed.")
         except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Failed", str(exc))
+            rollback_err = _restore_passphrase_after_failed_change()
+            detail = str(exc)
+            if rollback_err is not None:
+                detail = (
+                    f"{detail}\n\n"
+                    "Workout data could not be restored to the previous passphrase. "
+                    "Your journal still uses the old passphrase; contact support if "
+                    f"workouts fail to open.\n({rollback_err})"
+                )
+            messagebox.showerror("Failed", detail)
 
     enc_buttons = ttk.Frame(inner)
     enc_buttons.pack(fill=tk.X, padx=15, pady=(8, 12))
     if not encrypted:
-        ttk.Button(enc_buttons, text="Enable encryption…", command=enable_encryption).pack(side=tk.LEFT)
+        enc_action_buttons.append(
+            ttk.Button(
+                enc_buttons,
+                text="Enable encryption…",
+                command=lambda: _run_enc_action(enable_encryption),
+            )
+        )
+        enc_action_buttons[-1].pack(side=tk.LEFT)
     else:
-        ttk.Button(enc_buttons, text="Change passphrase…", command=change_passphrase).pack(side=tk.LEFT, padx=4)
-        ttk.Button(enc_buttons, text="Disable encryption…", command=disable_encryption).pack(side=tk.LEFT, padx=4)
+        enc_action_buttons.append(
+            ttk.Button(
+                enc_buttons,
+                text="Change passphrase…",
+                command=lambda: _run_enc_action(change_passphrase),
+            )
+        )
+        enc_action_buttons[-1].pack(side=tk.LEFT, padx=4)
+        enc_action_buttons.append(
+            ttk.Button(
+                enc_buttons,
+                text="Disable encryption…",
+                command=lambda: _run_enc_action(disable_encryption),
+            )
+        )
+        enc_action_buttons[-1].pack(side=tk.LEFT, padx=4)
+
+    ttk.Separator(inner, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=15, pady=8)
+    ttk.Label(inner, text="Assistant", font=("Helvetica", 13, "bold")).pack(
+        anchor="w", padx=15, pady=(4, 4)
+    )
+    ttk.Label(
+        inner,
+        text="Chat history is saved per profile on this device. Deleting chat history does not "
+        "remove copies in backups you exported earlier. Safety copies made before this update "
+        "may still include chat until they are pruned.",
+        wraplength=500,
+        style="Muted.TLabel",
+    ).pack(anchor="w", padx=15, pady=(0, 6))
+
+    def open_assistant_delete_history() -> None:
+        from assistant_panel import open_delete_all_confirm
+
+        window.withdraw()
+        open_delete_all_confirm(tracker)
+
+        def restore_settings() -> None:
+            try:
+                if window.winfo_exists():
+                    window.deiconify()
+                    window.lift()
+            except tk.TclError:
+                pass
+
+        tracker.root.after(200, restore_settings)
+
+    ttk.Button(
+        inner,
+        text="Delete chat history…",
+        command=open_assistant_delete_history,
+    ).pack(anchor="w", padx=15, pady=(0, 8))
 
     ttk.Separator(inner, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=15, pady=8)
     ttk.Label(inner, text="Life-area logging", font=("Helvetica", 13, "bold")).pack(
@@ -847,7 +1036,8 @@ def show_youtube_history_dialog(tracker: PersonalDevelopmentTracker) -> None:
 
 
 def prompt_vault_unlock(tracker: PersonalDevelopmentTracker) -> bool:
-    if not is_encrypted_file(tracker.data_path):
+    envelope_path = encrypted_journal_envelope_path(tracker.data_path)
+    if envelope_path is None:
         return True
     for _attempt in range(3):
         passphrase = simpledialog.askstring(
@@ -860,9 +1050,8 @@ def prompt_vault_unlock(tracker: PersonalDevelopmentTracker) -> bool:
             return False
         try:
             from vault import decrypt_payload
-            import json
 
-            with open(tracker.data_path, encoding="utf-8") as handle:
+            with open(envelope_path, encoding="utf-8") as handle:
                 envelope = json.load(handle)
             decrypt_payload(envelope, passphrase)
             tracker.vault_passphrase = passphrase
@@ -872,17 +1061,35 @@ def prompt_vault_unlock(tracker: PersonalDevelopmentTracker) -> bool:
     return False
 
 
-def show_onboarding(tracker: PersonalDevelopmentTracker, on_done: Callable[[], None] | None = None) -> None:
+def show_onboarding(
+    tracker: PersonalDevelopmentTracker,
+    on_done: Callable[[], None] | None = None,
+    *,
+    review_only: bool = False,
+) -> None:
     window = tk.Toplevel(tracker.root)
     window.title("Welcome to Integral")
-    window.geometry("640x520")
+    window.geometry("640x580")
     window.minsize(480, 400)
     window.configure(bg=tracker.theme["bg"])
     window.transient(tracker.root)
-    window.grab_set()
+    from ui_modal_grab import modal_grab_set
+
+    modal_grab_set(tracker, window)
 
     footer = ttk.Frame(window, padding=(0, 16))
     footer.pack(side=tk.BOTTOM, fill=tk.X)
+
+    ttk.Label(
+        footer,
+        text="Closing this window also finishes the welcome. You can read it again from More > Welcome.",
+        style="Muted.TLabel",
+        wraplength=580,
+        justify=tk.LEFT,
+    ).pack(side=tk.TOP, anchor="w", padx=20, pady=(0, 10))
+
+    button_row = ttk.Frame(footer)
+    button_row.pack(side=tk.TOP, fill=tk.X)
 
     ttk.Label(window, text="Tend every area of your life.", font=("Helvetica", 18, "bold")).pack(
         side=tk.TOP, anchor="w", padx=20, pady=(20, 8)
@@ -908,20 +1115,31 @@ def show_onboarding(tracker: PersonalDevelopmentTracker, on_done: Callable[[], N
     )
     body.config(state=tk.DISABLED)
 
-    def finish() -> None:
-        tracker.settings["onboarding_complete"] = True
-        tracker.save_data()
+    def finish(*, persist: bool = True) -> None:
+        if persist and not review_only:
+            tracker.settings["onboarding_complete"] = True
+            tracker.save_data(flush=True)
         window.destroy()
         if on_done:
             on_done()
 
+    def dismiss() -> None:
+        finish(persist=not review_only)
+
     def start_with_template() -> None:
         show_template_picker(tracker, window)
 
-    ttk.Button(footer, text="Start with a template…", command=start_with_template).pack(
+    ttk.Button(button_row, text="Start with a template…", command=start_with_template).pack(
         side=tk.LEFT, padx=(20, 0)
     )
-    ttk.Button(footer, text="Get started", command=finish).pack(side=tk.RIGHT, padx=(0, 20))
+    get_started = ttk.Button(button_row, text="Get started", command=dismiss)
+    get_started.pack(side=tk.RIGHT, padx=(0, 20))
+
+    window.protocol("WM_DELETE_WINDOW", dismiss)
+
+    from ui_accent import wire_escape_cancel
+
+    wire_escape_cancel(window, cancel_command=dismiss)
 
 
 def show_template_picker(
@@ -942,7 +1160,9 @@ def show_template_picker(
     dlg.minsize(420, 360)
     dlg.configure(bg=tracker.theme["bg"])
     dlg.transient(parent)
-    dlg.grab_set()
+    from ui_modal_grab import modal_grab_set
+
+    modal_grab_set(tracker, dlg, parent=parent)
 
     ttk.Label(dlg, text="Apply a domain template", font=FONTS["heading"]).pack(
         anchor="w", padx=16, pady=(16, 4)
@@ -989,12 +1209,16 @@ def show_template_picker(
             message += f" Skipped {len(skipped)} already present."
         messagebox.showinfo("Template applied", message, parent=parent)
 
+    def close_picker_only() -> None:
+        dlg.destroy()
+
     controls = ttk.Frame(dlg, padding=12)
     controls.pack(fill=tk.X, side=tk.BOTTOM)
     apply_btn = ttk.Button(controls, text="Apply", style="Accent.TButton", command=apply_selected)
     apply_btn.pack(side=tk.LEFT)
-    cancel_btn = ttk.Button(controls, text="Cancel", command=dlg.destroy)
+    cancel_btn = ttk.Button(controls, text="Cancel", command=close_picker_only)
     cancel_btn.pack(side=tk.RIGHT)
+    dlg.protocol("WM_DELETE_WINDOW", close_picker_only)
     from ui_accent import wire_dialog_accent_keys
 
     wire_dialog_accent_keys(dlg, apply_btn, cancel_btn=cancel_btn)

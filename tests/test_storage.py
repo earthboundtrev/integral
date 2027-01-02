@@ -14,35 +14,45 @@ import history
 
 @pytest.fixture
 def temp_data_path(monkeypatch):
-  with tempfile.TemporaryDirectory() as tmp:
-    app_dir = os.path.join(tmp, "app")
-    profile_dir = os.path.join(app_dir, "profiles", "default")
-    os.makedirs(profile_dir, exist_ok=True)
-    config_path = os.path.join(app_dir, "config.json")
-    with open(config_path, "w", encoding="utf-8") as f:
-      json.dump({"active_profile_id": "default", "profiles": [{"id": "default", "name": "Default"}]}, f)
+  import os
 
-    path = os.path.join(profile_dir, "data.json")
+  import paths
 
-    import profiles
-    monkeypatch.setattr(profiles, "get_app_dir", lambda: app_dir)
-    monkeypatch.setattr(profiles, "get_profiles_root", lambda: os.path.join(app_dir, "profiles"))
-    monkeypatch.setattr(profiles, "get_config_path", lambda: config_path)
-    monkeypatch.setattr(
-      profiles,
-      "get_profile_dir",
-      lambda profile_id=None: os.path.join(app_dir, "profiles", profile_id or "default"),
-    )
-    monkeypatch.setattr(profiles, "get_active_profile_id", lambda: "default")
-    yield path
+  app_dir = os.environ.get(paths.INTEGRAL_DATA_DIR_ENV, "").strip()
+  assert app_dir, "INTEGRAL_DATA_DIR must be set by pytest conftest"
+  profile_dir = os.path.join(app_dir, "profiles", "default")
+  os.makedirs(profile_dir, exist_ok=True)
+  config_path = os.path.join(app_dir, "config.json")
+  with open(config_path, "w", encoding="utf-8") as f:
+    json.dump({"active_profile_id": "default", "profiles": [{"id": "default", "name": "Default"}]}, f)
+
+  path = paths.data_file()
+
+  import profiles
+  monkeypatch.setattr(profiles, "get_app_dir", lambda: app_dir)
+  monkeypatch.setattr(profiles, "get_profiles_root", lambda: os.path.join(app_dir, "profiles"))
+  monkeypatch.setattr(profiles, "get_config_path", lambda: config_path)
+  monkeypatch.setattr(
+    profiles,
+    "get_profile_dir",
+    lambda profile_id=None: os.path.join(app_dir, "profiles", profile_id or "default"),
+  )
+  monkeypatch.setattr(profiles, "get_active_profile_id", lambda: "default")
+  yield path
 
 
-def test_creates_dir_and_defaults(temp_data_path):
+def test_load_missing_journal_returns_defaults_without_write(temp_data_path):
   assert not os.path.exists(temp_data_path)
   data = storage.load(temp_data_path)
-  assert os.path.exists(temp_data_path)
+  assert not os.path.exists(temp_data_path)
   assert data["entries"] == {}
   assert len(data["categories"]) == 8
+
+
+def test_save_creates_journal_file(temp_data_path):
+  data = storage.empty_data()
+  storage.save(data, temp_data_path)
+  assert os.path.exists(temp_data_path)
 
 
 def test_roundtrip_load_save(temp_data_path):

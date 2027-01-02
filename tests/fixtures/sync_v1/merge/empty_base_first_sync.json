@@ -1,0 +1,51 @@
+{
+  "case_id": "empty_base_first_sync",
+  "description": "First sync from empty base adds all incoming records.",
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": []
+    }
+  },
+  "base_record_hashes": {},
+  "local": {
+    "entries": {},
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    "exported_at": "2026-06-10T12:00:00Z",
+    "day_entries": [
+      {
+        "date": "2026-06-10",
+        "category": "Body & Presence",
+        "rating": 5,
+        "checklist": {},
+        "metrics": {},
+        "notes": "first"
+      }
+    ],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {
+      "2026-06-10": {
+        "Body & Presence": {
+          "rating": 5,
+          "checklist": {},
+          "metrics": {},
+          "notes": "first"
+        }
+      }
+    },
+    "sync_conflicts_new": 0
+  }
+}

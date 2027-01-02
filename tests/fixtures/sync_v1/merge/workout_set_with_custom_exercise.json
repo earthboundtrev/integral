@@ -1,0 +1,100 @@
+{
+  "case_id": "workout_set_with_custom_exercise",
+  "description": "Incoming adds custom exercise + set; local empty base.",
+  "seed_exercise_ids": ["cc1_push_01"],
+  "base": {
+    "entries": {},
+    "todos": { "items": [] },
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "base_record_hashes": {},
+  "local": {
+    "entries": {},
+    "todos": { "items": [] },
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+    "exported_at": "2026-06-17T08:00:00Z",
+    "day_entries": [],
+    "todos": [],
+    "workout_sessions": [
+      {
+        "id": "sess-new",
+        "date": "2026-06-17",
+        "notes": "Phone log",
+        "duration_minutes": 20,
+        "body_weight_kg": null,
+        "created_at": "2026-06-17T08:00:00Z"
+      }
+    ],
+    "workout_sets": [
+      {
+        "id": "set-new",
+        "session_id": "sess-new",
+        "exercise_id": "custom-ex-01",
+        "sets": 3,
+        "reps": 8,
+        "hold_seconds": null,
+        "weight_kg": null,
+        "form_quality": null,
+        "ordinal": 0,
+        "created_at": "2026-06-17T08:01:00Z"
+      }
+    ],
+    "exercises": [
+      {
+        "id": "custom-ex-01",
+        "name": "Band pull",
+        "source_book": "custom",
+        "family": "pull",
+        "mastery_criteria": {},
+        "metadata": {}
+      }
+    ]
+  },
+  "expected": {
+    "result": "merged",
+    "workout_sessions": {
+      "sess-new": {
+        "id": "sess-new",
+        "date": "2026-06-17",
+        "notes": "Phone log",
+        "duration_minutes": 20,
+        "body_weight_kg": null,
+        "created_at": "2026-06-17T08:00:00Z"
+      }
+    },
+    "workout_sets": {
+      "set-new": {
+        "id": "set-new",
+        "session_id": "sess-new",
+        "exercise_id": "custom-ex-01",
+        "sets": 3,
+        "reps": 8,
+        "hold_seconds": null,
+        "weight_kg": null,
+        "form_quality": null,
+        "ordinal": 0,
+        "created_at": "2026-06-17T08:01:00Z"
+      }
+    },
+    "exercises": {
+      "custom-ex-01": {
+        "id": "custom-ex-01",
+        "name": "Band pull",
+        "source_book": "custom",
+        "family": "pull",
+        "mastery_criteria": {},
+        "metadata": {}
+      }
+    },
+    "sync_conflicts_new": 0
+  }
+}

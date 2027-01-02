@@ -5,79 +5,15 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import nav_items
 import personal_dev_tracker
+from sidebar_nav import ACCENT_BAR_WIDTH_PX, handle_sidebar_nav_key, set_sidebar_active
+from tests.conftest import pump_tk_until
+from tests.mock_tracker import mock_tracker_init as _mock_tracker_init
 
 
-def _mock_tracker_init(self, root):
-    """Mock initialization to skip data loading."""
-    from fitness.engine import load_program_definitions
-    import creative_projects
-    import day_plans
-    import journal
-    import practices
-    import todos
-    import youtube_takeout
-    from paths import data_file
-    from theme import get_theme
-    from focus_shield import FocusShieldSession
-    
-    self.root = root
-    self.categories = self.get_default_categories()
-    self.entries = {}
-    self.settings = {"dark_mode": False}
-    self.sessions = []
-    self.milestones = []
-    self.journal = journal.empty_journal()
-    self.creative_projects = creative_projects.empty_creative_projects()
-    self.youtube_history = youtube_takeout.empty_youtube_history()
-    self.day_plans = day_plans.empty_day_plans()
-    self.program_state = {}
-    self.programs = load_program_definitions()
-    self.data_path = data_file()
-    self.vault_passphrase = None
-    self.theme = get_theme(False)
-    self._insights_cache = None
-    self._streak_cache = {}
-    self._session_counts_cache = None
-    self._save_after_id = None
-    self._pending_save_payload = None
-    self._fitness_state_dirty = False
-    self._dashboard_ready = False
-    self._categories_tab_built = False
-    self._theme_dark = None
-    self._log_bar = None
-    self._todays_log_filter = ""
-    self._todays_log_status = "all"
-    self._activity_grid = None
-    self._guidance_panel = None
-    self._streak_pill = None
-    self._date_label = None
-    self._overview_stats_label = None
-    self._reminder_scheduler = None
-    self._day_watch = None
-    self._categories_tab_frame = None
-    self._notebook = None
-    self._streak_details_window = None
-    self._deep_work_session = None
-    self._deep_work_after_id = None
-    self._deep_work_banner = None
-    self._deep_work_timer_label = None
-    self._quick_capture_win = None
-    self._focus_shield = FocusShieldSession()
-    self._focus_shield_after_id = None
-    self.todos = todos.empty_todos()
-    self.practices = practices.empty_practices()
-    self._nav_buttons = {}
-    self._nav_pack_order = []
-    self._nav_frame = None
-    self._shell_frame = None
-    self._shell_header = None
-    self._content_pane = None
-    self._shell_footer = None
-    self._banner_host = None
-    self._sidebar_slot = None
-    self.insights = []
-    self._open_windows = {}
+def _font_is_bold(widget: tk.Button) -> bool:
+    return "bold" in str(widget.cget("font")).lower()
 
 
 @pytest.fixture
@@ -249,6 +185,82 @@ def test_window_tracking_on_close(tracker):
     mock_window.destroy()
     
     assert "test_key" not in tracker._open_windows
+
+
+def test_sidebar_today_active_by_default(tracker):
+    """AC: active item uses bold font and accent bar."""
+    tracker.root.update_idletasks()
+    assert tracker._sidebar_active_id == "today"
+    btn = tracker._sidebar_nav_buttons_by_id["today"]
+    assert _font_is_bold(btn)
+    bar = tracker._sidebar_nav_accent_bars["today"]
+    assert bar.cget("width") == ACCENT_BAR_WIDTH_PX
+    assert bar.cget("bg") == tracker.theme["accent"]
+
+
+def test_set_sidebar_active_updates_styles(tracker):
+    tracker.root.update_idletasks()
+    set_sidebar_active(tracker, "journal")
+    assert tracker._sidebar_active_id == "journal"
+    journal_btn = tracker._sidebar_nav_buttons_by_id["journal"]
+    today_btn = tracker._sidebar_nav_buttons_by_id["today"]
+    assert _font_is_bold(journal_btn)
+    assert not _font_is_bold(today_btn)
+    assert tracker._sidebar_nav_accent_bars["journal"].cget("bg") == tracker.theme["accent"]
+
+
+def test_sidebar_keyboard_down_moves_focus(tracker):
+    tracker.root.update_idletasks()
+    order = [spec.id for spec in nav_items.sidebar_nav_items()]
+    next_id = order[order.index("today") + 1]
+    with patch("sidebar_nav._focus_nav_button") as mock_focus:
+        assert handle_sidebar_nav_key(tracker, "today", "Down") is True
+        mock_focus.assert_called_once_with(tracker, next_id)
+
+
+def test_deferred_toplevel_shows_busy_indicator_on_slow_build(tracker):
+    """B6: spinner can appear while a slow host build runs."""
+    import time
+
+    from busy_indicator import BusyIndicator
+    from deferred_toplevel import run_deferred_toplevel_build
+
+    tracker.root.deiconify()
+    tracker.root.update_idletasks()
+    win = tk.Toplevel(tracker.root)
+    win.geometry("400x300")
+    win.deiconify()
+
+    saw_visible = False
+
+    def build() -> None:
+        nonlocal saw_visible
+        deadline = time.perf_counter() + 0.35
+        while time.perf_counter() < deadline:
+            win.update_idletasks()
+            win.update()
+            if indicator.is_visible:
+                saw_visible = True
+
+    indicator = run_deferred_toplevel_build(
+        win,
+        theme=tracker.theme,
+        busy_label="Loading…",
+        build=build,
+    )
+    assert pump_tk_until(win, lambda: saw_visible, timeout_s=1.0)
+    assert saw_visible
+    win.destroy()
+
+
+def test_show_journal_uses_deferred_host(tracker):
+    tracker.root.update_idletasks()
+    with patch("journal_ui.show_journal_window") as mock_show:
+        tracker.show_journal()
+        assert pump_tk_until(tracker.root, lambda: mock_show.called)
+        mock_show.assert_called_once()
+        assert mock_show.call_args.kwargs.get("host") is not None
+        assert "journal" in tracker._open_windows
 
 
 def test_show_weekly_summary_raise_if_open(tracker):

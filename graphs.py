@@ -8,6 +8,7 @@ from typing import Callable
 
 import mpl_tk
 import tkinter as tk
+from busy_indicator import pump_event_loop, pump_until_indicator_visible, run_cooperative_steps
 from tkinter import messagebox, ttk
 
 DEFAULT_DASHBOARD_COUNT = 8
@@ -157,19 +158,34 @@ class GraphWindow:
         app_settings: dict | None = None,
         on_graph_settings_changed: Callable[[dict], None] | None = None,
         initial_tab: str | None = None,
+        host: tk.Toplevel | None = None,
+        tracker=None,
     ) -> None:
-        mpl_tk.ensure_matplotlib()
         self.entries = entries
         self.categories = categories
         self.theme = theme
         self.journal_data = journal_data
         self.fitness_settings = fitness_settings
+        self._app_settings = app_settings
         self._graph_settings = normalize_graph_settings(app_settings)
         self._on_graph_settings_changed = on_graph_settings_changed
         self._ratings_category_var: tk.StringVar | None = None
         self._tab_index: dict[str, int] = {}
         self._dashboard_refresh: Callable[[], None] | None = None
+        self._tracker = tracker
 
+        if host is not None:
+            self._deferred_host = True
+            self.window = host
+            pump_event_loop(self.window)
+            notebook = ttk.Notebook(self.window)
+            notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+            self._notebook = notebook
+            self._schedule_deferred_graph_build(entries, initial_tab)
+            return
+
+        self._deferred_host = False
+        mpl_tk.ensure_matplotlib()
         self.window = tk.Toplevel(parent)
         self.window.title("Graphing & Progress")
         self.window.geometry("1180x820")
@@ -178,7 +194,11 @@ class GraphWindow:
         notebook = ttk.Notebook(self.window)
         notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         self._notebook = notebook
+        self._populate_graph_tabs(entries)
+        self._select_initial_graph_tab(initial_tab)
 
+    def _populate_graph_tabs(self, entries: dict) -> None:
+        notebook = self._notebook
         if entries:
             self._add_dashboard_tab(notebook)
             self._add_ratings_tab(notebook)
@@ -197,12 +217,74 @@ class GraphWindow:
 
         self._add_ai_insight_tab(notebook)
 
+    def _select_initial_graph_tab(self, initial_tab: str | None) -> None:
+        notebook = self._notebook
         if initial_tab == "ai_insight":
             notebook.select(self._tab_index["ai_insight"])
         elif initial_tab == "ratings" and "ratings" in self._tab_index:
             notebook.select(self._tab_index["ratings"])
         elif "dashboard" in self._tab_index:
             notebook.select(self._tab_index["dashboard"])
+        warm_fn = getattr(self, "_maybe_warm_ai_insight_tab", None)
+        if callable(warm_fn):
+            warm_fn()
+
+    def _schedule_deferred_graph_build(self, entries: dict, initial_tab: str | None) -> None:
+        indicator = getattr(self.window, "_deferred_busy_indicator", None)
+        finish_build = getattr(self.window, "_deferred_finish_build", None)
+        self.window._deferred_build_async = True
+
+        def _yield_for_spinner() -> None:
+            pump_event_loop(self.window)
+
+        def _import_matplotlib() -> None:
+            if indicator is not None:
+                pump_until_indicator_visible(self.window, indicator)
+            else:
+                pump_event_loop(self.window)
+            mpl_tk.ensure_matplotlib()
+
+        def _select_tab() -> None:
+            self._select_initial_graph_tab(initial_tab)
+
+        def _complete() -> None:
+            self.window._deferred_build_async = False
+            if finish_build is not None:
+                finish_build()
+
+        notebook = self._notebook
+        steps: list[Callable[[], None]] = [_yield_for_spinner, _import_matplotlib]
+        if entries:
+            steps.extend(
+                [
+                    lambda: self._add_dashboard_tab(notebook),
+                    lambda: self._add_ratings_tab(notebook),
+                    lambda: self._add_metrics_tab(notebook),
+                    lambda: self._add_heatmap_tab(notebook),
+                    lambda: self._add_radar_tab(notebook),
+                ]
+            )
+        else:
+
+            def _add_empty_tab() -> None:
+                empty = ttk.Frame(notebook, padding=20)
+                notebook.add(empty, text="Charts")
+                self._register_tab(notebook, empty, "empty")
+                ttk.Label(
+                    empty,
+                    text="Log a few days of data to see charts.",
+                    font=("Helvetica", 12),
+                ).pack(anchor="w")
+
+            steps.append(_add_empty_tab)
+        steps.append(lambda: self._add_ai_insight_tab(notebook))
+        steps.append(_select_tab)
+        if indicator is not None:
+            run_cooperative_steps(self.window, indicator, steps, on_complete=_complete)
+        else:
+            for step in steps:
+                step()
+            _complete()
 
     def _register_tab(self, notebook: ttk.Notebook, frame: ttk.Frame, key: str) -> None:
         self._tab_index[key] = notebook.index(frame)
@@ -351,6 +433,8 @@ class GraphWindow:
                 canvas.figure = _figure
                 canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
                 canvas.draw()
+                if getattr(self, "_deferred_host", False):
+                    pump_event_loop(self.window)
 
                 actions = ttk.Frame(panel)
                 actions.pack(fill=tk.X, pady=(6, 0))
@@ -402,6 +486,11 @@ class GraphWindow:
 
     def _open_dashboard_customizer(self) -> None:
         import ui_scroll
+        from ui_wrapped_checkbutton import (
+            bind_label_wraplength,
+            create_wrapped_checkbutton_row,
+            guarded_dialog_build,
+        )
 
         visible, _hidden = resolve_dashboard_categories(
             self.entries,
@@ -417,77 +506,88 @@ class GraphWindow:
             geometry="520x620",
             minsize=(440, 420),
             grab=True,
+            tracker=self._tracker,
+            grab_parent=self.window,
         )
-        ttk.Label(
-            inner,
-            text=(
-                f"Pick {MIN_DASHBOARD_COUNT}–{MAX_DASHBOARD_COUNT} life areas to show as chart panels. "
-                "Others stay one click away in “More life areas”."
-            ),
-            wraplength=460,
-        ).pack(anchor="w", padx=16, pady=(16, 10))
+        with guarded_dialog_build(dialog, modal_grab=True):
+            intro = ttk.Label(
+                inner,
+                text=(
+                    f"Pick {MIN_DASHBOARD_COUNT}–{MAX_DASHBOARD_COUNT} life areas to show as chart panels. "
+                    "Others stay one click away in “More life areas”."
+                ),
+                justify=tk.LEFT,
+            )
+            intro.pack(anchor="w", fill=tk.X, padx=16, pady=(16, 10))
 
-        vars_by_name: dict[str, tk.BooleanVar] = {}
-        checks = ttk.Frame(inner, padding=(16, 0))
-        checks.pack(fill=tk.BOTH, expand=True)
-        for category in self.categories:
-            var = tk.BooleanVar(value=category in selected)
-            vars_by_name[category] = var
-            ttk.Checkbutton(checks, text=category, variable=var, wraplength=420).pack(anchor="w", pady=2)
+            vars_by_name: dict[str, tk.BooleanVar] = {}
+            checks = ttk.Frame(inner, padding=(16, 0))
+            checks.pack(fill=tk.BOTH, expand=True)
+            wrap_labels: list[ttk.Label] = [intro]
+            for category in self.categories:
+                var = tk.BooleanVar(master=dialog, value=category in selected)
+                vars_by_name[category] = var
+                row, _chk, lbl = create_wrapped_checkbutton_row(
+                    checks, text=category, variable=var
+                )
+                wrap_labels.append(lbl)
+                row.pack(anchor="w", fill=tk.X, pady=2)
 
-        def apply_selection(*, use_auto: bool = False) -> None:
-            if use_auto:
+            bind_label_wraplength(intro, *wrap_labels[1:])
+
+            def apply_selection(*, use_auto: bool = False) -> None:
+                if use_auto:
+                    self._graph_settings = _save_graph_settings(
+                        self._graph_settings,
+                        None,
+                        self._on_graph_settings_changed,
+                    )
+                    dialog.destroy()
+                    if self._dashboard_refresh is not None:
+                        self._dashboard_refresh()
+                    return
+
+                chosen = [name for name in self.categories if vars_by_name[name].get()]
+                if len(chosen) < MIN_DASHBOARD_COUNT:
+                    messagebox.showwarning(
+                        "Too few panels",
+                        f"Choose at least {MIN_DASHBOARD_COUNT} life areas.",
+                        parent=dialog,
+                    )
+                    return
+                if len(chosen) > MAX_DASHBOARD_COUNT:
+                    messagebox.showwarning(
+                        "Too many panels",
+                        f"Choose at most {MAX_DASHBOARD_COUNT} life areas for the dashboard grid.",
+                        parent=dialog,
+                    )
+                    return
                 self._graph_settings = _save_graph_settings(
                     self._graph_settings,
-                    None,
+                    chosen,
                     self._on_graph_settings_changed,
                 )
                 dialog.destroy()
                 if self._dashboard_refresh is not None:
                     self._dashboard_refresh()
-                return
 
-            chosen = [name for name in self.categories if vars_by_name[name].get()]
-            if len(chosen) < MIN_DASHBOARD_COUNT:
-                messagebox.showwarning(
-                    "Too few panels",
-                    f"Choose at least {MIN_DASHBOARD_COUNT} life areas.",
-                    parent=dialog,
-                )
-                return
-            if len(chosen) > MAX_DASHBOARD_COUNT:
-                messagebox.showwarning(
-                    "Too many panels",
-                    f"Choose at most {MAX_DASHBOARD_COUNT} life areas for the dashboard grid.",
-                    parent=dialog,
-                )
-                return
-            self._graph_settings = _save_graph_settings(
-                self._graph_settings,
-                chosen,
-                self._on_graph_settings_changed,
+            cancel_panels_btn = ttk.Button(footer, text="Cancel", command=dialog.destroy)
+            cancel_panels_btn.pack(side=tk.RIGHT, padx=(8, 0))
+            ttk.Button(
+                footer,
+                text="Use auto layout",
+                command=lambda: apply_selection(use_auto=True),
+            ).pack(side=tk.RIGHT, padx=(8, 0))
+            save_panels_btn = ttk.Button(
+                footer,
+                text="Save panels",
+                style="Accent.TButton",
+                command=lambda: apply_selection(use_auto=False),
             )
-            dialog.destroy()
-            if self._dashboard_refresh is not None:
-                self._dashboard_refresh()
+            save_panels_btn.pack(side=tk.RIGHT)
+            from ui_accent import wire_dialog_accent_keys
 
-        cancel_panels_btn = ttk.Button(footer, text="Cancel", command=dialog.destroy)
-        cancel_panels_btn.pack(side=tk.RIGHT, padx=(8, 0))
-        ttk.Button(
-            footer,
-            text="Use auto layout",
-            command=lambda: apply_selection(use_auto=True),
-        ).pack(side=tk.RIGHT, padx=(8, 0))
-        save_panels_btn = ttk.Button(
-            footer,
-            text="Save panels",
-            style="Accent.TButton",
-            command=lambda: apply_selection(use_auto=False),
-        )
-        save_panels_btn.pack(side=tk.RIGHT)
-        from ui_accent import wire_dialog_accent_keys
-
-        wire_dialog_accent_keys(dialog, save_panels_btn, cancel_btn=cancel_panels_btn)
+            wire_dialog_accent_keys(dialog, save_panels_btn, cancel_btn=cancel_panels_btn)
 
     def _open_category_quick_view(self, category: str) -> None:
         dialog = tk.Toplevel(self.window)
@@ -757,6 +857,15 @@ class GraphWindow:
         tab = ttk.Frame(notebook)
         notebook.add(tab, text="AI Insight")
         self._register_tab(notebook, tab, "ai_insight")
+        def _persist_assistant(payload: dict) -> None:
+            if self._tracker is not None and hasattr(self._tracker, "_save_assistant_settings"):
+                self._tracker._save_assistant_settings(payload)
+            elif self._app_settings is not None and self._on_graph_settings_changed is not None:
+                merged = dict(self._app_settings)
+                merged["assistant"] = payload.get("assistant", {})
+                self._app_settings = merged
+                self._on_graph_settings_changed({"assistant": merged["assistant"]})
+
         ai_insights.mount_insight_panel(
             tab,
             self.theme,
@@ -765,7 +874,22 @@ class GraphWindow:
             journal_data=self.journal_data,
             fitness_settings=self.fitness_settings,
             default_days=7,
+            app_settings=getattr(self._tracker, "settings", None) if self._tracker is not None else self._app_settings,
+            on_assistant_settings_changed=_persist_assistant,
+            visibility_warmup="signal",
         )
+
+        def _maybe_warm_ai_tab(_event=None) -> None:
+            if "ai_insight" not in self._tab_index:
+                return
+            if notebook.index(notebook.select()) != self._tab_index["ai_insight"]:
+                return
+            trigger = getattr(tab, "trigger_visibility_warmup", None)
+            if callable(trigger):
+                trigger()
+
+        notebook.bind("<<NotebookTabChanged>>", _maybe_warm_ai_tab, add="+")
+        self._maybe_warm_ai_insight_tab = _maybe_warm_ai_tab
 
 
 def open_graphs(
@@ -779,6 +903,8 @@ def open_graphs(
     app_settings: dict | None = None,
     on_graph_settings_changed: Callable[[dict], None] | None = None,
     initial_tab: str | None = None,
+    host: tk.Toplevel | None = None,
+    tracker=None,
 ) -> None:
     try:
         GraphWindow(
@@ -791,6 +917,8 @@ def open_graphs(
             app_settings=app_settings,
             on_graph_settings_changed=on_graph_settings_changed,
             initial_tab=initial_tab,
+            host=host,
+            tracker=tracker,
         )
     except ImportError:
         messagebox.showerror(

@@ -1,0 +1,60 @@
+{
+  "case_id": "both_new_same_day_category",
+  "description": "Same date+category new on both sides with empty base → keep-both.",
+  "base": {
+    "entries": {},
+    "todos": {
+      "items": []
+    }
+  },
+  "base_record_hashes": {},
+  "local": {
+    "entries": {
+      "2026-06-13": {
+        "Money/Freedom": {
+          "rating": 6,
+          "checklist": {},
+          "metrics": {},
+          "notes": "local only"
+        }
+      }
+    },
+    "todos": {
+      "items": []
+    }
+  },
+  "incoming_bundle": {
+    "bundle_format_version": 1,
+    "bundle_kind": "integral_sync_v1",
+    "exporter_device_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+    "exported_at": "2026-06-10T12:00:00Z",
+    "day_entries": [
+      {
+        "date": "2026-06-13",
+        "category": "Money/Freedom",
+        "rating": 7,
+        "checklist": {},
+        "metrics": {},
+        "notes": "phone only"
+      }
+    ],
+    "todos": [],
+    "workout_sessions": [],
+    "workout_sets": [],
+    "exercises": []
+  },
+  "expected": {
+    "result": "merged",
+    "entries": {
+      "2026-06-13": {
+        "Money/Freedom": {
+          "rating": 6,
+          "checklist": {},
+          "metrics": {},
+          "notes": "local only"
+        }
+      }
+    },
+    "sync_conflicts_new": 1
+  }
+}

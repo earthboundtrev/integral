@@ -43,27 +43,37 @@ class StatusBanner:
         self._pause_depth = 0
         self._undo_callback: Callable[[], None] | None = None
         self._deferred_success: tuple[str, str | None, Callable[[], None] | None] | None = None
+        self._escape_bind_id: str | None = None
         self._sr_label = tk.Label(self._host, text="", takefocus=0)
         self._sr_label.place(x=-10000, y=-10000, width=1, height=1)
 
     def set_theme(self, theme: dict) -> None:
         self._theme = theme
-        if self._frame is not None and self._kind is not None:
+        if not _widget_exists(self._host):
+            return
+        if self._frame is None or not _widget_exists(self._frame) or self._kind is None:
+            return
+        try:
             bg, fg, _ = _banner_colors(self._kind, theme)
+        except tk.TclError:
+            return
+        try:
             self._frame.configure(bg=bg)
+        except tk.TclError:
+            return
 
-            def _recolor_widget(widget: tk.Misc) -> None:
-                try:
-                    if isinstance(widget, tk.Frame):
-                        widget.configure(bg=bg)
-                    elif isinstance(widget, tk.Label):
-                        widget.configure(bg=bg, fg=fg)
-                except tk.TclError:
-                    pass
-                for child in widget.winfo_children():
-                    _recolor_widget(child)
+        def _recolor_widget(widget: tk.Misc) -> None:
+            try:
+                if isinstance(widget, tk.Frame):
+                    widget.configure(bg=bg)
+                elif isinstance(widget, tk.Label):
+                    widget.configure(bg=bg, fg=fg)
+            except tk.TclError:
+                pass
+            for child in widget.winfo_children():
+                _recolor_widget(child)
 
-            _recolor_widget(self._frame)
+        _recolor_widget(self._frame)
 
     def _cancel_hide(self) -> None:
         if self._hide_after_id is not None:
@@ -87,6 +97,13 @@ class StatusBanner:
     def dismiss(self) -> None:
         deferred = self._deferred_success if self._kind == _KIND_ERROR else None
         self._deferred_success = None
+        if self._escape_bind_id is not None:
+            top = self._host.winfo_toplevel()
+            try:
+                top.unbind("<Escape>", self._escape_bind_id)
+            except tk.TclError:
+                pass
+            self._escape_bind_id = None
         self._clear_frame()
         self._kind = None
         self._sr_label.config(text="")
@@ -106,7 +123,7 @@ class StatusBanner:
         if self._pause_depth > 0:
             self._schedule_hide(self._auto_hide_ms)
             return
-        if self._kind == _KIND_SUCCESS:
+        if self._auto_hide_ms > 0:
             self.dismiss()
 
     def _bind_pause(self, widget: tk.Misc) -> None:
@@ -116,7 +133,7 @@ class StatusBanner:
 
         def leave(_e=None) -> None:
             self._pause_depth = max(0, self._pause_depth - 1)
-            if self._pause_depth == 0 and self._kind == _KIND_SUCCESS and self._auto_hide_ms > 0:
+            if self._pause_depth == 0 and self._auto_hide_ms > 0:
                 self._schedule_hide(self._auto_hide_ms)
 
         widget.bind("<Enter>", enter, add="+")
@@ -134,13 +151,24 @@ class StatusBanner:
         undo_callback: Callable[[], None] | None = None,
         extra_actions: list[tuple[str, Callable[[], None]]] | None = None,
         closable: bool = False,
+        focusable_actions: bool = False,
+        actions_disabled: bool = False,
+        subtitle: str | None = None,
+        actions_below: bool = False,
+        message_tooltip: str | None = None,
+        bind_escape: bool = False,
     ) -> None:
         if kind == _KIND_SUCCESS and self._kind == _KIND_ERROR and self._frame is not None:
             self._deferred_success = (message, undo_label, undo_callback)
             return
+        preserve_deferred = (
+            self._deferred_success
+            if kind == _KIND_ERROR and self._kind == _KIND_ERROR
+            else None
+        )
         self._clear_frame()
         if kind != _KIND_SUCCESS:
-            self._deferred_success = None
+            self._deferred_success = preserve_deferred
         self._kind = kind
         bg, fg, accent = _banner_colors(kind, self._theme)
         icon = _ICONS.get(kind, "")
@@ -154,23 +182,98 @@ class StatusBanner:
 
         msg = f"{icon}  {message}" if icon else message
         self._message_var.set(msg)
+        sr_text = message if not subtitle else f"{message} {subtitle}"
+        self._sr_label.config(text=sr_text)
+
+        text_host = tk.Frame(inner, bg=bg)
+        text_host.pack(fill=tk.X, expand=True)
+
         text = tk.Label(
-            inner,
+            text_host,
             textvariable=self._message_var,
             bg=bg,
             fg=fg,
             font=("Helvetica", 10),
             anchor="w",
             justify=tk.LEFT,
-            wraplength=720,
             takefocus=0,
         )
-        text.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        text.pack(anchor="w", fill=tk.X)
 
-        self._sr_label.config(text=message)
+        subtitle_label: tk.Label | None = None
+        if subtitle:
+            subtitle_label = tk.Label(
+                text_host,
+                text=subtitle,
+                bg=bg,
+                fg=fg,
+                font=("Helvetica", 10),
+                anchor="w",
+                justify=tk.LEFT,
+                takefocus=0,
+            )
+            subtitle_label.pack(anchor="w", fill=tk.X, pady=(4, 0))
+
+        if message_tooltip:
+            tip_holder: list[tk.Toplevel | None] = [None]
+
+            def show_tooltip(_e: tk.Event | None = None) -> None:
+                if tip_holder[0] is not None:
+                    return
+                tip = tk.Toplevel(text)
+                tip.wm_overrideredirect(True)
+                tip.configure(bg=bg)
+                tip_label = tk.Label(
+                    tip,
+                    text=message_tooltip,
+                    bg=bg,
+                    fg=fg,
+                    font=("Helvetica", 9),
+                    justify=tk.LEFT,
+                    padx=8,
+                    pady=4,
+                )
+                tip_label.pack()
+                try:
+                    x = text.winfo_rootx()
+                    y = text.winfo_rooty() + text.winfo_height() + 4
+                    tip.geometry(f"+{x}+{y}")
+                except tk.TclError:
+                    pass
+                tip_holder[0] = tip
+
+            def hide_tooltip(_e: tk.Event | None = None) -> None:
+                tip = tip_holder[0]
+                if tip is not None:
+                    try:
+                        tip.destroy()
+                    except tk.TclError:
+                        pass
+                    tip_holder[0] = None
+
+            text.bind("<Enter>", show_tooltip, add="+")
+            text.bind("<Leave>", hide_tooltip, add="+")
+
+        def _apply_wraplength(_event: tk.Event | None = None) -> None:
+            try:
+                width = max(inner.winfo_width() - 24, 120)
+            except tk.TclError:
+                return
+            try:
+                text.configure(wraplength=width)
+                if subtitle_label is not None:
+                    subtitle_label.configure(wraplength=width)
+            except tk.TclError:
+                pass
+
+        inner.bind("<Configure>", _apply_wraplength, add="+")
+        _apply_wraplength()
 
         actions = tk.Frame(inner, bg=bg)
-        actions.pack(side=tk.RIGHT)
+        if actions_below:
+            actions.pack(fill=tk.X, pady=(10, 0))
+        else:
+            actions.pack(side=tk.RIGHT)
 
         if undo_label and undo_callback:
             self._undo_callback = undo_callback
@@ -181,13 +284,27 @@ class StatusBanner:
                 if cb:
                     cb()
 
-            btn = ttk.Button(actions, text=undo_label, command=do_undo, takefocus=0)
-            btn.pack(side=tk.LEFT, padx=(8, 0))
+            btn = ttk.Button(
+                actions,
+                text=undo_label,
+                command=do_undo,
+                takefocus=1 if focusable_actions and not actions_disabled else 0,
+            )
+            btn.pack(side=tk.LEFT, padx=(0, 8) if actions_below else (8, 0))
             self._bind_pause(btn)
 
         if extra_actions:
             for label, cmd in extra_actions:
-                ttk.Button(actions, text=label, command=cmd, takefocus=0).pack(side=tk.LEFT, padx=(8, 0))
+                btn = ttk.Button(
+                    actions,
+                    text=label,
+                    width=max(len(label) + 2, 8),
+                    command=cmd,
+                    takefocus=1 if focusable_actions and not actions_disabled else 0,
+                )
+                if actions_disabled:
+                    btn.state(["disabled"])
+                btn.pack(side=tk.LEFT, padx=(0, 8) if actions_below else (8, 0))
 
         if closable or kind == _KIND_ERROR:
 
@@ -200,7 +317,24 @@ class StatusBanner:
 
         self._bind_pause(frame)
         self._bind_pause(text)
-        if auto_hide_ms > 0 and kind == _KIND_SUCCESS:
+        if subtitle_label is not None:
+            self._bind_pause(subtitle_label)
+
+        if bind_escape:
+            top = self._host.winfo_toplevel()
+
+            def on_escape(_e: tk.Event | None = None) -> str:
+                self.dismiss()
+                return "break"
+
+            if self._escape_bind_id is not None:
+                try:
+                    top.unbind("<Escape>", self._escape_bind_id)
+                except tk.TclError:
+                    pass
+            self._escape_bind_id = top.bind("<Escape>", on_escape, add="+")
+
+        if auto_hide_ms > 0 and kind in (_KIND_SUCCESS, _KIND_INFO):
             self._schedule_hide(auto_hide_ms)
 
     def show_success(
@@ -209,21 +343,54 @@ class StatusBanner:
         *,
         undo_label: str | None = None,
         undo_callback: Callable[[], None] | None = None,
+        extra_actions: list[tuple[str, Callable[[], None]]] | None = None,
+        auto_hide_ms: int | None = None,
+        subtitle: str | None = None,
+        actions_below: bool = False,
+        message_tooltip: str | None = None,
+        closable: bool = False,
+        bind_escape: bool = False,
+        focusable_actions: bool = False,
     ) -> None:
-        ms = SUCCESS_UNDO_HIDE_MS if undo_callback else SUCCESS_HIDE_MS
+        if auto_hide_ms is None:
+            ms = SUCCESS_UNDO_HIDE_MS if undo_callback else SUCCESS_HIDE_MS
+        else:
+            ms = auto_hide_ms
         self._show(
             _KIND_SUCCESS,
             message,
             auto_hide_ms=ms,
             undo_label=undo_label,
             undo_callback=undo_callback,
+            extra_actions=extra_actions,
+            subtitle=subtitle,
+            actions_below=actions_below,
+            message_tooltip=message_tooltip,
+            closable=closable or bind_escape,
+            bind_escape=bind_escape,
+            focusable_actions=focusable_actions,
         )
 
-    def show_error(self, message: str, *, file_name: str | None = None) -> None:
+    def show_error(
+        self,
+        message: str,
+        *,
+        file_name: str | None = None,
+        extra_actions: list[tuple[str, Callable[[], None]]] | None = None,
+        focusable_actions: bool = False,
+        actions_disabled: bool = False,
+    ) -> None:
         text = message
         if file_name:
             text = f"{message} ({file_name})"
-        self._show(_KIND_ERROR, text, closable=True)
+        self._show(
+            _KIND_ERROR,
+            text,
+            closable=True,
+            extra_actions=extra_actions,
+            focusable_actions=focusable_actions,
+            actions_disabled=actions_disabled,
+        )
 
     def show_info(
         self,
@@ -231,13 +398,14 @@ class StatusBanner:
         *,
         extra_actions: list[tuple[str, Callable[[], None]]] | None = None,
         dismissible: bool = True,
+        auto_hide_ms: int = 0,
     ) -> None:
         self._show(
             _KIND_INFO,
             message,
             extra_actions=extra_actions,
             closable=dismissible,
-            auto_hide_ms=0,
+            auto_hide_ms=auto_hide_ms,
         )
 
 
